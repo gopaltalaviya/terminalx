@@ -298,7 +298,7 @@ fn powershell_path_from_system_root(system_root: Option<&std::ffi::OsStr>) -> st
     root.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")
 }
 
-fn system_powershell() -> std::path::PathBuf {
+pub(crate) fn system_powershell() -> std::path::PathBuf {
     powershell_path_from_system_root(std::env::var_os("SystemRoot").as_deref())
 }
 

@@ -723,8 +723,10 @@ impl ClaudeStreamParser {
                     } else if self.interrupt_requested || aborted {
                         // The turn was stopped; the provider reports the stop as an
                         // execution error. Show it as stopped.
-                        log::debug!(
-                            "claude turn interrupted (subtype={:?}, terminal_reason={:?}): {message}",
+                        log::log!(
+                            stop_log_level(self.interrupt_requested),
+                            "claude turn interrupted (requested={}, subtype={:?}, terminal_reason={:?}): {message}",
+                            self.interrupt_requested,
                             v["subtype"].as_str(),
                             v["terminal_reason"].as_str()
                         );
@@ -775,10 +777,17 @@ impl ClaudeStreamParser {
     }
 }
 
+/// A stop the host asked for is routine; one the provider made on its own
+/// (an `aborted_*` terminal reason with no interrupt requested) is worth seeing.
+fn stop_log_level(interrupt_requested: bool) -> log::Level {
+    if interrupt_requested { log::Level::Debug } else { log::Level::Warn }
+}
+
 /// What an error result says, as text a reader can follow: its `result`, or its
 /// `errors` one per line rather than as a JSON array.
 fn error_result_message(v: &Value) -> String {
-    if let Some(result) = v["result"].as_str() {
+    // A blank `result` says nothing: the `errors` it sits beside do.
+    if let Some(result) = v["result"].as_str().filter(|result| !result.trim().is_empty()) {
         return result.to_owned();
     }
     match v["errors"].as_array() {
@@ -1548,6 +1557,29 @@ mod tests {
             }
             other => panic!("expected TurnFailed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn claude_parser_error_result_with_blank_result_lists_its_errors() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"  \n","errors":["Tool execution failed","The model stopped early"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        match &out.events[0] {
+            StructuredEvent::TurnFailed { message, .. } => {
+                assert_eq!(message, "Tool execution failed\nThe model stopped early");
+            }
+            other => panic!("expected TurnFailed, got {other:?}"),
+        }
+        assert_eq!(error_result_message(&serde_json::json!({"result":"","errors":[]})), "The agent stopped with an error.");
+    }
+
+    #[test]
+    fn claude_parser_provider_abort_without_host_interrupt_logs_at_warn() {
+        assert_eq!(stop_log_level(false), log::Level::Warn);
+        assert_eq!(stop_log_level(true), log::Level::Debug);
     }
 
     #[test]

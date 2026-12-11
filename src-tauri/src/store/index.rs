@@ -468,7 +468,7 @@ pub struct ChatLink {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveMark {
-    /// Archived by the idle sweep, not by a person. Such a session was not
+    /// Archived by the idle sweep or an agent, not by a person. Such a session was not
     /// set aside on purpose: whatever lets go of idle sessions (quick chat
     /// retention) still may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

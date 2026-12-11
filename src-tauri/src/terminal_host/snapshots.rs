@@ -17,7 +17,7 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -566,7 +566,7 @@ fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 
     #[cfg(unix)]
-    if let Ok(dir) = File::open(parent) {
+    if let Ok(dir) = fs::File::open(parent) {
         let _ = dir.sync_all();
     }
 
