@@ -1,8 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { OnyxSelect } from "@/components/ui/select";
+import { AI_EDITOR_MODELS, englishFor, type AiEditorModel, type EnglishVariant } from "@/lib/aiEdit";
+import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
+
+const writingModel = () => getPrefs().aiEditorModel;
+const writingEnglish = () => getPrefs().englishVariant;
 
 /**
  * Unified `+` popover menu for the active chat composer.
@@ -67,7 +73,7 @@ export function ComposerOptionsMenu({
   /** Opens the search over this chat's sent messages. */
   onSearchHistory?: () => void;
   historySearchShortcut?: string;
-  /** Settings → Autocorrect, toggled here as well. */
+  /** Settings → Spell check while typing, toggled here as well. */
   autocorrect?: boolean;
   onToggleAutocorrect?: () => void;
   onSlashCommand?: () => void;
@@ -102,11 +108,13 @@ export function ComposerOptionsMenu({
     fn?.();
   };
 
+  const writingId = useId();
+  const aiEditorModel = useSyncExternalStore(subscribePrefs, writingModel, writingModel);
+  const englishVariant = useSyncExternalStore(subscribePrefs, writingEnglish, writingEnglish);
   const hasPrimaryActions = Boolean(
     onAttachFiles ||
       onSlashCommand ||
       onMentionFile ||
-      onOpenAiEditor ||
       onToggleDictate ||
       onToggleVoiceMode ||
       microphoneControl,
@@ -117,7 +125,6 @@ export function ComposerOptionsMenu({
       (hasSnippets && onOpenSnippets) ||
       (!hasSnippets && onCreateSnippet) ||
       onSearchHistory ||
-      onToggleAutocorrect ||
       onStashDraft ||
       (stashedCount > 0 && onRestoreStash) ||
       onToggleSideQuestion,
@@ -125,7 +132,9 @@ export function ComposerOptionsMenu({
   const hasSessionControls = Boolean(
     permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl,
   );
-  if (!hasPrimaryActions && !hasComposerEntries && !hasSessionControls) return null;
+  // One Writing group, as in Settings → General.
+  const hasWriting = Boolean(onToggleAutocorrect || onOpenAiEditor);
+  if (!hasPrimaryActions && !hasWriting && !hasComposerEntries && !hasSessionControls) return null;
 
   const rowClass =
     "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
@@ -208,18 +217,6 @@ export function ComposerOptionsMenu({
                   <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
                 </button>
               )}
-              {onOpenAiEditor && (
-                <button
-                  type="button"
-                  disabled={disabled || aiEditorDisabled}
-                  onClick={runAndClose(onOpenAiEditor)}
-                  data-testid="composer-overflow-ai-editor"
-                  className={rowClass}
-                >
-                  <Sparkles aria-hidden className="text-muted-foreground" />
-                  <span className="flex-1">AI Editor</span>
-                </button>
-              )}
               {onToggleDictate && (
                 <button
                   type="button"
@@ -260,9 +257,72 @@ export function ComposerOptionsMenu({
             </div>
           )}
 
-          {hasComposerEntries && (
+          {hasWriting && (
             <>
               {hasPrimaryActions && <div className="my-1.5 border-t border-hairline" />}
+              <div role="group" aria-labelledby={writingId} className="flex flex-col gap-0.5" data-testid="composer-writing-group">
+                <div id={writingId} className="px-2 pt-0.5 pb-1 text-2xs font-medium text-muted-foreground">Writing</div>
+                {onToggleAutocorrect && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={autocorrect}
+                    onClick={onToggleAutocorrect}
+                    data-testid="composer-option-autocorrect"
+                    className={rowClass}
+                  >
+                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
+                    <span className="flex-1">Spell check while typing</span>
+                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
+                  </button>
+                )}
+                {onOpenAiEditor && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={disabled || aiEditorDisabled}
+                      onClick={runAndClose(onOpenAiEditor)}
+                      data-testid="composer-overflow-ai-editor"
+                      className={rowClass}
+                    >
+                      <Sparkles aria-hidden className="text-muted-foreground" />
+                      <span className="flex-1">AI Editor</span>
+                    </button>
+                    <div className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs">
+                      <span className="shrink-0 pl-5.5 text-muted-foreground">AI Editor model</span>
+                      <OnyxSelect
+                        variant="compact"
+                        aria-label="AI Editor model"
+                        value={aiEditorModel}
+                        onValueChange={(next) => setPrefs({ aiEditorModel: next as AiEditorModel })}
+                        options={AI_EDITOR_MODELS.map((model) => ({ value: model.value, label: model.label }))}
+                        className="h-7 min-w-0 max-w-36 border-border-control bg-well text-xs"
+                      />
+                    </div>
+                    <div className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs">
+                      <span className="shrink-0 pl-5.5 text-muted-foreground">English variant</span>
+                      <OnyxSelect
+                        variant="compact"
+                        aria-label="English variant"
+                        value={englishVariant}
+                        onValueChange={(next) => setPrefs({ englishVariant: next as EnglishVariant })}
+                        options={[
+                          { value: "system", label: `System (${englishFor("system", typeof navigator === "undefined" ? "en-US" : navigator.language).toUpperCase()})` },
+                          { value: "us", label: "US" },
+                          { value: "uk", label: "UK" },
+                        ]}
+                        className="h-7 min-w-0 max-w-36 border-border-control bg-well text-xs"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+
+          {hasComposerEntries && (
+            <>
+              {(hasPrimaryActions || hasWriting) && <div className="my-1.5 border-t border-hairline" />}
               <div className="flex flex-col gap-0.5">
                 {canPlanMode && onTogglePlanMode && (
                   <button
@@ -326,20 +386,6 @@ export function ComposerOptionsMenu({
                     {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{historySearchShortcut}</span>}
                   </button>
                 )}
-                {onToggleAutocorrect && (
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={autocorrect}
-                    onClick={onToggleAutocorrect}
-                    data-testid="composer-option-autocorrect"
-                    className={rowClass}
-                  >
-                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
-                    <span className="flex-1">Autocorrect</span>
-                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
-                  </button>
-                )}
                 {onStashDraft && (
                   <button
                     type="button"
@@ -383,7 +429,7 @@ export function ComposerOptionsMenu({
 
           {hasSessionControls && (
             <>
-              {(hasPrimaryActions || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
+              {(hasPrimaryActions || hasWriting || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
               <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
                 {permissionControl && (
                   <div className="flex items-center justify-between gap-2">

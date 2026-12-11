@@ -1,8 +1,10 @@
 import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Globe, Plus, TerminalSquare } from "@/icons";
+import { ChevronDown, Globe, MessageSquarePlus, Plus, TerminalSquare } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
+import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
+import { useFormAgentPicker } from "@/components/chat/useFormAgentPicker";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { closeEditor, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
@@ -305,7 +307,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
           : defaultTarget.kind === "menu" && harness.id === first;
         return (
           <DropdownMenuItem key={harness.id} disabled={!harness.available} onSelect={() => void add(harness.id)} aria-label={`${harness.name} chat`}>
-            <AgentMark id={harness.id} decorative />
+            <AgentMark id={harness.id} decorative brand />
             <span className="min-w-0 flex-1">
               <span className="block truncate">{harness.name} chat</span>
               <span className="block truncate text-xs text-faint">{harness.available ? [where, startsWith].filter(Boolean).join(" · ") : "Not installed"}</span>
@@ -314,6 +316,7 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
           </DropdownMenuItem>
         );
       })}
+      <NewChatPicker session={session} />
       <DropdownMenuItem onSelect={() => void openLocalTab(session, "terminal")}>
         <TerminalSquare /><span>Terminal</span>
         {defaultTarget.kind === "terminal" && newTabKeys.length ? <MenuShortcut keys={newTabKeys} /> : null}
@@ -345,6 +348,45 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
         </>
       )}
     </>
+  );
+}
+
+/**
+ * "Chat with…": the one shared picker (P8, new) in the new-tab menu. Picking a
+ * favourite, a model, an effort or another agent opens a chat on it; it starts
+ * from what a new chat would. A new tab's Fast is set in its composer, so none
+ * is offered here.
+ */
+function NewChatPicker({ session }: { session: SessionEntry }) {
+  const store = useSessionStore();
+  const prefs = usePrefs();
+  const models = useModels();
+  const agents = useMemo(() => store.harnesses.map((h) => ({ id: h.id, name: h.name, available: h.available, disabled: !h.available })), [store.harnesses]);
+  const agent = store.harnesses.find((h) => h.available && h.id === prefs.lastAgent)?.id ?? store.harnesses.find((h) => h.available)?.id ?? "";
+  const startsWith = (id: string) => ({ model: prefs.lastModel[id] ?? "", effort: prefs.lastEffort[id] ?? "" });
+  const open = (harness: string, model: string, effort: string) =>
+    void openAgentTabTelling(session, harness, () => addTab(session.id, harness, model, effort || null, getPrefs().lastMode));
+  const picker = useFormAgentPicker({
+    context: "new",
+    value: { agent, ...startsWith(agent) },
+    onChange: (next, changed) => {
+      const chosen = changed === "agent" ? { ...next, ...startsWith(next.agent) } : next;
+      open(chosen.agent, chosen.model, chosen.effort);
+    },
+    agents,
+    models,
+    defaultModelLabel: "The agent's default model",
+  });
+  if (!agent) return null;
+  return (
+    <DropdownMenuSub onOpenChange={(open) => { if (!open) picker.menu.picker.setQuery(""); }}>
+      <DropdownMenuSubTrigger data-testid="new-tab-picker">
+        <MessageSquarePlus /><span>Chat with…</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+        <AgentModelMenu {...picker.menu} testIdPrefix="new-tab-picker" />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
@@ -477,7 +519,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs }: { s
             disabled={!!blocked || !cloud.canAddTabs}
             onSelect={() => run(`Couldn’t open a new ${agent.name} tab`, () => cloud.addAgentTab({ agent: agent.id, ...cloudTabModel(models, foreign, agent.id, prefs), mode: prefs.lastMode }))}
           >
-            <AgentMark id={agent.id} decorative /><span>{agent.name}</span>
+            <AgentMark id={agent.id} decorative brand /><span>{agent.name}</span>
             {!blocked && !cloud.canAddTabs ? <span className="ml-auto pl-3 text-xs text-faint">update the runtime</span> : null}
           </DropdownMenuItem>
         ))}

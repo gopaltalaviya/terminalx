@@ -168,11 +168,11 @@ export function ConversationsSettingsTab() {
         />
 
         <SettingsCardRow
-          label="Autocorrect"
-          description="Enable system spelling and autocorrection while typing in the conversation composer."
+          label="Spell check while typing"
+          description="Underlines misspelled words in the composer; right-click one to fix it. On macOS this also turns on smart quotes and dashes, which can change code such as --dry-run."
           control={
             <Switch
-              aria-label="Conversation autocorrect"
+              aria-label="Spell check while typing"
               checked={prefs.autocorrect}
               onCheckedChange={(autocorrect) => setPrefs({ autocorrect })}
             />
@@ -181,10 +181,10 @@ export function ConversationsSettingsTab() {
 
         <SettingsCardRow
           label="AI Editor"
-          description="Enable inline AI editing assistance inside the conversation and code editor views."
+          description="Fixes, restyles or translates your draft, or only the selected text, with your Claude Code sign-in. Nothing changes until you accept the suggestions."
           control={
             <Switch
-              aria-label="Conversation AI Editor"
+              aria-label="AI Editor"
               checked={prefs.aiEditor}
               onCheckedChange={(aiEditor) => setPrefs({ aiEditor })}
             />

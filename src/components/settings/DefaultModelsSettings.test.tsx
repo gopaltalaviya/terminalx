@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPrefs } from "@/lib/prefs";
-import { emptyFavouriteSlots, getFavouriteSlots, setFavouriteSlot } from "@/lib/favouriteModels";
+import { getFavourites, setFavourites } from "@/lib/favouriteModels";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -12,7 +12,7 @@ import { DefaultModelsSettings } from "./DefaultModelsSettings";
 
 beforeEach(() => {
   localStorage.clear();
-  setPrefs({ favouriteModelSlots: emptyFavouriteSlots() });
+  setPrefs({ favourites: [] });
   invokeMock.mockReset();
   invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "agent_settings") {
@@ -47,17 +47,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("DefaultModelsSettings (PRO-219)", () => {
-  it("renders 5 favourite slots with Slot 1 DEFAULT badge and reorders via drag-and-drop", async () => {
-    setFavouriteSlot(0, { agent: "claude", model: "opus", effort: "high", fast: true });
-    setFavouriteSlot(1, { agent: "codex", model: "gpt-5.6-sol", effort: "high", fast: false });
+  it("edits the one Favourites list: any provider, the first is the default, drag reorders and moves the shortcut", async () => {
+    setFavourites([
+      { provider: "claude", model: "opus", effort: "high", fast: true },
+      { provider: "codex", model: "gpt-5.6-sol", effort: "high", fast: false },
+      { provider: "antigravity", model: "gemini-4-neon", effort: null, fast: false },
+    ]);
 
     render(<DefaultModelsSettings />);
 
-    for (let i = 0; i < 5; i++) {
-      expect(screen.getByTestId(`favourite-slot-${i}`)).toBeTruthy();
-    }
+    expect(screen.getByRole("heading", { name: "Favourites" })).toBeTruthy();
+    for (let i = 0; i < 3; i++) expect(screen.getByTestId(`favourite-slot-${i}`)).toBeTruthy();
+    expect(screen.queryByTestId("favourite-slot-3")).toBeNull();
+    // Another provider keeps its official logo, no text chip.
+    expect(screen.getByTestId("favourite-slot-2").querySelector('[data-agent-id="antigravity"][data-agent-icon="brand"]')).toBeTruthy();
     expect(screen.getByTestId("slot-default-badge").textContent).toBe("DEFAULT");
-    expect(screen.getByText("Slot 1 starts new chats")).toBeTruthy();
+    expect(screen.getByText("The first starts new sessions")).toBeTruthy();
+    expect(screen.getByTestId("favourite-slot-1").textContent).toMatch(/Alt.*2/);
+    expect(screen.getByTestId("favourites-add-row")).toBeTruthy();
 
     const dt = {
       effectAllowed: "move",
@@ -72,7 +79,13 @@ describe("DefaultModelsSettings (PRO-219)", () => {
     fireEvent.dragStart(screen.getByTestId("favourite-slot-1"), { dataTransfer: dt });
     fireEvent.dragOver(screen.getByTestId("favourite-slot-0"), { dataTransfer: dt });
     fireEvent.drop(screen.getByTestId("favourite-slot-0"), { dataTransfer: dt });
-    expect(getFavouriteSlots()[0]?.agent).toBe("codex");
+    expect(getFavourites()[0]?.provider).toBe("codex");
+  });
+
+  it("shows the empty hint with no favourites", () => {
+    render(<DefaultModelsSettings />);
+    expect(screen.getByText("Star a model to pin it here")).toBeTruthy();
+    expect(screen.queryByTestId("favourite-slot-0")).toBeNull();
   });
 
   it("loads and saves Claude output style and Codex personality via Tauri commands", async () => {

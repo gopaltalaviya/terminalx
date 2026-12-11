@@ -77,17 +77,18 @@ const UNOFFERED_START_MODE = "manual";
  * the effort one that model takes. The mode is never swapped for a looser one
  * (see `UNOFFERED_START_MODE`). `null` when no provider is installed.
  */
-export function handoffStart(source: LaunchSettings, harnesses: HarnessInfo[], models: ModelInfo[], prefs: Prefs = getPrefs()): LaunchSettings | null {
+export function handoffStart(source: LaunchSettings, harnesses: HarnessInfo[], models: ModelInfo[], prefs: Prefs = getPrefs(), picked?: { model: string; effort: string | null } | null): LaunchSettings | null {
   const installed = (id: string) => harnesses.some((h) => h.id === id && h.available);
   const harness = [source.harness, prefs.lastAgent].find(installed) ?? harnesses.find((h) => h.available)?.id;
   if (!harness) return null;
   const own = harness === source.harness;
   const listed = models.filter((m) => m.harness === harness);
-  const model = [own ? source.model : undefined, prefs.lastModel[harness]]
+  // A model picked in the source's own picker (P6) comes first, while the provider lists it.
+  const model = [picked?.model, own ? source.model : undefined, prefs.lastModel[harness]]
     .map((wanted) => (wanted ? listed.find((m) => m.id === wanted) : undefined))
     .find(Boolean) ?? listed.find((m) => m.isDefault) ?? listed[0];
   // Nothing valid saved: null, so the form shows the model's own default.
-  const effort = [own ? source.effort : undefined, prefs.lastEffort[harness]].find((wanted) => !!wanted && !!model?.efforts.includes(wanted)) ?? null;
+  const effort = [picked && model?.id === picked.model ? picked.effort : undefined, own ? source.effort : undefined, prefs.lastEffort[harness]].find((wanted) => !!wanted && !!model?.efforts.includes(wanted)) ?? null;
   const permissionMode = source.permissionMode
     ? (pickerMode(source.permissionMode)?.id ?? UNOFFERED_START_MODE)
     : (pickerMode(prefs.lastMode)?.id ?? FIRST_RUN_PERMISSION_MODE);
@@ -300,6 +301,22 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
         const saved = prefs.lastEffort[id];
         change({ harness: id, model: next?.id ?? "", effort: saved && next?.efforts.includes(saved) ? saved : null, account: undefined });
       }
+    },
+    /** An agent, model and effort at once: a favourite or another provider's model picked in a new session (P8). */
+    selectTarget: (target: { provider: string; model: string; effort: string | null }) => {
+      const id = target.provider;
+      if (controlled) {
+        change({ harness: id, model: target.model, effort: target.effort, ...(id !== harness?.id ? { account: undefined } : {}) });
+        return;
+      }
+      if (localDefaults && ![...ready, ...unknown].some((h) => h.id === id)) return;
+      setPickedAgent(id);
+      setPickedModel((picked) => ({ ...picked, [id]: target.model }));
+      setPrefs({
+        lastAgent: id,
+        lastModel: { ...prefs.lastModel, [id]: target.model },
+        ...(target.effort ? { lastEffort: { ...prefs.lastEffort, [id]: target.effort } } : {}),
+      });
     },
     selectModel: (id: string) => {
       const next = models.find((m) => m.id === id);

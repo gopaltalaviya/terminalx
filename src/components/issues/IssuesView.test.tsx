@@ -896,7 +896,8 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
   });
 
   it("opens, navigates, and selects model and effort with the keyboard", async () => {
-    setPrefs({ lastAgent: "codex" });
+    // A first favourite already pinned, so starring one here does not also make it what new chats start with.
+    setPrefs({ lastAgent: "codex", favourites: [{ provider: "claude", model: "opus", effort: null, fast: false }] });
     await openIssue(provider);
     const button = screen.getByTestId("agent-menu");
     button.focus();
@@ -905,6 +906,11 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     fireEvent.keyDown(within(top).getByRole("menuitem", { name: /^Model/ }), { key: "ArrowRight" });
     const sol = await screen.findByRole("menuitemradio", { name: "GPT-5.6 Sol", hidden: true });
     await waitFor(() => expect(document.activeElement).toBe(sol));
+    // The arrow keys move model to model; a row's ★ is starred from the keyboard with F, and stays a mouse button.
+    expect(screen.queryByRole("menuitem", { name: "Star GPT-5.6 Sol", hidden: true })).toBeNull();
+    fireEvent.keyDown(sol, { key: "f" });
+    expect(screen.getByRole("button", { name: "Unstar GPT-5.6 Sol", hidden: true }).getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(sol);
     fireEvent.keyDown(sol, { key: "ArrowDown" });
     const astra = screen.getByRole("menuitemradio", { name: "GPT-6 Astra", hidden: true });
     await waitFor(() => expect(document.activeElement).toBe(astra));

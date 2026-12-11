@@ -398,9 +398,9 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "defaultModels.slots", section: "defaultModels", title: "Favourite model slots",
-    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new chats; drag slots to reorder.",
+    description: "Five quick-switch slots bound to Ctrl+Cmd+1–5. Slot 1 starts new sessions; drag slots to reorder.",
     searchTerms: ["default models", "favourite", "favorite", "slots", "model", "effort", "fast", "shortcut"], scope: "user",
-    storage: { kind: "localStorage", location: "raccoon.prefs#favouriteModelSlots" }, layout: "content",
+    storage: { kind: "localStorage", location: "raccoon.prefs#favourites" }, layout: "content",
   }),
   defineSetting({
     id: "defaultModels.reviewModel", section: "defaultModels", title: "Review model",
@@ -884,13 +884,13 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "orchestrator.swarmWorkspaceMode", section: "orchestrator", title: "Default worker workspace",
-    description: "Where new swarm workers edit files: shared checkout, isolated git worktree, or branch clone.",
+    description: "Where new swarm workers edit files: the coordinator's checkout (inherit or share, no worktree) or their own worktree on a new branch from origin/main (branch).",
     searchTerms: ["orchestrator", "swarm", "workspace", "worktree", "inherit", "share", "branch"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmWorkspaceMode" },
   }),
   defineSetting({
     id: "orchestrator.swarmMaxMembers", section: "orchestrator", title: "Max swarm members",
-    description: "Maximum coordinator plus workers allowed in a single swarm (2 to 16, default 6).",
+    description: "Maximum coordinator plus running workers in a single swarm (2 to 16, default 6). Workers parked after a done report do not count.",
     searchTerms: ["orchestrator", "swarm", "members", "workers", "limit", "max"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#orchestrator.swarmMaxMembers" },
   }),
@@ -1030,9 +1030,9 @@ export const SETTINGS_ROWS = [
     linkable: { enable: async () => setPrefs({ promptMap: true }) },
   }),
   defineSetting({
-    id: "general.autocorrect", section: "general", title: "Autocorrect",
-    description: "Your keyboard's spelling correction, smart quotes and dashes, and text replacements apply in prompts, answers to an agent's questions, and notes. Off leaves what you type exactly as typed.",
-    searchTerms: ["general", "autocorrect"], scope: "user",
+    id: "general.autocorrect", section: "general", title: "Spell check while typing",
+    description: "Underlines misspelled words in prompts, answers to an agent's questions, and notes; right-click one to fix it. On macOS this also turns on smart quotes and dashes and text replacements, which can change code such as --dry-run. Off leaves what you type exactly as typed.",
+    searchTerms: ["general", "writing", "spell check", "spelling", "autocorrect"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.autocorrect" },
   }),
   defineSetting({
@@ -1043,9 +1043,21 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "general.aiEditor", section: "general", title: "AI Editor",
-    description: "A button in the composer that fixes, restyles or translates your draft with your Claude Code login. Your text is sent only when you ask, and nothing changes until you apply it.",
-    searchTerms: ["general", "ai", "editor", "grammar", "spelling", "fix", "rewrite", "style", "translate", "prompt"], scope: "user",
+    description: "Fixes, restyles or translates your draft, or only the selected text, in any tab with your Claude Code sign-in. Your text is sent only when you open it, and nothing changes until you accept the suggestions.",
+    searchTerms: ["general", "writing", "ai", "editor", "grammar", "spelling", "fix", "rewrite", "style", "translate", "prompt"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditor" },
+  }),
+  defineSetting({
+    id: "general.aiEditorModel", section: "general", title: "AI Editor model",
+    description: "The model that checks your text. It runs through Claude Code with no tools, so your draft is sent to Anthropic.",
+    searchTerms: ["general", "writing", "ai", "editor", "model", "haiku", "sonnet", "opus"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.aiEditorModel" },
+  }),
+  defineSetting({
+    id: "general.englishVariant", section: "general", title: "English variant",
+    description: "The spelling the AI Editor's Fix uses. System follows your computer's language.",
+    searchTerms: ["general", "writing", "english", "spelling", "us", "uk", "british", "american"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.englishVariant" },
   }),
   defineSetting({
     id: "general.snippets", section: "general", title: "Prompt snippets",
@@ -1163,7 +1175,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "prompts.actions", section: "prompts", title: "Action prompts",
-    description: "Your own and your organization’s instructions for new chats, reviews, pull requests, failing checks, conflicts and branch names.",
+    description: "Your own and your organization’s instructions for new sessions, reviews, pull requests, failing checks, conflicts and branch names.",
     searchTerms: ["prompts", "instructions", "review", "pull request", "checks", "conflicts", "branch", "organization", "shared"], scope: "user",
     storage: { kind: "localStorage", location: "raccoon.prefs#actionPrompts, fixErrorsInstructions" }, layout: "content",
   }),

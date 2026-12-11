@@ -58,6 +58,22 @@ describe("permission mode preferences (PRO-162)", () => {
   });
 });
 
+describe("writing preferences (P9)", () => {
+  it("defaults to Claude Haiku and the system's English, and keeps valid choices across a restart", async () => {
+    const { getPrefs, setPrefs } = await import("./prefs");
+    expect(getPrefs()).toMatchObject({ aiEditorModel: "haiku", englishVariant: "system" });
+    setPrefs({ aiEditorModel: "sonnet", englishVariant: "uk" });
+    vi.resetModules();
+    expect((await import("./prefs")).getPrefs()).toMatchObject({ aiEditorModel: "sonnet", englishVariant: "uk" });
+  });
+
+  it("reads an unknown saved model or variant as the default", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ aiEditorModel: "haiku --tools Bash", englishVariant: "au" }));
+    const { getPrefs } = await import("./prefs");
+    expect(getPrefs()).toMatchObject({ aiEditorModel: "haiku", englishVariant: "system" });
+  });
+});
+
 describe("autocorrect preference (#525)", () => {
   it("is off on a fresh install", async () => {
     const { getPrefs } = await import("./prefs");

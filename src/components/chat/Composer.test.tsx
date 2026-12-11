@@ -458,7 +458,8 @@ describe("composer pickers", () => {
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
-    expect(within(agents).getByRole("menuitemradio", { name: /Codex/, hidden: true })).toBeTruthy();
+    // The running agent is listed as current (the one picker, P8); another agent is "Continue in…", never a bare hand-off item.
+    expect(within(agents).getByRole("menuitem", { name: /Codex.*current/, hidden: true })).toBeTruthy();
     expect(within(agents).queryByTestId("composer-agent-handoff")).toBeNull();
     expect(within(agents).queryByRole("menuitem", { name: /Hand off/, hidden: true })).toBeNull();
     expect(run).not.toHaveBeenCalled();
@@ -680,7 +681,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(ticked(menu)).toEqual([]);
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "Autoswitching…",
-      "BypassRun all commands without restrictions.",
+      "Bypass permissions",
     ]);
   });
 
@@ -700,7 +701,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
       "never, workspace-writeSet in the terminal.",
       "Auto",
-      "BypassRun all commands without restrictions.",
+      "Bypass permissions",
     ]);
   });
 
@@ -1204,11 +1205,28 @@ describe("composer history (PRO-85)", () => {
     render(<EditorComposer />);
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
     act(() => sendShortcut("composer.aiEditor", box));
-    fireEvent.click(await screen.findByTestId("ai-editor-run"));
+    // Opening on Fix starts checking at once.
     fireEvent.click(await screen.findByTestId("ai-editor-apply"));
+    expect(aiEditor.run).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(box.value).toBe("Fix the prompt"));
     fireEvent.click(within(screen.getByTestId("ai-editor-applied")).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(box.value).toBe("fix teh prompt"));
+  });
+
+  it("edits only the selected text when there is a selection", async () => {
+    const aiEditor = { run: vi.fn(async (_edit: string, text: string) => (text === "teh" ? "the" : text)), cancel: vi.fn() };
+    function EditorComposer() {
+      const [draft, setDraft] = useState("fix teh prompt");
+      return <Composer tab={tab} aiEditor={aiEditor as never} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<EditorComposer />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    box.focus();
+    box.setSelectionRange(4, 7);
+    act(() => sendShortcut("composer.aiEditor", box));
+    fireEvent.click(await screen.findByTestId("ai-editor-apply"));
+    expect(aiEditor.run.mock.calls[0]).toContain("teh");
+    await waitFor(() => expect(box.value).toBe("fix the prompt"));
   });
 
   it("searches the chat's earlier messages from its shortcut and puts the picked one in the draft", async () => {
@@ -1493,7 +1511,7 @@ describe("pending send acknowledgment", () => {
     fireEvent.change(field, { target: { value: "/goal Keep the overview tests green" } });
     fireEvent.keyDown(field, { key: "Enter" });
     const toast = getErrorToasts().at(-1)!;
-    expect(toast.title).toBe("Goals work in Codex chats only");
+    expect(toast.title).toBe("Goals work in Codex tabs only");
     expect(toast.action).toBe("“Review saved views” runs Claude Code, which has no goals. Your text is still in the composer");
     expect(toast.icon).toBe("target");
     expect(toast.copy).toBe(false);
@@ -1993,7 +2011,7 @@ describe("the composer's model picker (PRO-397)", () => {
       />,
     );
     expect(trigger.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass permissions");
 
     const menu2 = await openPermissionModes();
     fireEvent.click(within(menu2).getByRole("menuitemradio", { name: /^Auto/ }));
@@ -2009,7 +2027,7 @@ describe("the composer's model picker (PRO-397)", () => {
     });
     const trigger = screen.getByTestId("permission-mode") as HTMLButtonElement;
     expect(trigger.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Ask");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Ask every time");
     expect(trigger.disabled).toBe(false);
 
     rerender(

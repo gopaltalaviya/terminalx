@@ -102,6 +102,19 @@ describe("launch settings from preferences", () => {
     expect(renderHook(() => restarted.useSessionAgent(HARNESSES)).result.current.mode).toBe("plan");
   });
 
+  it("picks another agent's model and effort in one step, as a favourite does in a new session (P8)", () => {
+    const { result } = renderHook(() => useSessionAgent(HARNESSES));
+    act(() => result.current.selectTarget({ provider: "codex", model: "gpt-5.6-sol", effort: "medium" }));
+    expect({ harness: result.current.harness?.id, modelId: result.current.modelId, effort: result.current.effort }).toEqual({ harness: "codex", modelId: "gpt-5.6-sol", effort: "medium" });
+    expect(getPrefs().lastModel.codex).toBe("gpt-5.6-sol");
+    // A controlled form changes its value once, with the account left to the new agent.
+    const onChange = vi.fn();
+    const form = renderHook(() => useSessionAgent(HARNESSES, true, null, { value: launchDefaults(), onChange }));
+    act(() => form.result.current.selectTarget({ provider: "codex", model: "gpt-6-astra", effort: null }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toMatchObject({ harness: "codex", model: "gpt-6-astra", effort: null });
+  });
+
   it("saves a mode that leaves something asking at once", () => {
     const { result } = renderHook(() => useSessionAgent(HARNESSES));
     act(() => result.current.selectMode("acceptEdits"));
@@ -287,6 +300,15 @@ describe("where a handoff starts", () => {
     expect(start({ model: "opus", effort: "max" })?.effort).toBe("max");
     // Sonnet takes neither the source's "max" nor the saved "max": null, which the form shows as Sonnet's default.
     expect(start({ effort: "max" })?.effort).toBeNull();
+  });
+
+  it("starts on the model and effort picked in the source's picker when there is one (P6)", () => {
+    const claudeOnly = HARNESSES.filter((h) => h.id === "claude");
+    const from = { ...source, harness: "codex", model: "gpt-5.6-sol", effort: "medium" };
+    expect(handoffStart(from, claudeOnly, catalog.models, getPrefs())).toMatchObject({ harness: "claude", model: "opus", effort: "max" });
+    expect(handoffStart(from, claudeOnly, catalog.models, getPrefs(), { model: "sonnet", effort: "low" })).toMatchObject({ harness: "claude", model: "sonnet", effort: "low" });
+    // A pick the provider no longer lists falls back as before.
+    expect(handoffStart(from, claudeOnly, catalog.models, getPrefs(), { model: "gone", effort: "low" })).toMatchObject({ harness: "claude", model: "opus" });
   });
 
   it("drops a model the provider no longer lists for the saved one", () => {

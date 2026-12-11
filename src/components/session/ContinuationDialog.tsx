@@ -1,3 +1,4 @@
+import type { HandoffPick } from "@/lib/dialogs";
 import { usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { ThisComputer } from "@/lib/platform";
 import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
@@ -5,7 +6,8 @@ import { continuationWorkspaces, containingWorkspace, continuationDefaultProject
 import { useSessionStore } from "@/lib/sessions";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { GitBranch, LoaderCircle } from "@/icons";
+import { GitBranch } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -42,13 +44,15 @@ import type { HarnessInfo, Project, SessionEntry, TabEntry } from "@/types/sessi
  * does take it, even after the dialog said it could not confirm it, the
  * dialog closes as it would have on success (#662).
  */
-export function ContinuationDialog({ session, source, into, initialHarness, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
+export function ContinuationDialog({ session, source, into, initialHarness, picked = null, reviewPrompt, attachments, retry = false, onClose, onLateError, onDelivered }: {
   session: SessionEntry; source: TabEntry; onClose: () => void;
   /** The new session took the handoff, just before the dialog closes: where it went (#815). */
   onDelivered?: (to: { sessionId: string; tabId: string }) => void;
   into?: { project: Project; worktree: boolean };
   /** The installed counterpart selected by a handoff entry point. */
   initialHarness?: string;
+  /** The model and effort picked in the source tab's picker (P6), preselected for `initialHarness`. */
+  picked?: HandoffPick | null;
   /** A finished turn's review starts immediately, without taking over its pipeline. */
   reviewPrompt?: string;
   /** `reviewPrompt` is a failed turn's prompt, retried as it was in a new tab: the tab's own mode, not Plan (PRO-378). */
@@ -89,7 +93,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, revi
   // Until the reader changes something, the source conversation's own settings, as valid as they can be made.
   const value = chosen ?? (loading ? null : handoffStart(
     { ...launchSettingsOf(source), ...(hasPrompt && !retry ? { permissionMode: "plan" } : {}) },
-    initialHarness ? providers.filter((provider) => provider.id === initialHarness) : providers, models, prefs,
+    initialHarness ? providers.filter((provider) => provider.id === initialHarness) : providers, models, prefs, picked,
   ));
   const store = useSessionStore();
   const [projectChoice, setProjectChoice] = useState<string | null | undefined>(undefined);
@@ -325,7 +329,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, revi
         {/* Destination, agent and context stay in view; Autopilot is folded away. */}
         <HandoffScene className="mb-8 mt-6" />
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new chat" : "Second opinion") : into ? "Link to a Project" : "Continue in New Session"}</DialogTitle>
+          <DialogTitle className="text-base font-semibold">{hasPrompt ? (retry ? "Retry in a new tab" : "Second opinion") : into ? "Link to a Project" : "Continue in New Session"}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
             {hasPrompt && retry ? `Sends the failed turn's prompt to ${agentName} again, in a new tab in this workspace.` : hasPrompt ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new tab in this workspace.` : into
               ? `Opens a new session in ${into.project.name} that carries over this chat's context. This chat is archived once it starts.`
@@ -367,8 +371,8 @@ export function ContinuationDialog({ session, source, into, initialHarness, revi
         ) : <p className="mt-4 text-xs text-muted-foreground">In the folder · no Git</p>)}
         {/* While it reads the context, the same rows with placeholders where the pills will be: the dialog opens at
             its final height and nothing moves when they arrive. */}
-        {loading && hasPrompt ? <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><LoaderCircle className="size-3 animate-spin" />{retry ? "Preparing the retry…" : "Preparing the review…"}</p> : loading ? <div className="mt-5 flex flex-col gap-2" data-testid="continuation-loading">
-          <span className="flex items-center gap-2 text-xs font-medium text-foreground">Agent<span role="status" className="flex items-center gap-1.5 font-normal text-faint"><LoaderCircle className="size-3 animate-spin" />Preparing context…</span></span>
+        {loading && hasPrompt ? <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />{retry ? "Preparing the retry…" : "Preparing the review…"}</p> : loading ? <div className="mt-5 flex flex-col gap-2" data-testid="continuation-loading">
+          <span className="flex items-center gap-2 text-xs font-medium text-foreground">Agent<span role="status" className="flex items-center gap-1.5 font-normal text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context…</span></span>
           <div className="flex gap-1.5" aria-hidden>
             {/* In proportion to the pills they stand for (agent, model, effort, permissions), not fixed widths. */}
             {[8, 6, 4, 10].map((grow) => <span key={grow} className="h-8 basis-0 animate-pulse-soft rounded-md bg-secondary" style={{ flexGrow: grow }} />)}
@@ -419,9 +423,9 @@ export function ContinuationDialog({ session, source, into, initialHarness, revi
         <DialogFooter className="mt-6">
           <Button variant="ghost" disabled={!canClose} onClick={close}>{destination ? "Open New Session" : "Cancel"}</Button>
           {!loading && (!context || !settings) && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
-          {inInput && <Button disabled={pressing} onClick={() => void pressEnter()}>{pressing ? <><LoaderCircle className="size-4 animate-spin" />Pressing Enter…</> : inInput.pressed ? "Press Enter Again" : "Press Enter"}</Button>}
-          {!sent && onMachine && <Button disabled={starting || !onMachine.machine} onClick={() => void continueOnMachine()} data-testid="handoff-continue-on-machine">{starting ? <><LoaderCircle className="size-4 animate-spin" />Preparing…</> : `Continue on ${onMachine.machine?.name ?? "the machine"}`}</Button>}
-          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !destinationReady} onClick={() => void start()}>{starting ? <><LoaderCircle className="size-4 animate-spin" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Retry Start" : into ? "Link and Start" : "Start New Session"}</Button>}
+          {inInput && <Button disabled={pressing} onClick={() => void pressEnter()}>{pressing ? <><ProcessingMark tone="current" decorative className="size-4" />Pressing Enter…</> : inInput.pressed ? "Press Enter Again" : "Press Enter"}</Button>}
+          {!sent && onMachine && <Button disabled={starting || !onMachine.machine} onClick={() => void continueOnMachine()} data-testid="handoff-continue-on-machine">{starting ? <><ProcessingMark tone="current" decorative className="size-4" />Preparing…</> : `Continue on ${onMachine.machine?.name ?? "the machine"}`}</Button>}
+          {!sent && !onMachine && <Button disabled={loading || starting || !context || !settings || !destinationReady} onClick={() => void start()}>{starting ? <><ProcessingMark tone="current" decorative className="size-4" />{delivering ? "Confirming delivery…" : "Starting…"}</> : destination ? "Retry Start" : into ? "Link and Start" : "Start New Session"}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

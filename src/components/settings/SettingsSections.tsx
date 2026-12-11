@@ -5,13 +5,15 @@ import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarOrderError } from "@/components/layout/SidebarSort";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronRight, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Search, Sun } from "@/icons";
+import { Check, ChevronRight, ChevronsUpDown, ExternalLink, Monitor, Moon, RefreshCw, Search, Sun } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
+import { AI_EDITOR_MODELS, englishFor, type AiEditorModel } from "@/lib/aiEdit";
 import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
@@ -114,6 +116,31 @@ export function GeneralTab() {
         <RichComposerRow />
       </SettingsCardGroup>
 
+      <SettingsCardGroup title="Writing">
+        <RegisteredSetting setting="general.autocorrect"
+          control={<Switch aria-label="Spell check while typing" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditor"
+          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
+        />
+        <RegisteredSetting setting="general.aiEditorModel" control={
+          <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[10rem]`}>
+            <select aria-label="AI Editor model" value={prefs.aiEditorModel} onChange={e => setPrefs({ aiEditorModel: e.target.value as AiEditorModel })} className={SETTINGS_PILL_SELECT_CLASS}>
+              {AI_EDITOR_MODELS.map((model) => <option key={model.value} value={model.value}>{model.label}</option>)}
+            </select>
+            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+          </span>
+        } />
+        <RegisteredSetting setting="general.englishVariant" control={
+          <Segmented
+            aria-label="English variant"
+            value={prefs.englishVariant}
+            onChange={(englishVariant) => setPrefs({ englishVariant })}
+            options={[{ value: "system", label: `System (${englishFor("system", navigator.language).toUpperCase()})` }, { value: "us", label: "US" }, { value: "uk", label: "UK" }]}
+          />
+        } />
+      </SettingsCardGroup>
+
       <SettingsCardGroup title="Agent & CLI">
         {/* PRO-40: unless the app ships the in-window confirmation alone. */}
         {CLOUD_CONTROL_HAS_SETTING && (
@@ -148,7 +175,7 @@ export function GeneralTab() {
           }
           control={
             <Button size="sm" variant="outline" className="rounded-full" disabled={cliBusy || cli?.installed} onClick={() => void installCli()}>
-              {cliBusy ? <Loader2 className="animate-spin" /> : cli?.installed ? <Check /> : null}
+              {cliBusy ? <ProcessingMark size="icon" tone="current" decorative /> : cli?.installed ? <Check /> : null}
               {cli?.installed ? "Installed" : "Install"}
             </Button>
           }
@@ -267,12 +294,6 @@ export function GeneralTab() {
             onChange={(event) => setPrefs({ fixErrorsInstructions: event.target.value })}
             placeholder="For example: run the affected tests before committing."
             className="w-full resize-y rounded-xl border border-hairline-strong bg-well px-3 py-2 text-xs outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20" />}
-        />
-        <RegisteredSetting setting="general.autocorrect"
-          control={<Switch aria-label="Autocorrect" checked={prefs.autocorrect} onCheckedChange={(v) => setPrefs({ autocorrect: v })} />}
-        />
-        <RegisteredSetting setting="general.aiEditor"
-          control={<Switch aria-label="AI Editor" checked={prefs.aiEditor} onCheckedChange={(v) => setPrefs({ aiEditor: v })} />}
         />
         <RegisteredSetting setting="general.useWorktree"
           control={<Switch checked={prefs.useWorktree} onCheckedChange={(v) => setPrefs({ useWorktree: v })} />}
@@ -970,12 +991,12 @@ function BrowserRuntimeRow() {
         control={
           status?.binary && !status.browser ? (
             <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void install()}>
-              {busy === "install" ? <Loader2 className="animate-spin" /> : null}
+              {busy === "install" ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Install Chromium
             </Button>
           ) : (
             <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void refresh()}>
-              {busy === "check" ? <Loader2 className="animate-spin" /> : status?.browser ? <Check /> : <RefreshCw />}
+              {busy === "check" ? <ProcessingMark size="icon" tone="current" decorative /> : status?.browser ? <Check /> : <RefreshCw />}
               {status?.browser ? "Ready" : "Re-check"}
             </Button>
           )
@@ -1046,7 +1067,7 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
               {skillError && <div className="mt-1 text-xs text-destructive">{skillError}</div>}
             </div>
             <Button size="sm" variant="outline" className="shrink-0 rounded-full" disabled={skillBusy || skill?.installed} onClick={() => void installSkill()}>
-              {skillBusy ? <Loader2 className="animate-spin" /> : skill?.installed ? <Check /> : null}
+              {skillBusy ? <ProcessingMark size="icon" tone="current" decorative /> : skill?.installed ? <Check /> : null}
               {skill?.installed ? "Installed" : "Install skill"}
             </Button>
           </div>
