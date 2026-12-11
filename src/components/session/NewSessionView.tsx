@@ -1,3 +1,5 @@
+import { basename } from "@/lib/paths";
+import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { AllowNewMachines } from "@/components/cloud/AllowNewMachines";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
@@ -6,9 +8,10 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
-import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -19,12 +22,7 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
@@ -54,10 +52,9 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, runningModelName } from "@/lib/models";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
-import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
@@ -67,6 +64,8 @@ import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLAS
 import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { useNewSessionPicker } from "./useNewSessionPicker";
+import { AgentModelMenu } from "@/components/chat/AgentModelMenu";
+import { useSessionAgentPicker } from "./useSessionAgentPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
@@ -1157,7 +1156,7 @@ export function NewSessionView({
         branch: null,
         baseRef: null,
         worktreeRemoved: false,
-        title: title || "New chat",
+        title: title || "New session",
         created: nowIso,
         modified: nowIso,
         archived: false,
@@ -1507,6 +1506,7 @@ export function NewSessionView({
   };
 
   // "Where it runs" (PRO-348): This Computer, Remote (each organization's cloud) and SSH hosts, first in the header once a project is chosen.
+  // A projectless chat has no chip: it can only run on this computer (cloud and SSH sessions start in a project), so there is nothing to choose.
   const whereShown = !projectless && (!!project || !!cloud || !!machine);
   const cloudWhere: CloudWhere[] = cloudChoices.flatMap((section) => {
     if (placement.ready.some(({ orgId }) => orgId === section.orgId)) {
@@ -1568,7 +1568,7 @@ export function NewSessionView({
   ) : preset?.cwd ? (
     <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
       <GitBranch className="size-3.5 shrink-0" />
-      <span className="truncate font-mono">{workspace?.name ?? preset.cwd.split("/").pop()}</span>
+      <span className="truncate font-mono">{workspace?.name ?? basename(preset.cwd)}</span>
     </span>
   ) : useWorktree ? (
     <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" title={`Works on a new branch of its own, made from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}, so it never touches your other work.`}>
@@ -1583,7 +1583,18 @@ export function NewSessionView({
   );
   const displayError = error ?? externalError ?? null;
   const automated = pipelineLaunch.value.resolveConflicts || pipelineLaunch.value.autoMerge;
-  const modelMenu = useRowMenu({ onOpenChange: (open) => open && void menuSelection.refreshModels() });
+  const modelMenu = useRowMenu({ onOpenChange: (open) => {
+    if (open) void menuSelection.refreshModels();
+    else newPicker.setQuery("");
+  } });
+  // The one picker (P8, `new`): a favourite or another provider's model only changes what this session starts with.
+  const pickerMenu = useSessionAgentPicker({
+    selection: menuSelection,
+    context: "new",
+    onSetup: remote ? undefined : setSetupPick,
+    onPicked: () => modelMenu.root.onOpenChange(false),
+  });
+  const newPicker = pickerMenu.picker;
   const modelText = menuSelection.unavailableModel
     ? `Unavailable: ${menuSelection.unavailableModel}`
     : menuSelection.model
@@ -1695,7 +1706,7 @@ export function NewSessionView({
                   <DropdownMenuTrigger asChild {...folderMenu.trigger}>
                     <button type="button" className={projectButton} title={quickCwd ?? (quick ? "A scratch folder made for this chat" : "The shared folder for ordinary chats")} aria-label="Working directory">
                       {quickCwd ? <FolderOpen className="size-3.5 text-muted-foreground" /> : <MessageCircle className="size-3.5 text-muted-foreground" />}
-                      <span className="truncate">{quickCwd ? (quickCwd.replace(/\/+$/, "").split("/").pop() || quickCwd) : defaultFolder}</span>
+                      <span className="truncate">{quickCwd ? basename(quickCwd) : defaultFolder}</span>
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
@@ -1945,7 +1956,7 @@ export function NewSessionView({
                     </Popover.Trigger>
                   </WithTooltip>
                   <Popover.Portal>
-                    <Popover.Content
+                    <Popover.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
                       side="top"
                       align="start"
                       sideOffset={8}
@@ -2180,112 +2191,8 @@ export function NewSessionView({
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="min-w-[15rem]">
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger data-testid="agent-menu-agent">
-                        <span className="flex-1">Agent</span>
-                        <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.harness?.name ?? "Choose an agent"}</span>
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="min-w-[14rem]">
-                        {(() => {
-                          const renderItem = (h: (typeof menuSelection.harnesses)[number]) => {
-                            const state = menuSelection.readiness?.[h.id]?.state;
-                            const unavailable = menuSelection.here && (!h.available || (menuSelection.readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
-                            const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
-                            const setup = unavailable && !remote && (state === "missing" || state === "signed_out");
-                            return (
-                              <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? setSetupPick(h.id) : menuSelection.selectHarness(h.id)}>
-                                <AgentMark id={h.id} decorative brand />
-                                <span>{h.name}</span>
-                                {h.id === menuSelection.harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
-                              </DropdownMenuItem>
-                            );
-                          };
-                          const installed = menuSelection.harnesses.filter((h) => !menuSelection.here || (h.available && menuSelection.readiness?.[h.id]?.state !== "missing"));
-                          const notInstalled = menuSelection.harnesses.filter((h) => menuSelection.here && (!h.available || menuSelection.readiness?.[h.id]?.state === "missing"));
-                          if (installed.length === 0 || notInstalled.length === 0) return menuSelection.harnesses.map(renderItem);
-                          return (
-                            <>
-                              {installed.map(renderItem)}
-                              <DropdownMenuSeparator />
-                              <DropdownMenuSub>
-                                <DropdownMenuSubTrigger data-testid="agent-menu-more">
-                                  <span className="text-muted-foreground">More agents</span>
-                                  <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
-                                </DropdownMenuSubTrigger>
-                                <DropdownMenuSubContent className="min-w-[14rem]">
-                                  {notInstalled.map(renderItem)}
-                                </DropdownMenuSubContent>
-                              </DropdownMenuSub>
-                            </>
-                          );
-                        })()}
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-
-                    {menuSelection.harness && menuSelection.accounts && menuSelection.account && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <span>Account</span>
-                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.account.label}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[14rem]">
-                            <AccountRadioItems accounts={menuSelection.accounts.accounts} value={menuSelection.account.id} onValueChange={menuSelection.selectAccount} />
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-
-                    {menuSelection.harness && (menuSelection.model || menuSelection.unavailableModel || menuSelection.allowDefaultEffort) && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <span>Model</span>
-                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-2xs text-faint">{modelText}</span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[12rem]">
-                            <DropdownMenuRadioGroup value={menuSelection.modelId} onValueChange={menuSelection.selectModel}>
-                              {modelGroups(menuSelection.models).map((group) => (
-                                <Fragment key={group.title ?? "models"}>
-                                  {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
-                                  {group.models.map((m) => {
-                                    const note = modelNote(m, menuSelection.models);
-                                    return (
-                                      <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-wrap whitespace-normal">
-                                        {m.label}
-                                        {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
-                                      </DropdownMenuRadioItem>
-                                    );
-                                  })}
-                                </Fragment>
-                              ))}
-                            </DropdownMenuRadioGroup>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-
-                    {menuSelection.harness && menuSelection.model && menuSelection.model.efforts.length > 0 && (
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger data-testid="agent-menu-effort">
-                          <span className="flex-1">Effort</span>
-                          <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{effortText ?? "Default"}</span>
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent className="min-w-[12rem]">
-                          <DropdownMenuRadioGroup value={menuSelection.effort ?? ""} onValueChange={menuSelection.selectEffort}>
-                            {menuSelection.allowDefaultEffort && <DropdownMenuRadioItem value="">Default</DropdownMenuRadioItem>}
-                            {menuSelection.model.efforts.map((e) => (
-                              <DropdownMenuRadioItem key={e} value={e}>
-                                {EFFORT_LABEL[e] ?? e}
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </DropdownMenuRadioGroup>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                    )}
+                  <DropdownMenuContent align="start" className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin">
+                    <AgentModelMenu {...pickerMenu} testIdPrefix="agent-menu" />
                   </DropdownMenuContent>
                 </DropdownMenu>
 
@@ -2322,7 +2229,7 @@ export function NewSessionView({
                         : "bg-veil-strong text-muted-foreground opacity-70",
                     )}
                   >
-                    {busy ? <Loader2 className="animate-spin" /> : <ArrowRight aria-hidden />}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowRight aria-hidden />}
                   </button>
                 </div>
               </div>
@@ -2340,7 +2247,7 @@ export function NewSessionView({
               )}
               {cloud && starting && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status" data-testid="cloud-start-status">
-                  {busy && <Loader2 className="size-3.5 animate-spin" />} {starting}
+                  {busy && <ProcessingMark tone="current" decorative className="size-3.5" />} {starting}
                 </div>
               )}
               {/* The notice above already offers the install when it is for this agent. */}

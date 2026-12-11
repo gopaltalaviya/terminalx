@@ -45,7 +45,7 @@ import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setPrefs } from "@/lib/prefs";
 import { setDraft } from "@/lib/drafts";
-import { setFavouriteSlot } from "@/lib/favouriteModels";
+import { setFavourites } from "@/lib/favouriteModels";
 import { resetSnippetsCache } from "@/lib/snippets";
 
 class QuietResizeObserver {
@@ -249,7 +249,7 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     const setFastMode = vi.fn(async () => undefined);
     const { backend, setModel, setEffort } = makeRemoteBackend({ setFastMode });
 
-    setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "high", fast: true });
+    setFavourites([{ provider: "claude", model: "sonnet", effort: "high", fast: true }]);
 
     render(
       <TooltipProvider>

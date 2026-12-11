@@ -318,6 +318,41 @@ describe("Settings search", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("closes on Escape when the only other menus or dialogs in the page are hidden or closed (G32)", () => {
+    const onBack = vi.fn();
+    const leftovers = [
+      Object.assign(document.createElement("div"), { hidden: true }),
+      document.createElement("div"),
+      document.createElement("div"),
+    ];
+    leftovers[0].setAttribute("role", "menu");
+    leftovers[1].setAttribute("role", "listbox");
+    leftovers[1].setAttribute("data-state", "closed");
+    leftovers[2].setAttribute("role", "dialog");
+    leftovers[2].style.display = "none";
+    for (const node of leftovers) document.body.appendChild(node);
+    try {
+      render(<SettingsPage initialTab="appearance" onBack={onBack} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onBack).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const node of leftovers) node.remove();
+    }
+    // An open one still holds Escape for itself.
+    cleanup();
+    const open = document.createElement("div");
+    open.setAttribute("role", "menu");
+    document.body.appendChild(open);
+    try {
+      const held = vi.fn();
+      render(<SettingsPage initialTab="appearance" onBack={held} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(held).not.toHaveBeenCalled();
+    } finally {
+      open.remove();
+    }
+  });
+
   it("clears a search with results on the first Escape, closes search on the second, and closes Settings on the third", () => {
     const onBack = vi.fn();
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
@@ -443,12 +478,29 @@ describe("Website links", () => {
   });
 });
 
-describe("Autocorrect (#525)", () => {
-  it("is a switch in General, after Fold tool calls, off until turned on, and saves the choice", () => {
+describe("Writing (#525, P9)", () => {
+  it("groups spell check, the AI Editor, its model and English variant under Writing in General", () => {
+    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
+    const writing = screen.getByRole("region", { name: "Writing" });
+    const labels = ["Spell check while typing", "AI Editor", "AI Editor model", "English variant"];
+    for (const label of labels) expect(within(writing).getByText(label, { selector: "*:not([role=switch])" })).toBeTruthy();
+    expect(screen.queryByText("Autocorrect")).toBeNull();
+    expect(within(writing).getByText(/smart quotes and dashes/)).toBeTruthy();
+    expect(within(writing).getByText(/any tab with your Claude Code sign-in/)).toBeTruthy();
+  });
+
+  it("uses the same writing labels on the Conversations page", () => {
+    render(<SettingsPage initialTab="conversations" onBack={vi.fn()} />);
+    const tab = screen.getByTestId("conversations-settings-tab");
+    expect(within(tab).getByRole("switch", { name: "Spell check while typing" })).toBeTruthy();
+    expect(within(tab).queryByText("Autocorrect")).toBeNull();
+    expect(within(tab).queryByText(/code editor views/)).toBeNull();
+  });
+
+  it("spell check is a switch, off until turned on, and saves the choice", () => {
     setPrefs({ autocorrect: false });
     render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-    const toggle = screen.getByRole("switch", { name: "Autocorrect" });
-    expect(screen.getByText("Fold tool calls").compareDocumentPosition(screen.getByText("Autocorrect")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Spell check while typing" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     expect(getPrefs().autocorrect).toBe(true);
@@ -456,6 +508,20 @@ describe("Autocorrect (#525)", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(getPrefs().autocorrect).toBe(false);
+  });
+
+  it("chooses the AI Editor model (Claude Haiku by default) and the English variant (system by default)", () => {
+    setPrefs({ aiEditorModel: "haiku", englishVariant: "system" });
+    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
+    const model = screen.getByRole("combobox", { name: "AI Editor model" });
+    expect((model as HTMLSelectElement).value).toBe("haiku");
+    expect(within(model).getByRole("option", { name: "Claude Haiku" })).toBeTruthy();
+    fireEvent.change(model, { target: { value: "sonnet" } });
+    expect(getPrefs().aiEditorModel).toBe("sonnet");
+    const variant = screen.getByRole("radiogroup", { name: "English variant" });
+    expect(within(variant).getByRole("radio", { name: /System/ }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(variant).getByRole("radio", { name: "UK" }));
+    expect(getPrefs().englishVariant).toBe("uk");
   });
 });
 

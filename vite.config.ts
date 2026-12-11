@@ -307,6 +307,9 @@ export default defineConfig(async () => ({
     },
   },
   test: {
+    // Node 25+ ships its own localStorage, which shadows jsdom's and is unusable without a
+    // storage file; switch it off in the test workers so plain `vitest run` works on every Node.
+    execArgv: ["--no-experimental-webstorage"],
     projects: [
       {
         extends: true,

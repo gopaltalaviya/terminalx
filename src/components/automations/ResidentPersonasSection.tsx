@@ -5,11 +5,11 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
-  LoaderCircle,
   Lock,
   RefreshCw,
   RotateCw,
 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -191,7 +191,7 @@ export function ResidentPersonasSection({
               disabled={loading}
               onClick={() => void refresh()}
             >
-              {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
+              {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh
             </Button>
           )}
           <Button
@@ -550,7 +550,7 @@ function PersonaCard({
 
             <div className="flex items-center justify-end">
               <Button type="submit" size="sm" variant="secondary" disabled={rotation.evaluating}>
-                {rotation.evaluating ? <LoaderCircle className="animate-spin" /> : null}
+                {rotation.evaluating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                 {rotation.evaluating ? "Evaluating…" : "Evaluate rotation"}
               </Button>
             </div>

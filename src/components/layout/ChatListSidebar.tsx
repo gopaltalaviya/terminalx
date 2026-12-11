@@ -180,7 +180,15 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             groupByStatus={byStatus}
             onBack={() => setShowArchived(false)}
           />
-        ) : (
+        ) : null}
+        {showArchived && showRemote && (
+          // Machines' and organizations' archives are reachable here too (cloud lists show only archived sessions while it is on).
+          <>
+            <MachinesSection archivedOnly />
+            <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
+          </>
+        )}
+        {showArchived ? null : (
         <>
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}

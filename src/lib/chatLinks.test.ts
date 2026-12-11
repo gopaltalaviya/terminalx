@@ -4,9 +4,10 @@ import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser
 import { editorLinkContext, getEditors, openFile } from "@/lib/editors";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
-import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
+import { resetPanelTabs, takePanelFile, takePanelTab } from "@/lib/panelTab";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
 import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
+import { selectSession } from "@/lib/sessions";
 import { openChatLink, parseChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/editors", async (importOriginal) => {
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
 const context = { sessionId: "origin-session", cwd: "/workspace" };
+const panelEditor = (rel: string) => getEditors().editors.find((entry) => entry.rel === rel && "placement" in entry && entry.placement === "panel") as Extract<ReturnType<typeof getEditors>["editors"][number], { rel: string }> & { id: string; jump?: unknown; workspaceRoot?: string };
 const info = (patch: Partial<LocalPathInfo> = {}): LocalPathInfo => ({
   path: "/workspace/src/index.ts",
   root: "/workspace",
@@ -96,6 +98,19 @@ describe("chat link routing", () => {
     expect(openUrl).not.toHaveBeenCalled();
   });
 
+  it("leaves the side panel alone when another session was opened while the page was being made", async () => {
+    setPrefs({ linkBrowser: "terminalx" });
+    selectSession("origin-session");
+    vi.mocked(openBrowserPage).mockImplementationOnce(async () => {
+      selectSession("other-session");
+      return "panel-page";
+    });
+    await openChatLink(parseChatLink("https://example.test/elsewhere"), context);
+    expect(openBrowserPage).toHaveBeenCalledWith("/workspace", "https://example.test/elsewhere", { showInPanel: true });
+    expect(takePanelTab()).toBeNull();
+    selectSession(null);
+  });
+
   it("opens the side panel's Browser tab even while bringing the page to the front has not answered", async () => {
     setPrefs({ linkBrowser: "terminalx" });
     vi.mocked(focusBrowserPage).mockImplementationOnce(() => new Promise<void>(() => {}));
@@ -103,15 +118,25 @@ describe("chat link routing", () => {
     expect(takePanelTab()).toBe("browser");
   });
 
-  it("opens text and media internally with line references", async () => {
+  it("opens text and media internally with line references, in a local session's side panel like a chat link", async () => {
     vi.mocked(fs.inspectPath).mockResolvedValue(info());
     await openChatLink(parseChatLink("src/index.ts:12:3"), context);
     expect(fs.inspectPath).toHaveBeenCalledWith("/workspace", "src/index.ts");
-    expect(openFile).toHaveBeenCalledWith("origin-session", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace");
+    expect(openFile).not.toHaveBeenCalled();
+    expect(takePanelFile()).toBe(panelEditor("src/index.ts").id);
+    expect(panelEditor("src/index.ts").jump).toMatchObject({ line: 12, col: 3 });
 
     vi.mocked(fs.inspectPath).mockResolvedValue(info({ path: "/tmp/图 像.png", root: "/tmp", rel: "图 像.png", text: false }));
     await openChatLink(parseChatLink("file:///tmp/%E5%9B%BE%20%E5%83%8F.png"), context);
-    expect(openFile).toHaveBeenLastCalledWith("origin-session", "/tmp", "图 像.png", undefined, "/workspace");
+    expect(takePanelFile()).toBe(panelEditor("图 像.png").id);
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("opens a checkout's file in its editor pane, as a chat link does", async () => {
+    vi.mocked(fs.inspectPath).mockResolvedValue(info());
+    await openChatLink(parseChatLink("src/index.ts:12:3"), { sessionId: "checkout:/workspace", cwd: "/workspace" });
+    expect(openFile).toHaveBeenCalledWith("checkout:/workspace", "/workspace", "src/index.ts", { line: 12, col: 3 }, "/workspace");
+    expect(takePanelFile()).toBeNull();
   });
 
   it("keeps the originating workspace when an outside Markdown preview opens web and nested file links", async () => {
@@ -128,7 +153,8 @@ describe("chat link routing", () => {
     vi.mocked(fs.inspectPath).mockResolvedValueOnce(info({ path: "/tmp/nested/Next.md", root: "/tmp/nested", rel: "Next.md" }));
     await openChatLink(parseChatLink("nested/Next.md"), previewContext);
     expect(fs.inspectPath).toHaveBeenLastCalledWith("/tmp", "nested/Next.md");
-    expect(openFile).toHaveBeenLastCalledWith("origin-session", "/tmp/nested", "Next.md", undefined, "/workspace");
+    expect(takePanelFile()).toBe(panelEditor("Next.md").id);
+    expect(panelEditor("Next.md")).toMatchObject({ sessionId: "origin-session", root: "/tmp/nested", workspaceRoot: "/workspace" });
   });
 
   it.each(["report.pdf", "proposal.docx", "archive.zip"])('sends unsupported document "%s" to the native opener', async (rel) => {

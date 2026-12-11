@@ -1,3 +1,4 @@
+import { basename } from "@/lib/paths";
 import type { ReactNode } from "react";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import {
@@ -154,7 +155,7 @@ export async function openAgentTabTelling(session: Pick<SessionEntry, "id" | "cw
     const detail = rest.join("\n").trim();
     const file = settingsFileIn(detail);
     const actions: ErrorToastAction[] = [retry];
-    if (file) actions.push({ label: `Open ${file.split("/").pop()}`, keepOpen: true, run: () => openSettingsFile(session.id, session.cwd, file) });
+    if (file) actions.push({ label: `Open ${basename(file)}`, keepOpen: true, run: () => openSettingsFile(session.id, session.cwd, file) });
     showError("", detail || undefined, { title: `Couldn't open a new ${name} tab: ${reason.replace(/[.:]+$/, "")}`, key, actions, copy: false });
   };
   const exits = await hearPaneExits();
@@ -525,7 +526,7 @@ export function TabMenuItems({
           ) : null}
           {agentTab && counterpart ? (
             <ContextMenuItem disabled={off} onSelect={() => openAgentHandoff(session, agentTab, counterpart.id)}>
-              <AgentMark id={counterpart.id} decorative /> Hand off to {counterpart.name}
+              <AgentMark id={counterpart.id} decorative brand /> Hand off to {counterpart.name}
             </ContextMenuItem>
           ) : null}
           {tab.kind === "agent" && !floating ? (
@@ -609,7 +610,7 @@ export function TabMenuItems({
             <ContextMenuSubContent>
               {store.harnesses.map((harness) => (
                 <ContextMenuItem key={harness.id} disabled={!harness.available} onSelect={() => open({ kind: "agent", harness: harness.id, model: getPrefs().lastModel[harness.id], effort: getPrefs().lastEffort[harness.id] ?? null, mode: getPrefs().lastMode })}>
-                  <AgentMark id={harness.id} decorative />
+                  <AgentMark id={harness.id} decorative brand />
                   <span>{harness.name}</span>
                   {!harness.available ? <span className="ml-auto pl-3 text-xs text-faint">not installed</span> : null}
                 </ContextMenuItem>
