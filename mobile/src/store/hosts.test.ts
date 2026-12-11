@@ -16,7 +16,7 @@ vi.mock("expo-secure-store", () => ({
 }));
 vi.mock("../data/transcript-cache", () => ({ clearTranscriptCaches: async () => undefined }));
 
-const { HOSTS_KEY, UNREADABLE_HOSTS_KEY, readHosts, removeHost, savePairedHost, setHostNames } = await import("./hosts");
+const { HOSTS_KEY, UNREADABLE_HOSTS_KEY, readHostCredential, readHosts, removeHost, savePairedHost, setHostNames, writeHostCredential } = await import("./hosts");
 type StoredHost = Awaited<ReturnType<typeof readHosts>>[number];
 
 const host = (id: string, fields: Partial<StoredHost> = {}): StoredHost => ({
@@ -65,5 +65,52 @@ describe("the phone's paired computers", () => {
     const hosts = await readHosts();
     expect(hosts.map((item) => item.id).sort()).toEqual(["host-a", "host-b"]);
     expect(hosts.find((item) => item.id === "host-a")?.customName).toBe("Studio");
+  });
+
+  it("keeps a second list that is not JSON aside too, beside the first", async () => {
+    storage.set(HOSTS_KEY, "{first");
+    await savePairedHost(host("host-a"), credential);
+    storage.set(HOSTS_KEY, "{second");
+    await readHosts();
+    await readHosts();
+    await savePairedHost(host("host-b"), credential);
+    expect(storage.get(UNREADABLE_HOSTS_KEY)).toBe("{first");
+    const kept = [...storage.entries()].filter(([key]) => key.startsWith(UNREADABLE_HOSTS_KEY)).map(([, value]) => value);
+    expect(kept.sort()).toEqual(["{first", "{second"]);
+  });
+
+  it("keeps a bounded number of unreadable lists, the first and the newest", async () => {
+    for (let index = 0; index < 12; index++) {
+      storage.set(HOSTS_KEY, `{broken ${index}`);
+      await readHosts();
+    }
+    const kept = [...storage.entries()].filter(([key]) => key.startsWith(UNREADABLE_HOSTS_KEY)).map(([, value]) => value);
+    expect(kept.length).toBeLessThanOrEqual(5);
+    expect(kept).toContain("{broken 0");
+    expect(kept).toContain("{broken 11");
+  });
+});
+
+describe("a paired computer's stored credential", () => {
+  const credentialKey = "secure:terminalx.mobile-relay.credentials.host-a";
+
+  it("reads a damaged credential as none, and keeps it aside in the keychain", async () => {
+    storage.set(credentialKey, "{not json");
+    await expect(readHostCredential("host-a")).resolves.toBeNull();
+    const aside = [...storage.entries()].filter(([key]) => key.startsWith(`${credentialKey}.`)).map(([key, value]) => [key.startsWith("secure:"), value]);
+    expect(aside).toEqual([[true, "{not json"]]);
+  });
+
+  it("still reads a good credential", async () => {
+    await writeHostCredential("host-a", credential);
+    await expect(readHostCredential("host-a")).resolves.toEqual(credential);
+  });
+
+  it("forgetting the computer deletes the credential kept aside", async () => {
+    await savePairedHost(host("host-a"), credential);
+    storage.set(credentialKey, "{not json");
+    await readHostCredential("host-a");
+    await removeHost("host-a");
+    expect([...storage.keys()].filter((key) => key.startsWith(credentialKey))).toEqual([]);
   });
 });
