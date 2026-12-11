@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   Check,
   ChevronRight,
@@ -6,7 +7,6 @@ import {
   ExternalLink,
   FileDiff,
   Globe,
-  Loader2,
   MessageCircleQuestion,
   MessageSquare,
   Terminal,
@@ -121,7 +121,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
         ) : isDone ? (
           <Check className="size-3.5 shrink-0 text-add" aria-label="Completed" />
         ) : (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" aria-label="In progress" />
+          <StatusPinwheel state="working" label="In progress" />
         )}
         <span className="min-w-0 truncate text-xs font-medium text-foreground" data-testid="progress-title">
           {title}
@@ -209,7 +209,7 @@ export function WorkspaceDiffCard({ call, defaultOpen = false }: ToolCardProps) 
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <StatusPinwheel state="working" decorative />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
@@ -261,7 +261,7 @@ export function TerminalOutputCard({ call, defaultOpen = false }: ToolCardProps)
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <StatusPinwheel state="working" decorative />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
@@ -309,7 +309,7 @@ export function DiffCommentsCard({ call, defaultOpen = false }: ToolCardProps) {
       >
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <StatusPinwheel state="working" decorative />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
@@ -365,7 +365,7 @@ export function OpenBrowserTabCard({ call, sessionId }: ToolCardProps) {
     <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs" data-testid="terminalx-open-browser-card">
       <McpServerBadge name="terminalx" builtIn className="size-4" />
       {pending ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
@@ -413,7 +413,7 @@ export function AskUserQuestionCard({ call }: ToolCardProps) {
       <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-2 text-xs">
         <McpServerBadge name="terminalx" builtIn className="size-4" />
         {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <StatusPinwheel state="needs-you" decorative />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (

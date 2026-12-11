@@ -1,3 +1,4 @@
+import { basename, trimTrailingSeparators } from "@/lib/paths";
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
@@ -102,8 +103,9 @@ import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib
 
 import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
+import { RowSignal, useRowSignal } from "@/components/ui/StatusSignal";
 
-const canon = (path: string) => path.replace(/\/+$/, "");
+const canon = trimTrailingSeparators;
 
 const SWARM_BRANCH_RE = /^swarm\//i;
 const SWARM_WORKTREE_RE = /^swarm[-/]/i;
@@ -167,11 +169,11 @@ export function conversationLink(
     if (!session.link) return null;
     const linked = canon(session.link.path);
     const project = projects.find((entry) => canon(entry.path) === linked) ?? null;
-    return { path: session.link.path, project, name: project?.name ?? (linked.split("/").pop() || linked), branch };
+    return { path: session.link.path, project, name: project?.name ?? basename(linked), branch };
   }
   const path = canon(session.projectPath);
   const project = projects.find((entry) => canon(entry.path) === path) ?? null;
-  return { path: session.projectPath, project, name: project?.name ?? (path.split("/").pop() || path), branch };
+  return { path: session.projectPath, project, name: project?.name ?? basename(path), branch };
 }
 
 /** A quick chat is linked to the listed project it was pointed into, else to nothing: it is listed under Chats (#1464). */
@@ -778,7 +780,15 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             selectedId={store.selectedSessionId}
             onBack={() => setShowArchived(false)}
           />
-        ) : (
+        ) : null}
+        {showArchived && showRemote && (
+          // Machines' and organizations' archives are reachable here too (cloud lists show only archived sessions while it is on).
+          <>
+            <MachinesSection archivedOnly />
+            <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
+          </>
+        )}
+        {showArchived ? null : (
         <>
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
@@ -1206,8 +1216,9 @@ export function SidebarFooter({
   return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} onOpenIssues={onOpenIssues} />;
 }
 
-/** Why Pull requests waits: the panel it opens belongs to a session. */
+/** Why Pull requests waits: the panel it opens belongs to a session, and shows that session's repository. */
 const PRS_NEED_SESSION = "Open a session to see pull requests";
+const PRS_NEED_REPOSITORY = "This session has no Git repository, so it has no pull requests";
 
 function SidebarIconFooter({
   onOpenAccount,
@@ -1219,7 +1230,12 @@ function SidebarIconFooter({
   onOpenIssues: () => void;
 }) {
   const store = useSessionStore();
-  const hasSession = store.selectedSessionId != null && store.sessions.some((entry) => entry.id === store.selectedSessionId);
+  const openSession = store.selectedSessionId != null ? store.sessions.find((entry) => entry.id === store.selectedSessionId) : undefined;
+  const hasSession = !!openSession;
+  // A chat or a plain folder has no repository: nothing for the Pull requests panel to show.
+  const openProject = openSession ? store.projects.find((project) => canon(project.path) === canon(openSession.projectPath)) : undefined;
+  const hasRepository = !!openSession && (!!openSession.branch || (!!openProject && openProject.kind !== "folder"));
+  const prsReason = !hasSession ? PRS_NEED_SESSION : !hasRepository ? PRS_NEED_REPOSITORY : null;
   const prsReasonId = useId();
   const settingsBinding = useKeymap()["app.settings"][0];
   const settingsKeys = settingsBinding ? keycaps(settingsBinding) : [];
@@ -1260,24 +1276,24 @@ function SidebarIconFooter({
           )}
         </Button>
       </WithTooltip>
-      <WithTooltip label={hasSession ? "Pull requests" : PRS_NEED_SESSION} shortcut={hasSession ? "panel.repository" : undefined} side="top">
+      <WithTooltip label={prsReason ?? "Pull requests"} shortcut={prsReason ? undefined : "panel.repository"} side="top">
         <Button
           variant="ghost"
           size="icon-sm"
           // aria-disabled rather than disabled: it stays focusable, so its tooltip says why it waits.
           className={cn(FOOTER_ICON, "aria-disabled:cursor-default aria-disabled:text-faint aria-disabled:hover:bg-transparent aria-disabled:hover:text-faint")}
           aria-label="Pull requests"
-          aria-disabled={hasSession ? undefined : true}
-          aria-describedby={hasSession ? undefined : prsReasonId}
+          aria-disabled={prsReason ? true : undefined}
+          aria-describedby={prsReason ? prsReasonId : undefined}
           data-testid="sidebar-footer-prs"
           onClick={run(() => {
-            if (hasSession) showPanelTab("branch");
+            if (!prsReason) showPanelTab("branch");
           })}
         >
           <GitPullRequest aria-hidden />
         </Button>
       </WithTooltip>
-      {!hasSession && <span id={prsReasonId} hidden>{PRS_NEED_SESSION}</span>}
+      {prsReason && <span id={prsReasonId} hidden>{prsReason}</span>}
       <WithTooltip label="Issues" shortcut="app.issues" side="top">
         <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Issues" data-testid="sidebar-footer-issues" onClick={run(onOpenIssues)}>
           <CircleDot aria-hidden />
@@ -1679,8 +1695,8 @@ function ProjectGroup({
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
-            <WithTooltip label={`New chat in ${group.name}`}>
-              <Button variant="ghost" size="icon-xs" aria-label={`New chat in ${group.name}`} onClick={() => startSessionIn(group.path, null)}>
+            <WithTooltip label={`New session in ${group.name}`}>
+              <Button variant="ghost" size="icon-xs" aria-label={`New session in ${group.name}`} onClick={() => startSessionIn(group.path, null)}>
                 <Plus />
               </Button>
             </WithTooltip>
@@ -1809,7 +1825,7 @@ function ProjectGroup({
           </li>
         )}
         {branches.length === 0 && (
-          <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>
+          <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No sessions in the main list" : "No sessions yet"}</li>
         )}
         {removed.length > 0 && (
           <RemovedWorkspaces
@@ -2085,7 +2101,7 @@ function CleanupLine() {
       data-testid="sidebar-cleanup-line"
       className="mt-1 flex h-8 w-full items-center gap-2.5 rounded-control px-2.5 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
     >
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-faint" />
       <span className="min-w-0 flex-1 truncate">Clean up {kept} merged {kept === 1 ? "workspace" : "workspaces"}</span>
     </button>
   );
@@ -2543,6 +2559,7 @@ export function ConversationRow({
   const helper = helperActivity(useIssuePipelines(), session.id);
   // One status for all the sessions the row stands for: read out for screen readers; visual marks/pills stay opt-in.
   const rowStatus = useSessionRowStatus(peers);
+  const quietSignal = useRowSignal(session.id, rowStatus.icon === "working");
   const showingDiffStats = visibility.showRowExtras && hasRowDiffStats(peers, workspaces, rowStatus);
   const statusPill = visibility.showStatusPills && !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus, { hasDiffStats: showingDiffStats }) : null;
   // Without marks or pills a row still says when it needs you or has failed, with one quiet dot (working stays faint).
@@ -2641,9 +2658,10 @@ export function ConversationRow({
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-              <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
+              <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
+              {/* Unread is the title in bold: same line height, so the row keeps its size. */}
+              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "font-semibold text-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
               {statusPill && (
@@ -2656,7 +2674,7 @@ export function ConversationRow({
                   {statusPill.label}
                 </span>
               )}
-              {calmMark && (
+              {calmMark && quietSignal?.state !== "offline" && (
                 <span
                   aria-hidden
                   title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
@@ -2667,9 +2685,13 @@ export function ConversationRow({
                   <StatusPinwheel state={pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone]} decorative />
                 </span>
               )}
+              {quietSignal && (quietSignal.state === "offline" || !calmMark) && (
+                <span data-testid="row-status-signal" data-signal={quietSignal.state} className={cn("inline-flex shrink-0 items-center gap-1.5", yieldsToRowActions)}>
+                  <RowSignal signal={quietSignal} />
+                </span>
+              )}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
-              {unread && <span role="img" aria-label="Unread" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} />}
               {showPrDecoration && !showJumpBadge && (
                 <span
                   data-testid="row-pr-decoration"

@@ -7,7 +7,7 @@ import { reconcileCloudAttention, resolveCloudAttention } from "@/lib/cloudAtten
 import { buildCloudSessions, type CloudSessionRow } from "@/lib/cloudSessions";
 import type { CloudAgentTab } from "@/lib/cloudAgents";
 import { loadedSidebarSessions, sidebarOwner, unavailableSidebarOwner } from "./cloudSessionFixtures.test-utils";
-import { CloudProjectGroup } from "./CloudProjectRows";
+import { CloudProjectGroup, RowToneMark } from "./CloudProjectRows";
 
 const owners = vi.hoisted(() => ({ enabled: false, members: [] as import("@/lib/organizationMembers").OrganizationMember[], error: null as unknown }));
 vi.mock("@/lib/featureFlags", () => ({ featureFlags: { teamRoster: "team.roster.v1" }, useFeatureFlag: () => owners.enabled }));
@@ -177,5 +177,23 @@ describe("flat cloud session rows and authorized owner identity", () => {
     expect(screen.queryByRole("img", { name: "Workspace owner unavailable" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Workspace owner: Avery/ })).toBeNull();
     expect(screen.queryByText(sidebarOwner.email)).toBeNull();
+  });
+});
+
+describe("row tone marks", () => {
+  it("draws working and changing rows as the working pinwheel, and every other tone as a still dot", () => {
+    for (const tone of ["working", "changing"] as const) {
+      const { container, unmount } = render(<RowToneMark tone={tone} />);
+      const glyph = container.querySelector('[data-status-pinwheel="working"]');
+      expect(glyph?.getAttribute("aria-hidden"), tone).toBe("true");
+      expect(container.querySelector("[class*='animate-pulse']"), tone).toBeNull();
+      unmount();
+    }
+    for (const tone of ["ready", "idle", "done", "needs-you", "stopped", "attention", "archived"] as const) {
+      const { container, unmount } = render(<RowToneMark tone={tone} />);
+      expect(container.querySelector("[data-status-pinwheel]"), tone).toBeNull();
+      expect(container.querySelector("[class*='animate-pulse']"), tone).toBeNull();
+      unmount();
+    }
   });
 });

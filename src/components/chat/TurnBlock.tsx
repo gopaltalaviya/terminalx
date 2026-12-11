@@ -7,14 +7,14 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { callTarget, compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
-import { shortPath } from "@/lib/paths";
+import { basename, shortPath } from "@/lib/paths";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
@@ -43,7 +43,8 @@ import { turnFileChanges } from "@/lib/turnChanges";
 import { TurnChanges } from "./TurnChanges";
 import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures";
 import { ChatMedia } from "./ChatMedia";
-import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { ProcessingMark, StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { processingSignal } from "@/lib/statusSignals";
 import { MessageFiles } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
 import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
@@ -415,7 +416,7 @@ function TurnBody({
     const isShellStream = effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false;
     return (
       <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-xs" data-testid="streaming-tool">
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <ProcessingMark state="working" tone="info" decorative className="size-3.5 shrink-0" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
           <span className={cn("min-w-0 truncate text-xs text-muted-foreground", !isShellStream && "font-mono")}>
@@ -501,7 +502,12 @@ function TurnBody({
     turnFocus?.focus && (!turnSteps || hasIncompleteChecklistStep || !hasStreamingOrTrailingAnswer)
       ? turnFocus.focus
       : null;
-  const liveHeaderLabel = effectiveFocus || activeStepLabel || currentChecklistFocus || "Working";
+  // A slow step (image reads) names itself as Processing in the live line, in the same mark.
+  const liveProcessing = useMemo(
+    () => (turn.live && isActivelyProgressing ? processingSignal(work.flatMap((w) => (w.kind === "tool" ? [w.call] : w.kind === "tool_group" ? w.calls : []))) : null),
+    [turn.live, isActivelyProgressing, work],
+  );
+  const liveHeaderLabel = liveProcessing?.label || effectiveFocus || activeStepLabel || currentChecklistFocus || "Working";
   const isLiveRunningStep = Boolean(activeStepLabel || effectiveFocus || hasActiveChecklistStep);
   const isLiveActivelyWorking =
     isActivelyProgressing &&
@@ -617,7 +623,7 @@ function TurnBody({
                 </>
               ) : (
                 <>
-                  <StatusPinwheel state="working" decorative />
+                  <StatusPinwheel state={liveProcessing ? "processing" : "working"} decorative />
                   <span className={cn("min-w-0 truncate", !expanded && "text-shimmer")}>
                     {liveHeaderLabel}
                   </span>
@@ -853,11 +859,11 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
           ) : (
             <>
               {retry && <Button size="xs" variant="secondary" disabled={retrying} onClick={retry}><RotateCcw /> Retry</Button>}
-              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new chat</Button>}
+              {fresh && <Button size="xs" variant="outline" onClick={fresh}>Retry in a new tab</Button>}
               {freshOff && (
                 // A disabled button takes no hover, so the reason is on a wrapper that does.
                 <span title={freshOff} data-testid="retry-in-new-chat-unavailable">
-                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new chat: ${freshOff}`}>Retry in a new chat</Button>
+                  <Button size="xs" variant="outline" disabled aria-label={`Retry in a new tab: ${freshOff}`}>Retry in a new tab</Button>
                 </span>
               )}
             </>
@@ -1235,7 +1241,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "retry":
       return (
         <div className="my-1 flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-warning">
-          <RefreshCw className="size-3.5 shrink-0 animate-spin" />
+          <StatusPinwheel state="retrying" decorative />
           <span className="min-w-0 wrap-anywhere">Retrying ({item.attempt}/{item.maxRetries}){item.reason ? <>: <LinkedText text={item.reason} context={linkContext} /></> : null}</span>
         </div>
       );
@@ -2217,7 +2223,7 @@ function ActivityGroupRow({
         data-testid="activity-group-toggle"
         className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
-        {running && !open && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />}
+        {running && !open && <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />}
         <span className="min-w-0 truncate">{label}</span>
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
@@ -2325,7 +2331,7 @@ function isLoadableUrl(p: string): boolean {
 function viewable(images: { url: string; name?: string | null }[], cwd?: string): ViewerImage[] {
   return images
     .filter((im) => cwd || isLoadableUrl(im.url))
-    .map((im) => ({ src: toAssetUrl(im.url), name: im.name || (isLoadableUrl(im.url) ? "Image" : im.url.split("/").pop() || "Image"), path: isLoadableUrl(im.url) ? undefined : im.url }));
+    .map((im) => ({ src: toAssetUrl(im.url), name: im.name || (isLoadableUrl(im.url) ? "Image" : basename(im.url) || "Image"), path: isLoadableUrl(im.url) ? undefined : im.url }));
 }
 
 export function toAssetUrl(p: string): string {

@@ -92,7 +92,7 @@ describe("new-chat entry points", () => {
     expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Home", "Search", "Hide sidebar"]);
     fireEvent.click(within(screen.getByRole("toolbar", { name: "Destinations" })).getByRole("button", { name: "New session" }));
     expect(onNewSession).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "New chat in web" }));
+    fireEvent.click(screen.getByRole("button", { name: "New session in web" }));
     expect(store.getSessionStore()).toMatchObject({ view: "new", newSessionChat: false, newSessionPreset: { projectPath: "/repos/web", cwd: null }, selectedSessionId: null });
     expect(mocks.invoke.mock.calls.some(([command]) => ["create_session", "create_quick_chat"].includes(command))).toBe(false);
   });
@@ -476,7 +476,7 @@ describe("the conversation list", () => {
     await boot([session("a", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
     mount();
     expect(screen.getAllByRole("group").map((group) => group.getAttribute("aria-label")).filter((name) => name === "web" || name === "june")).toEqual(["june", "web"]);
-    expect(within(screen.getByRole("group", { name: "june" })).getByText("No chats yet")).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "june" })).getByText("No sessions yet")).toBeTruthy();
   });
 
   it("collapses and expands the project group from its header by default without opening Project Overview", async () => {
@@ -1361,6 +1361,21 @@ describe("sidebar footer icon row", () => {
     expect(takePanelTab()).toBeNull();
   });
 
+  it("keeps Pull requests inert with its reason when the open session has no repository (G15)", async () => {
+    const { takePanelTab } = await import("@/lib/panelTab");
+    await boot([session("chat", chatsPath, "2026-11-05T00:00:00Z")]);
+    act(() => store.selectSession("chat"));
+    prefs.setPrefs({ panelOpen: false });
+    takePanelTab();
+    mount();
+    const prs = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: "Pull requests" });
+    expect(prs.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(prs.getAttribute("aria-describedby")!)?.textContent).toBe("This session has no Git repository, so it has no pull requests");
+    fireEvent.click(prs);
+    expect(prefs.getPrefs().panelOpen).toBe(false);
+    expect(takePanelTab()).toBeNull();
+  });
+
   it("keeps the full account bar variant with Settings when showAccountFooter is on", async () => {
     await boot([]);
     mount({ showAccountFooter: true });
@@ -1788,7 +1803,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     const projectActions = projectHeader.querySelector("[data-row-actions]") as HTMLElement;
     expect(projectActions.className).toContain("absolute");
     expect(projectActions.className).toContain("right-1");
-    expect(within(projectActions).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Project menu for web", "New chat in web"]);
+    expect(within(projectActions).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Project menu for web", "New session in web"]);
     expect(within(rowActions).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Archive Talk s2", "Menu for Talk s2"]);
     fireEvent.click(within(web).getByRole("button", { name: "web" }));
     expect(projectActions.className).toContain("right-6");

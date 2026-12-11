@@ -72,6 +72,9 @@ import { cleanShellCommandLabel, commitLine, exitCodeOf, formatPromptPath, gitSt
 import { DiffBlock, UnifiedBlock, removedFirst, snippetStart, unifiedRows } from "./DiffBlock";
 import { fireEvent } from "@testing-library/react";
 
+/** A running mark: the working pinwheel, or a spinner left anywhere. */
+const RUNNING_MARK = 'svg.animate-spin, [data-status-pinwheel="working"]';
+
 it("names git steps and reads a commit's hash and message", () => {
   expect(gitStep("git commit -am 'x'")?.done).toBe("Committed");
   expect(gitStep("git push -u origin main")?.running).toBe("Pushing");
@@ -153,7 +156,7 @@ it("renders 1Password secret_request tool calls with SecretRequestCard and never
   };
   const { container } = render(<ToolCallRow call={call} />);
   expect(screen.getByTestId("secret-request-card")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe("Approved — injected directly into child process");
+  expect(screen.getByRole("status").textContent).toBe("Approved — not passed to the command yet (preview)");
   expect(container.textContent).toContain("op://Engineering/Stripe/api_key");
   expect(container.textContent).toContain("STRIPE_API_KEY");
   expect(container.textContent).not.toContain(leaked);
@@ -554,10 +557,10 @@ it("shows only one spinner for a ToolGroupRow with an active call whether collap
     { callId: "g-live", name: "Bash", toolType: "shell", seq: 2, input: { command: "git pull", description: "Pull latest changes" } },
   ];
   const { container } = render(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" />);
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelectorAll(RUNNING_MARK)).toHaveLength(1);
   fireEvent.click(screen.getByTestId("tool-group-row"));
   expect(screen.getByTestId("tool-running")).toBeDefined();
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelectorAll(RUNNING_MARK)).toHaveLength(1);
 });
 
 it("keeps a running shell row label stable across hover, expand, and collapse alongside other shell rows", () => {
@@ -624,11 +627,11 @@ it("stops spinning unresolved rows when paused and orders completed calls ahead 
     expect.stringContaining("run dotnet"),
     expect.stringContaining("check pull request #276"),
   ]);
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelectorAll(RUNNING_MARK)).toHaveLength(1);
 
   // When paused (e.g. recovery / Needs attention), no spinner animates.
   rerender(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" paused />);
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+  expect(container.querySelectorAll(RUNNING_MARK)).toHaveLength(0);
   expect(screen.getByTestId("tool-paused")).toBeDefined();
 });
 

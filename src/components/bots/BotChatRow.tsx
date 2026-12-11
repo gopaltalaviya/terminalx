@@ -1,4 +1,5 @@
-import { Ellipsis, Github, Hash, Home, Loader2, MessageSquare, Send, SquareKanban } from "@/icons";
+import { Ellipsis, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
 import { ArchiveRowButton } from "@/components/layout/SessionRowExtras";
@@ -59,7 +60,7 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
                     {sub ?? (source ? `${source} · ${relativeTime(chat.modified || chat.created)}` : relativeTime(chat.modified || chat.created))}
                   </span>
                 </span>
-                {working && <Loader2 aria-label="Working" className="mt-0.5 size-3.5 shrink-0 animate-spin text-warning" />}
+                {working && <StatusPinwheel state="working" className="mt-0.5" />}
               </button>
               <RowActions className="mt-1">
                 {!home && <ArchiveRowButton session={chat} title={title} />}

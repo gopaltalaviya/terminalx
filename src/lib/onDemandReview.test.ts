@@ -23,7 +23,7 @@ beforeEach(() => {
   localStorage.clear();
   setPrefs({
     reviewModel: null,
-    favouriteModelSlots: [null, null, null, null, null],
+    favourites: [],
     lastAgent: "claude",
     lastModel: { claude: "sonnet" },
     lastEffort: {},

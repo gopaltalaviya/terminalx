@@ -1,4 +1,5 @@
 import { CheckCircle2, Circle, CircleX } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import type { ToolCall, WorkItem } from "@/lib/transcript";
 
@@ -165,23 +166,9 @@ export function extractTurnFocus(work: WorkItem[]): TurnFocusState | null {
   return { focus: latestFocus ?? "", allKeys };
 }
 
-/** Animated 2x2 pulsing dot-grid icon for an actively running step. */
+/** The status mark for a step in progress: the working wave while the turn runs, still and set back once it is history. */
 export function RunningDotsIcon({ active = true, className }: { active?: boolean; className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 14 14"
-      fill="currentColor"
-      role="img"
-      aria-label="In progress"
-      className={cn("size-3.5 shrink-0 text-foreground/85", className)}
-      data-testid="running-dots-icon"
-    >
-      <circle cx="4.25" cy="4.25" r="1.5" className={active ? "running-dot-1" : "opacity-60"} />
-      <circle cx="9.75" cy="4.25" r="1.5" className={active ? "running-dot-2" : "opacity-60"} />
-      <circle cx="9.75" cy="9.75" r="1.5" className={active ? "running-dot-3" : "opacity-60"} />
-      <circle cx="4.25" cy="9.75" r="1.5" className={active ? "running-dot-4" : "opacity-60"} />
-    </svg>
-  );
+  return <StatusPinwheel state={active ? "working" : "queued"} label="In progress" data-testid="running-dots-icon" className={className} />;
 }
 
 /**

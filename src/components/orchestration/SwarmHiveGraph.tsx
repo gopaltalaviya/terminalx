@@ -14,6 +14,7 @@
  */
 import { useMemo, useState } from "react";
 import { Maximize2, Minus, Plus } from "@/icons";
+import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import {
   getMessageMentions,
@@ -54,6 +55,8 @@ export interface SwarmHoneycombGraphProps {
   overview?: SwarmOverview | null;
   selectedWorker?: string | null;
   onSelectWorker?: (worker: SwarmWorker) => void;
+  /** A question or approval from this swarm waits on the person right now; only then is `needs_you` work marked so. */
+  questionPending?: boolean;
   className?: string;
 }
 
@@ -382,6 +385,8 @@ interface HiveClusterCell {
   id: string;
   title: string;
   subtitle: string;
+  /** The workstream's state as the shared status pinwheel draws it; none for queued work. */
+  status?: PinwheelState | null;
   progressRatio: number;
   isHub: boolean;
   workers: SwarmWorker[];
@@ -395,6 +400,7 @@ function buildHiveClusterCells(
   threads: readonly SwarmGoalThread[] | undefined,
   tasks: readonly SwarmPlanTask[] | undefined,
   overview: SwarmOverview | null | undefined,
+  questionPending = false,
 ): { cells: HiveClusterCell[]; viewBox: string } {
   const hexR = 72;
   const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
@@ -411,6 +417,8 @@ function buildHiveClusterCells(
     title: string;
     done: number;
     total: number;
+    needsYou?: number;
+    status?: PinwheelState | null;
     workers: SwarmWorker[];
   }> = [];
 
@@ -424,6 +432,23 @@ function buildHiveClusterCells(
         .filter((t): t is NonNullable<typeof t> => Boolean(t));
       const done = thTasks.filter((t) => t.state === "done").length;
       const total = thTasks.length;
+      // `needs_you` work waits on the person only while a question is pending; otherwise it is queued.
+      const needsYou = questionPending ? thTasks.filter((t) => t.state === "needs_you").length : 0;
+      const has = (state: string) => thTasks.some((t) => t.state === state);
+      const status: PinwheelState | null =
+        total > 0 && done === total
+          ? "done"
+          : has("failed")
+            ? "failed"
+            : needsYou > 0
+              ? "needs-you"
+              : has("active")
+                ? "working"
+                : has("review")
+                  ? "subagent"
+                  : has("blocked")
+                    ? "stopped"
+                    : null;
       const ownerSet = new Set<string>();
       for (const t of thTasks) {
         for (const o of t.owners) {
@@ -439,6 +464,8 @@ function buildHiveClusterCells(
         title: th.title,
         done,
         total,
+        needsYou,
+        status,
         workers: [...ownerSet].map((h) => workerByHandle.get(h)!),
       });
     }
@@ -528,7 +555,13 @@ function buildHiveClusterCells(
       rawCells.push({
         id: ws.id,
         title: ws.title,
-        subtitle: ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+        subtitle: [
+          ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+          ws.needsYou ? `${ws.needsYou} ${ws.needsYou === 1 ? "needs" : "need"} you` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        status: ws.status ?? null,
         progressRatio: ws.total > 0 ? ws.done / ws.total : 0,
         isHub: false,
         workers: ws.workers,
@@ -616,6 +649,7 @@ export function SwarmHoneycombGraph({
   overview,
   selectedWorker = null,
   onSelectWorker,
+  questionPending = false,
   className,
 }: SwarmHoneycombGraphProps) {
   const [zoom, setZoom] = useState(1);
@@ -623,8 +657,8 @@ export function SwarmHoneycombGraph({
   const activeHandle = hoveredHandle ?? (selectedWorker ? normalizeHandle(selectedWorker) : null);
 
   const { cells, viewBox } = useMemo(
-    () => buildHiveClusterCells(workers, threads, tasks, overview),
-    [workers, threads, tasks, overview],
+    () => buildHiveClusterCells(workers, threads, tasks, overview, questionPending),
+    [workers, threads, tasks, overview, questionPending],
   );
 
   // Determine the latest message sender -> target for subtle live message beam
@@ -758,6 +792,14 @@ export function SwarmHoneycombGraph({
                     </>
                   ) : (
                     <>
+                      {cell.status && (
+                        <g
+                          data-testid={`swarm-honeycomb-status-${cell.id}`}
+                          transform={`translate(${cell.x - 6} ${cell.y - cell.r * 0.45 - 24})`}
+                        >
+                          <StatusPinwheel state={cell.status} decorative className="size-3" />
+                        </g>
+                      )}
                       {titleLines.map((line, i) => (
                         <text
                           key={line + i}
@@ -834,23 +876,15 @@ export function SwarmHoneycombGraph({
                           size={beeSize}
                           sleeping={w.state === "waiting" || w.state === "stopped"}
                         />
-                        {w.state === "working" && (
-                          <circle
-                            cx={bx + beeSize}
-                            cy={by + 2}
-                            r={3}
-                            className="fill-add stroke-card"
-                            strokeWidth={1}
-                          />
-                        )}
-                        {w.state === "blocked" && (
-                          <circle
-                            cx={bx + beeSize}
-                            cy={by + 2}
-                            r={3}
-                            className="fill-warning stroke-card"
-                            strokeWidth={1}
-                          />
+                        {/* Busy turns; held up by another worker is neutral and still, never an attention colour. */}
+                        {(w.state === "working" || w.state === "blocked") && (
+                          <g transform={`translate(${bx + beeSize - 4} ${by - 2})`}>
+                            <StatusPinwheel
+                              state={w.state === "working" ? "working" : "stopped"}
+                              decorative
+                              className="size-2"
+                            />
+                          </g>
                         )}
                       </g>
                     );

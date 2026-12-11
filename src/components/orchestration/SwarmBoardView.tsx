@@ -48,6 +48,7 @@ import {
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import {
   SwarmAllAvatar,
   SwarmHiveGraph,
@@ -57,7 +58,7 @@ import {
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
-import { useReducedMotion } from "@/lib/reducedMotion";
+import { relativeTime } from "@/lib/time";
 import {
   extractMentions,
   filterSwarmMessages,
@@ -150,6 +151,11 @@ export interface SwarmBoardViewProps {
   onStartNode?: (nodeId: string) => void;
   /** Optional callback invoked when exporting the Graph SVG (`hive` or `mentions`). */
   onExportGraphSvg?: (svgMarkup: string, mode: "hive" | "mentions") => void;
+  /**
+   * A question or approval from this swarm is waiting on the person right now. Only then do tasks the coordinator
+   * marked `needs_you` show as "Needs you"; otherwise they wait for the person's go, as queued work.
+   */
+  questionPending?: boolean;
   className?: string;
 }
 
@@ -422,61 +428,54 @@ function deriveThreadStatus(
   return "waiting";
 }
 
+/** "updated just now", "updated 3 min ago", "updated 2 h ago": how long ago the overview was published. */
+function overviewUpdatedText(iso: string, now: number): string | null {
+  const label = relativeTime(iso, now);
+  if (!label) return null;
+  if (label === "now") return "updated just now";
+  const match = /^(\d+)([mhd])$/.exec(label);
+  if (!match) return `updated ${label}`;
+  const unit = match[2] === "m" ? "min" : match[2];
+  return `updated ${match[1]} ${unit} ago`;
+}
+
+/** The task states the shared status pinwheel draws; a queued task keeps its dashed ring. */
+function taskPinwheel(
+  state: SwarmOverviewTaskState | undefined,
+  questionPending: boolean,
+): PinwheelState | null {
+  switch (state) {
+    case "active":
+      return "working";
+    case "review":
+      return "subagent";
+    case "done":
+      return "done";
+    case "failed":
+      return "failed";
+    // Held up by another worker, not by the person: neutral and still.
+    case "blocked":
+      return "stopped";
+    case "needs_you":
+      return questionPending ? "needs-you" : null;
+    default:
+      return null;
+  }
+}
+
 function TaskStatusDot({
   state,
-  reduced,
+  questionPending = false,
 }: {
   state?: SwarmOverviewTaskState;
-  reduced: boolean;
+  questionPending?: boolean;
 }) {
-  if (state === "done") {
-    return (
-      <span
-        aria-hidden
-        className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-add/20 text-add"
-      >
-        <Check className="size-2.5 stroke-[2.5]" />
-      </span>
-    );
-  }
-  if (state === "active") {
-    return (
-      <span
-        aria-hidden
-        className={cn(
-          "inline-block size-3.5 shrink-0 rounded-full border-2 border-accent border-r-transparent",
-          !reduced && "animate-spin",
-        )}
-      />
-    );
-  }
-  if (state === "blocked" || state === "failed") {
-    return (
-      <span
-        aria-hidden
-        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-destructive"
-      />
-    );
-  }
-  if (state === "needs_you") {
-    return (
-      <span
-        aria-hidden
-        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-warning bg-warning/20"
-      />
-    );
-  }
-  if (state === "review") {
-    return (
-      <span
-        aria-hidden
-        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-warning"
-      />
-    );
-  }
+  const glyph = taskPinwheel(state, questionPending);
+  if (glyph) return <StatusPinwheel state={glyph} decorative />;
   return (
     <span
       aria-hidden
+      title={state === "needs_you" ? "Waiting for your go" : undefined}
       className="inline-block size-3.5 shrink-0 rounded-full border border-dashed border-muted-foreground/60"
     />
   );
@@ -585,9 +584,15 @@ export function SwarmBoardView({
   onRejectGate,
   onStartNode,
   onExportGraphSvg,
+  questionPending = false,
   className,
 }: SwarmBoardViewProps) {
-  const reduced = useReducedMotion();
+  // Re-read the clock each minute so "updated N min ago" stays true while the board sits open.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const effectiveOverview = overview !== undefined ? overview : (state.overview ?? null);
   const effectiveHostStats = hostStats !== undefined ? hostStats : (state.hostStats ?? null);
 
@@ -1135,7 +1140,7 @@ export function SwarmBoardView({
         className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
       >
         <div className="mt-0.5">
-          <TaskStatusDot state={task.state} reduced={reduced} />
+          <TaskStatusDot state={task.state} questionPending={questionPending} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -1164,6 +1169,10 @@ export function SwarmBoardView({
     if (threadOpenMap[th.id] !== undefined) return threadOpenMap[th.id];
     return th.status !== "done";
   };
+
+  const updatedText = effectiveOverview?.updatedAt
+    ? overviewUpdatedText(effectiveOverview.updatedAt, now)
+    : null;
 
   const hostErrorCount = effectiveHostStats
     ? Array.isArray(effectiveHostStats.errors)
@@ -1245,19 +1254,17 @@ export function SwarmBoardView({
               className="rounded-xl"
             />
             {worker.state === "working" && (
-              <span
+              <StatusPinwheel
+                state="working"
+                decorative
                 data-testid={`swarm-worker-pulse-${handle}`}
-                aria-hidden
-                className={cn(
-                  "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-add ring-2 ring-background",
-                  !reduced && "animate-pulse-soft",
-                )}
+                className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full bg-background"
               />
             )}
             {worker.state === "blocked" && (
               <span
                 aria-hidden
-                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background"
+                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-muted-foreground ring-2 ring-background"
               />
             )}
           </div>
@@ -1418,18 +1425,20 @@ export function SwarmBoardView({
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Swarm</h2>
 
           <div className="flex items-center gap-2">
+            {updatedText && (
+              <span
+                data-testid="swarm-overview-updated"
+                title={effectiveOverview?.updatedAt}
+                className="text-xs tabular-nums text-muted-foreground"
+              >
+                {updatedText}
+              </span>
+            )}
             <span
               data-testid="swarm-live-indicator"
               className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <span
-                aria-hidden
-                className={cn(
-                  "size-1.5 rounded-full",
-                  isLive ? "bg-add" : "bg-muted-foreground/60",
-                  isLive && !reduced && "animate-pulse-soft",
-                )}
-              />
+              <StatusPinwheel state={isLive ? "working" : "stopped"} decorative className="size-3" />
               {isLive ? "Live" : "Synced"}
             </span>
 
@@ -1592,7 +1601,7 @@ export function SwarmBoardView({
                             className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
                           >
                             <div className="mt-0.5">
-                              <TaskStatusDot state="active" reduced={reduced} />
+                              <TaskStatusDot state="active" />
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
@@ -1619,8 +1628,9 @@ export function SwarmBoardView({
               </section>
             )}
 
-            {/* Needs you N Card: waiting on the person, an attention state, not a fault */}
-            {needsYouTasks.length > 0 && (
+            {/* Needs you N Card: waiting on the person, an attention state, not a fault. Shown only while a
+                question or approval is really pending; otherwise the same tasks wait for the person's go. */}
+            {needsYouTasks.length > 0 && questionPending && (
               <section
                 data-testid="swarm-overview-needs-you"
                 className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
@@ -1633,6 +1643,30 @@ export function SwarmBoardView({
                   <span className="text-xs font-semibold text-foreground">Needs you</span>
                   <span
                     data-testid="swarm-overview-needs-you-count"
+                    className="text-xs tabular-nums text-muted-foreground"
+                  >
+                    {needsYouTasks.length}
+                  </span>
+                </div>
+                <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
+                  {needsYouTasks.map((task) => renderOverviewTaskRow(task, "needs-you"))}
+                </ul>
+              </section>
+            )}
+
+            {needsYouTasks.length > 0 && !questionPending && (
+              <section
+                data-testid="swarm-overview-waiting-go"
+                className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full border border-dashed border-muted-foreground/60"
+                  />
+                  <span className="text-xs font-semibold text-foreground">Waiting for your go</span>
+                  <span
+                    data-testid="swarm-overview-waiting-go-count"
                     className="text-xs tabular-nums text-muted-foreground"
                   >
                     {needsYouTasks.length}
@@ -1728,7 +1762,7 @@ export function SwarmBoardView({
                     <ul className="flex flex-col divide-y divide-hairline/60">
                       {unifiedTasks.map((t) => (
                         <li key={`prog-${t.id}`} className="flex items-center gap-2 py-1.5 text-xs">
-                          <TaskStatusDot state={t.state} reduced={reduced} />
+                          <TaskStatusDot state={t.state} questionPending={questionPending} />
                           <span className="min-w-0 flex-1 truncate text-foreground/90">
                             {t.title}
                           </span>
@@ -1776,41 +1810,51 @@ export function SwarmBoardView({
                 <h3 className="text-xs font-semibold text-foreground">Threads</h3>
                 {unifiedThreads.map((th) => {
                   const open = isThreadExpanded(th);
+                  // A thread waits on the person only while a question or approval is really pending.
+                  const shown: ThreadStatus | "waiting_go" =
+                    th.status === "needs_you" && !questionPending ? "waiting_go" : th.status;
                   const thDone = th.tasks.filter((t) => t.state === "done").length;
                   const thTotal = th.tasks.length;
                   const statusLabel =
-                    th.status === "done"
+                    shown === "done"
                       ? "Done"
-                      : th.status === "blocked"
+                      : shown === "blocked"
                         ? "Blocked"
-                        : th.status === "needs_you"
+                        : shown === "needs_you"
                           ? "Needs you"
-                          : th.status === "running"
-                            ? "Active"
-                            : "Waiting";
+                          : shown === "waiting_go"
+                            ? "waiting for your go"
+                            : shown === "running"
+                              ? "Active"
+                              : "Waiting";
 
                   const cardTone =
-                    th.status === "blocked"
+                    shown === "blocked"
                       ? "border-destructive/35 bg-card/55"
-                      : th.status === "waiting" || th.status === "needs_you"
+                      : shown === "needs_you"
                         ? "border-warning/35 bg-card/55"
-                        : th.status === "done"
+                        : shown === "done"
                           ? "border-hairline bg-transparent"
                           : "border-hairline bg-card/55";
 
-                  const dotTone =
-                    th.status === "done"
-                      ? "bg-add"
-                      : th.status === "blocked"
-                        ? "bg-destructive"
-                        : th.status === "running"
-                          ? "bg-accent"
-                          : "bg-warning";
+                  // Failed work rolls a thread up to blocked; its mark says which of the two it is.
+                  const threadGlyph: PinwheelState | null =
+                    shown === "done"
+                      ? "done"
+                      : shown === "blocked"
+                        ? th.tasks.some((t) => t.state === "failed")
+                          ? "failed"
+                          : "stopped"
+                        : shown === "running"
+                          ? "working"
+                          : shown === "needs_you"
+                            ? "needs-you"
+                            : null;
 
                   const statusTextTone =
-                    th.status === "waiting" || th.status === "needs_you"
+                    shown === "needs_you"
                       ? "text-warning"
-                      : th.status === "blocked"
+                      : shown === "blocked"
                         ? "text-destructive"
                         : "text-muted-foreground";
 
@@ -1828,7 +1872,14 @@ export function SwarmBoardView({
                         }
                         className="flex w-full items-center gap-2 text-left"
                       >
-                        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dotTone)} />
+                        {threadGlyph ? (
+                          <StatusPinwheel state={threadGlyph} decorative className="size-3" />
+                        ) : (
+                          <span
+                            aria-hidden
+                            className="inline-block size-3 shrink-0 rounded-full border border-dashed border-muted-foreground/60"
+                          />
+                        )}
                         <span className="min-w-0 truncate text-xs font-semibold text-foreground">
                           {th.title}
                         </span>
@@ -1851,11 +1902,13 @@ export function SwarmBoardView({
                                   <span
                                     className={cn(
                                       "h-full flex-1",
-                                      th.status === "blocked"
+                                      shown === "blocked"
                                         ? "bg-destructive/75"
-                                        : th.status === "waiting" || th.status === "needs_you"
+                                        : shown === "needs_you"
                                           ? "bg-warning/75"
-                                          : "bg-accent/75",
+                                          : shown === "running"
+                                            ? "bg-accent/75"
+                                            : "bg-muted-foreground/40",
                                     )}
                                   />
                                 )}
@@ -1887,7 +1940,7 @@ export function SwarmBoardView({
                                 data-task-state={task.state ?? "unspecified"}
                                 className="flex items-center gap-2 text-xs"
                               >
-                                <TaskStatusDot state={task.state} reduced={reduced} />
+                                <TaskStatusDot state={task.state} questionPending={questionPending} />
                                 <div className="min-w-0 flex-1">
                                   <span
                                     className={cn(
@@ -2039,19 +2092,17 @@ export function SwarmBoardView({
                             )}
                           />
                           {worker.state === "working" && (
-                            <span
+                            <StatusPinwheel
+                              state="working"
+                              decorative
                               data-testid={`swarm-worker-pulse-${handle}`}
-                              aria-hidden
-                              className={cn(
-                                "absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-add ring-2 ring-background",
-                                !reduced && "animate-pulse-soft",
-                              )}
+                              className="absolute -top-0.5 -right-0.5 size-3 rounded-full bg-background"
                             />
                           )}
                           {worker.state === "blocked" && (
                             <span
                               aria-hidden
-                              className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background"
+                              className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-muted-foreground ring-2 ring-background"
                             />
                           )}
                         </div>
@@ -2750,9 +2801,9 @@ export function SwarmBoardView({
                     onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
                     className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
                   >
-                    <option value="inherit">shared root</option>
-                    <option value="share">worktree</option>
-                    <option value="branch">branch clone</option>
+                    <option value="inherit">coordinator's checkout</option>
+                    <option value="share">same checkout</option>
+                    <option value="branch">own branch worktree</option>
                   </select>
                 </div>
 
@@ -2812,8 +2863,8 @@ export function SwarmBoardView({
             {/* NEEDS ATTENTION N (Blocked) */}
             {blockedMembers.length > 0 && (
               <section className="mb-3.5">
-                <h3 className="mb-1 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-destructive/90">
-                  <span>NEEDS ATTENTION</span>
+                <h3 className="mb-1 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span>BLOCKED</span>
                   <span className="font-normal tabular-nums text-faint">
                     {blockedMembers.length}
                   </span>
@@ -3084,6 +3135,7 @@ export function SwarmBoardView({
                   overview={effectiveOverview?.overview ?? null}
                   selectedWorker={inspectedWorkerName}
                   onSelectWorker={handleSelectWorkerAction}
+                  questionPending={questionPending}
                 />
               )}
 

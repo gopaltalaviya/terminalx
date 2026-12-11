@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Loader2, Sparkles } from "@/icons";
+import { ChevronRight, CircleAlert, FolderSearch, Image as ImageIcon, Sparkles } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { cn } from "@/lib/cn";
@@ -90,7 +91,7 @@ export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps)
   const headerContent = (
     <>
       {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
@@ -178,7 +179,7 @@ export function ImageReadCard({ call, cwd }: ToolCardProps) {
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-read-card">
       <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (
@@ -223,7 +224,7 @@ export function ImageGenCard({ call }: ToolCardProps) {
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-gen-card">
       <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          <ProcessingMark state="processing" tone="info" decorative className="size-3.5 shrink-0" />
         ) : failed ? (
           <CircleAlert className="size-3.5 shrink-0 text-destructive" />
         ) : (

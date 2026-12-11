@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { BotDuties } from "@/components/bots/BotDuties";
-import { Bot as BotIcon, Brain, CircleDot, Home, LayoutGrid, ListChecks, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Pause, Play, ShieldOff, Settings2, Sparkles } from "@/icons";
+import { Bot as BotIcon, Brain, CircleDot, Home, LayoutGrid, ListChecks, MessageSquare, MessageSquarePlus, PanelLeft, Pause, Play, ShieldOff, Settings2, Sparkles } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { SessionView } from "@/components/session/SessionView";
 import { BotRoleMemory } from "@/components/bots/BotRoleMemory";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -210,9 +211,9 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
                 </ErrorBoundary>
               ) : (
                 homeFailed ? (
-                  <p className="px-6 py-8 text-sm text-muted-foreground">The home chat could not be opened. Start a new chat, or open the bot again.</p>
+                  <p className="px-6 py-8 text-sm text-muted-foreground">The home chat could not be opened. Start a new session, or open the bot again.</p>
                 ) : (
-                  <p className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Opening the home chat…</p>
+                  <p className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Opening the home chat…</p>
                 )
               )}
             </section>
@@ -281,7 +282,7 @@ function BotHeader({ bot, working, asking, spent, busy, harnessName, onPause, on
           <span className="truncate text-xs text-muted-foreground">{bot.roleTitle}</span>
         </div>
         <p className={cn("flex min-w-0 items-center gap-1.5 text-xs", bot.paused || asking > 0 ? "text-warning" : "text-muted-foreground")}>
-          {bot.paused ? <Pause className="size-3.5 shrink-0" /> : working > 0 ? <Loader2 className="size-3.5 shrink-0" /> : <CircleDot className="size-3.5 shrink-0" />}
+          {bot.paused ? <Pause className="size-3.5 shrink-0" /> : working > 0 ? <ProcessingMark state="working" tone="current" decorative className="size-3.5 shrink-0" /> : <CircleDot className="size-3.5 shrink-0" />}
           <span className="truncate" data-testid="bot-work-line">{bot.paused ? pausedWorkLine(bot, held) : workLine(working, asking)}</span>
         </p>
       </div>
@@ -378,10 +379,10 @@ function ChatList({ bot, chats, startedBy, dutyRuns = [], openId, onOpen, onNewC
     return key === null ? "No longer works here" : places.find((place) => place.key === key)?.name;
   };
   return (
-    <nav aria-label={`${bot.name}'s chats`} className="flex max-h-[35%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-b border-hairline px-2 py-3 @md/bot-chat:max-h-none @md/bot-chat:w-[172px] @lg/bot-chat:w-[236px] @md/bot-chat:border-r @md/bot-chat:border-b-0">
-      <ChatGroup label={`Chats with ${bot.name}`} action={places.length > 1 ? <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} /> : (
-        <WithTooltip label="New chat">
-          <Button variant="ghost" size="icon-xs" aria-label={`New chat with ${bot.name}`} disabled={busy} onClick={() => onNewChat()}><MessageSquarePlus /></Button>
+    <nav aria-label={`${bot.name}'s sessions`} className="flex max-h-[35%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-b border-hairline px-2 py-3 @md/bot-chat:max-h-none @md/bot-chat:w-[172px] @lg/bot-chat:w-[236px] @md/bot-chat:border-r @md/bot-chat:border-b-0">
+      <ChatGroup label={`Sessions with ${bot.name}`} action={places.length > 1 ? <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} /> : (
+        <WithTooltip label="New session">
+          <Button variant="ghost" size="icon-xs" aria-label={`New session with ${bot.name}`} disabled={busy} onClick={() => onNewChat()}><MessageSquarePlus /></Button>
         </WithTooltip>
       )}>
         {chats.map((chat) => <ChatRow key={chat.id} chat={chat} selected={chat.id === openId} onOpen={onOpen} home={!!chat.bot?.home} place={placeOf(chat)} />)}
@@ -413,13 +414,13 @@ function ChatList({ bot, chats, startedBy, dutyRuns = [], openId, onOpen, onNewC
 function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlace[]; busy: boolean; onNewChat: (org?: string) => void }) {
   return (
     <DropdownMenu>
-      <WithTooltip label="New chat">
+      <WithTooltip label="New session">
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label={`New chat with ${bot.name}`} disabled={busy}><MessageSquarePlus /></Button>
+          <Button variant="ghost" size="icon-xs" aria-label={`New session with ${bot.name}`} disabled={busy}><MessageSquarePlus /></Button>
         </DropdownMenuTrigger>
       </WithTooltip>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel>New chat, working in</DropdownMenuLabel>
+        <DropdownMenuLabel>New session, working in</DropdownMenuLabel>
         {places.map((place) => (
           <DropdownMenuItem key={place.key} onSelect={() => onNewChat(place.key)} data-testid="bot-new-chat-in">
             <span className="truncate" title={place.name}>{place.name}</span>

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { ChevronDown, Loader2, Plus, RotateCcw } from "@/icons";
+import { ChevronDown, Plus, RotateCcw } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -106,7 +107,7 @@ export function EmptySession({ session }: { session: SessionEntry }) {
                     </div>
                   </div>
                   <Button variant="ghost" size="sm" aria-label={`Reopen ${label}`} disabled={!!busy} onClick={() => reopen(tab.id)}>
-                    {busy === tab.id ? <Loader2 aria-hidden className="animate-spin" /> : <RotateCcw aria-hidden />} Reopen
+                    {busy === tab.id ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCcw aria-hidden />} Reopen
                   </Button>
                 </li>
               );

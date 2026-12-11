@@ -1,6 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { ArrowLeft, ArrowRight, Crosshair, Ellipsis, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw, Sparkles } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -392,7 +393,7 @@ export function BrowserView({
           </WithTooltip>
           <WithTooltip label="Reload">
             <Button type="button" variant="ghost" size="icon-sm" aria-label="Reload" disabled={busy != null} onClick={() => void run("reload", () => navigateBrowserPage(page.id, "reload"))}>
-              <RotateCw className={cn(busy === "reload" && "animate-spin")} />
+              {busy === "reload" ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />}
             </Button>
           </WithTooltip>
         </div>

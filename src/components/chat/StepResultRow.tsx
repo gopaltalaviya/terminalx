@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { Check, FileText, Loader2, X } from "@/icons";
+import { Check, FileText, X } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import type { StepResult } from "@/lib/stepResult";
@@ -49,7 +50,7 @@ export function StepResultRow({
         className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {running ? (
-          <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-warning" data-testid="step-result-running" />
+          <ProcessingMark state="working" tone="info" decorative data-testid="step-result-running" className="size-3.5 shrink-0" />
         ) : failed ? (
           <X aria-hidden className="size-3.5 shrink-0 text-destructive" />
         ) : (

@@ -1,14 +1,14 @@
-import { Circle, CircleAlert, CircleDashed, CircleDot, CircleX, GitMerge, GitPullRequest, GitPullRequestDraft, LoaderCircle, ShieldAlert } from "@/icons";
+import { Circle, CircleAlert, CircleDashed, CircleDot, CircleX, GitMerge, GitPullRequest, GitPullRequestDraft, ShieldAlert } from "@/icons";
 import { statusText, statusTooltip, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus, type StatusSession } from "@/lib/sessionRowStatus";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { MatrixWorkingIndicator } from "./MatrixWorkingIndicator";
-import { StatusPinwheel } from "./StatusPinwheel";
+import { WorkingIcon, StatusPinwheel } from "./StatusPinwheel";
 import { cn } from "@/lib/cn";
 
 /** The 17.07 status-mark catalogue: one glyph and colour per row label. */
 const icons: Record<string, typeof Circle> = {
-  approval: ShieldAlert, attention: CircleAlert, working: LoaderCircle, pr: GitPullRequest, failing: CircleX,
+  approval: ShieldAlert, attention: CircleAlert, working: WorkingIcon, pr: GitPullRequest, failing: CircleX,
   ready: GitMerge, draft: GitPullRequestDraft, merged: GitMerge, none: Circle, uncommitted: CircleDot, not_started: CircleDashed,
 };
 export const STATUS_COLORS: Record<string, string> = {

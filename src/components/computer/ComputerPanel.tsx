@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Ellipsis, LoaderCircle, Monitor } from "@/icons";
+import { Ellipsis, Monitor } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -156,7 +157,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
   if (busy) {
     return idle(
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted-foreground" role="status">
-        <LoaderCircle className="size-4 animate-spin" />
+        <ProcessingMark tone="current" decorative className="size-4" />
         <span className="max-w-[34ch] leading-relaxed">{BUSY_TEXT[busy]}</span>
       </div>,
     );
@@ -222,7 +223,7 @@ function LocalVm({ active, target }: { active: boolean; target?: ComputerTarget 
             <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
               {view === "connecting" ? (
                 <>
-                  <LoaderCircle className="size-3.5 animate-spin" /> Connecting…
+                  <ProcessingMark tone="current" decorative className="size-3.5" /> Connecting…
                 </>
               ) : (
                 <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>

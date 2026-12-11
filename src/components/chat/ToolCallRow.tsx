@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { parseStepResult, prettyJson } from "@/lib/stepResult";
 import { FoldedJson, StepResultRow } from "./StepResultRow";
-import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
+import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -555,7 +556,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
     paused ? (
       <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
     ) : (
-      <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+      <StatusPinwheel state="working" decorative data-testid="tool-running" />
     )
   ) : failed && !shellNonZeroExit ? (
     <CircleAlert className="size-3.5 shrink-0 text-destructive" />
@@ -589,7 +590,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
               className={cn(
                 "shrink-0",
                 pending
-                  ? "text-warning"
+                  ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
                     ? "text-destructive"
                     : isHumanizedShellTarget
@@ -607,7 +608,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
               className={cn(
                 "shrink-0",
                 pending
-                  ? "text-warning"
+                  ? paused ? "text-warning" : "text-foreground"
                   : failed && !shellNonZeroExit
                     ? "text-destructive"
                     : isHumanizedShellTarget
@@ -818,14 +819,14 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
             paused ? (
               <Clock className="size-3.5 shrink-0 text-warning" />
             ) : (
-              <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+              <StatusPinwheel state="working" decorative data-testid="tool-running" />
             )
           ) : endedFailed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : showGroupIcon ? (
             <Icon className={cn("size-3.5 shrink-0", toneFor(calls[0].toolType))} />
           ) : null}
-          <span className={cn("shrink-0", !done ? "text-warning" : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
+          <span className={cn("shrink-0", !done ? (paused ? "text-warning" : "text-foreground") : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
             {single ? verb : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`}
           </span>
         </button>

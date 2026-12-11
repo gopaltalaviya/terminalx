@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { CalendarClock, Eraser, Loader2, Play, Telescope, Zap } from "@/icons";
+import { CalendarClock, Eraser, Play, Telescope, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
@@ -121,7 +122,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
-        {look?.running && <Loader2 className="mr-1 inline size-3 animate-spin align-[-2px]" aria-hidden />}
+        {look?.running && <ProcessingMark tone="current" decorative className="mr-1 inline size-3 align-[-2px]" />}
         {line}
         {bot.paused && " Paused: it does not look while paused."}
       </p>
@@ -132,7 +133,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
       )}
       {look && !look.enabled && (
         <Button size="xs" variant="secondary" className="w-fit" disabled={busy} onClick={switchOn} data-testid="bot-look-switch-on">
-          {busy ? <Loader2 className="animate-spin" /> : <Telescope />} Switch on Look around
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Telescope />} Switch on Look around
         </Button>
       )}
       {error && <MachineHostError error={error} onRestarted={() => { setError(null); switchOn(); }} onFailed={setError} />}
@@ -163,7 +164,7 @@ function SuggestionRow({ bot, suggestion, onChanged }: { bot: Bot; suggestion: B
       <span className="block break-words text-xs text-faint">{suggestion.why}</span>
       <div className="flex items-center gap-3">
         <Button size="xs" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")} data-testid="bot-suggestion-start">
-          {busy === "start" ? <Loader2 className="animate-spin" /> : <Play />} Start
+          {busy === "start" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Start
         </Button>
         <button type="button" disabled={!!busy} onClick={() => act("dismiss")} className="text-xs text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" data-testid="bot-suggestion-dismiss">
           Dismiss

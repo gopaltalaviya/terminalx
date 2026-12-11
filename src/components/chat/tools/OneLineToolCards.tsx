@@ -1,4 +1,5 @@
-import { AlarmClock, ChevronRight, CircleAlert, Loader2, Puzzle, Send, Sparkles, Terminal } from "@/icons";
+import { AlarmClock, ChevronRight, CircleAlert, Puzzle, Send, Sparkles, Terminal } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { useDisclosure } from "../disclosures";
@@ -18,13 +19,13 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
   const headerContent = (
     <>
       {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <Terminal className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
+      <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
         {done ? "Read shell output" : "Reading shell output"}
       </span>
       {bashId && <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{bashId}</span>}
@@ -70,13 +71,13 @@ export function SkillCard({ call, defaultOpen, linkContext }: ToolCardProps) {
   const headerContent = (
     <>
       {!done ? (
-        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative className="size-4" />
       ) : failed ? (
         <CircleAlert className="size-4 shrink-0 text-destructive" />
       ) : (
         <Sparkles className="size-4 shrink-0 text-thinking" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+      <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-foreground/90")}>
         {done ? "Ran skill" : "Running skill"}
       </span>
       {skillName && (
@@ -126,7 +127,7 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
   return (
     <div className="my-1.5 flex min-w-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
       {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
@@ -200,13 +201,13 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
   const iconAndVerb = (
     <>
       {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
         <Puzzle className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
+      <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
         {verb}
       </span>
     </>
@@ -289,7 +290,7 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
   const headerContent = (
     <>
       {!done ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+        <StatusPinwheel state="working" decorative />
       ) : failed ? (
         <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (

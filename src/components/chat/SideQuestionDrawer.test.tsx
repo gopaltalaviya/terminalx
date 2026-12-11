@@ -7,7 +7,7 @@ import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { resetComposerDraftsForTest } from "@/lib/composerDrafts";
-import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
+import { setFavourites } from "@/lib/favouriteModels";
 import { isMac } from "@/lib/shortcuts";
 import { createSideQuestionResponder } from "@/lib/sideQuestion";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
@@ -73,7 +73,7 @@ const tab: TabEntry = {
 beforeEach(() => {
   resetSideQuestionsForTest();
   resetComposerDraftsForTest(true);
-  resetModelLoadoutsForTest(true);
+  setFavourites([]);
   resetComposerHistory();
   dragDropListener.mockResolvedValue(vi.fn());
   invoke.mockReset();
@@ -84,7 +84,7 @@ afterEach(() => {
   cleanup();
   resetSideQuestionsForTest();
   resetComposerDraftsForTest(true);
-  resetModelLoadoutsForTest(true);
+  setFavourites([]);
 });
 
 describe("SideQuestionDrawer (PRO-611)", () => {
@@ -199,11 +199,11 @@ describe("SideQuestionDrawer (PRO-611)", () => {
 });
 
 describe("Composer PRO-611 end-to-end integration", () => {
-  it("integrates paste-as-chip, Cmd+S stashed drafts, TurnTrackPill, Alt+1..5 loadouts, and SideQuestionDrawer", async () => {
-    setModelLoadoutSlot(2, { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" });
+  it("integrates paste-as-chip, Cmd+S stashed drafts, TurnTrackPill, Alt+1..5 Favourites, and SideQuestionDrawer", async () => {
+    setFavourites([{ provider: "claude", model: "claude-opus-5-5", effort: null, fast: false }, { provider: "codex", model: "gpt-5.4", effort: "high", fast: false }]);
     const onSend = vi.fn();
     const onSendWithTrack = vi.fn();
-    const onApplyModelLoadout = vi.fn();
+    const onApplyFavourite = vi.fn();
     const onAskSideQuestion = vi.fn(async () => "Use exponential backoff capped at 30s.");
 
     function IntegratedHarness({ busy = false }: { busy?: boolean }) {
@@ -223,7 +223,7 @@ describe("Composer PRO-611 end-to-end integration", () => {
           onSetEffort={vi.fn()}
           onSetMode={vi.fn()}
           pasteAsChip
-          onApplyModelLoadout={onApplyModelLoadout}
+          onApplyFavourite={onApplyFavourite}
           onAskSideQuestion={onAskSideQuestion}
         />
       );
@@ -253,12 +253,10 @@ describe("Composer PRO-611 end-to-end integration", () => {
     expect(box.value).toBe("Investigate logs");
     expect(screen.getByTestId("paste-chips-bar")).toBeTruthy();
 
-    // 3. Alt+2 applies 5-slot keyboard loadout Slot 2.
+    // 3. Alt+2 is the tab's Favourites shortcut (one scheme, applied by the tab): the composer types nothing and applies nothing twice.
     fireEvent.keyDown(box, { key: "2", code: "Digit2", altKey: true });
-    expect(onApplyModelLoadout).toHaveBeenCalledWith(
-      { provider: "codex", model: "gpt-5.4", effort: "high", label: "GPT-5.4" },
-      2,
-    );
+    expect(onApplyFavourite).not.toHaveBeenCalled();
+    expect(box.value).toBe("Investigate logs");
 
     // 4. Side Question drawer opens while main turn is busy, answers, and inserts into main draft.
     rerender(<IntegratedHarness busy />);

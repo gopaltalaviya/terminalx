@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleStop, Github, Handshake, Inbox, ListChecks, Loader2, MessageSquare, MessageSquareReply, Pause, Play, Receipt, Timer } from "@/icons";
+import { CircleStop, Github, Handshake, Inbox, ListChecks, MessageSquare, MessageSquareReply, Pause, Play, Receipt, Timer } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { botsApi, errorMessage } from "@/lib/api";
 import { resumeBot } from "@/lib/bots";
@@ -101,7 +102,7 @@ export function BotsPaused({ bots, busy, onResumeAll, onError, children }: { bot
         <div className="flex shrink-0 items-center gap-2 pt-1">
           <Button variant="outline" size="sm" onClick={resumeOneByOne} data-testid="bots-resume-one-by-one"><ListChecks /> Resume one by one</Button>
           <Button variant="accent" size="sm" disabled={busy} onClick={onResumeAll} data-testid="bots-paused-resume-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         </div>
       </section>
@@ -182,7 +183,7 @@ function PausedRow({ bot, held, onError }: { bot: Bot; held: PauseHeld | null; o
       </span>
       <span role="cell" className="justify-self-end">
         <Button variant="outline" size="xs" disabled={busy} onClick={resume} aria-label={`Resume ${bot.name}`} data-testid="bots-paused-resume">
-          {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
         </Button>
       </span>
     </div>

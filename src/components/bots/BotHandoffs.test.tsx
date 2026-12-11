@@ -98,7 +98,7 @@ describe("the strip of open hand-offs above a bot's chat (PRO-520)", () => {
     expect(title.className).toContain("truncate");
     expect(within(open).getAllByTestId("bot-avatar").map((avatar) => avatar.dataset.role)).toEqual(["cto", "security-auditor"]);
     expect(within(open).getByTestId("bot-handoff-state").textContent).toMatch(/^Working · 4\ds$/);
-    expect(within(open).getByTestId("bot-handoff-state").querySelector(".animate-spin")).toBeTruthy();
+    expect(within(open).getByTestId("bot-handoff-state").querySelector("[data-status-pinwheel]")).toBeTruthy();
     // The line is the avatars, the title, the state and Stop, and nothing else: no scope, no "#N · asked · due" line.
     expect(open.textContent).toMatch(/^Check the runner's secretsWorking · 4\ds\s*Stop Sentry$/);
     const strip = screen.getByTestId("bot-handoff-cards");

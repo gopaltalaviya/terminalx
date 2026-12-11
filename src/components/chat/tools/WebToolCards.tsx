@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { ChevronRight, CircleAlert, ExternalLink, Globe, Loader2, Search } from "@/icons";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
+import { ChevronRight, CircleAlert, ExternalLink, Globe, Search } from "@/icons";
 import { cn } from "@/lib/cn";
 import { useDisclosure } from "../disclosures";
 import { ChatLink } from "../ChatLink";
@@ -69,7 +70,7 @@ export function WebSearchCard({ call, defaultOpen, linkContext }: ToolCardProps)
           className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+            <StatusPinwheel state="working" decorative />
           ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
@@ -139,7 +140,7 @@ export function WebFetchCard({ call, defaultOpen, linkContext }: ToolCardProps) 
           className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+            <StatusPinwheel state="working" decorative />
           ) : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (

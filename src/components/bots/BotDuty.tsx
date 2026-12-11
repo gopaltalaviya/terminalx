@@ -1,6 +1,7 @@
 import { ThisComputer } from "@/lib/platform";
 import { useState, type ReactNode } from "react";
-import { AppWindow, CalendarClock, ChevronLeft, Copy, Loader2, Pause, Pencil, Play, Sparkles, Trash2, Zap } from "@/icons";
+import { AppWindow, CalendarClock, ChevronLeft, Copy, Pause, Pencil, Play, Sparkles, Trash2, Zap } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -90,7 +91,7 @@ export function BotDuty({ bot, bots, duty, runs, state, spent, leadName, onBack,
           </Button>
           {!builtin && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => act("duplicate", () => dutiesApi.duplicate(bot.id, duty.id).then((copy) => onOpenDuty(copy.id, copy)))}><Copy /> Duplicate</Button>}
           <Button size="sm" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : undefined} onClick={() => act("run", () => dutiesApi.run(bot.id, duty.id))} data-testid="duty-run">
-            {busy === "run" ? <Loader2 className="animate-spin" /> : <Play />} Run now
+            {busy === "run" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Run now
           </Button>
         </div>
       </div>

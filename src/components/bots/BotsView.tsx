@@ -1,7 +1,8 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useState } from "react";
 import { MachineHostError } from "@/components/machines/MachineHostError";
-import { ArrowLeft, ArrowLeftRight, BookUser, Calendar, Loader2, MessageCircleQuestion, Moon, Pause, Play, Plus, RotateCw, Settings2 } from "@/icons";
+import { ArrowLeft, ArrowLeftRight, BookUser, Calendar, MessageCircleQuestion, Moon, Pause, Play, Plus, RotateCw, Settings2 } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
@@ -95,7 +96,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
       >
         {!allPaused && (
           <Button variant="outline" size="sm" disabled={busy || bots.length === 0} onClick={() => run(pauseAllBots)} data-testid="bots-pause-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Pause />} Pause all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Pause />} Pause all
           </Button>
         )}
         {/* The week of every bot's duties (PRO-473). */}
@@ -109,7 +110,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
         </Button>
         {allPaused && (
           <Button variant="accent" size="sm" disabled={busy} onClick={() => run(resumeAllBots)} data-testid="bots-resume-all">
-            {busy ? <Loader2 className="animate-spin" /> : <Play />} Resume all
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume all
           </Button>
         )}
       </BotsHeader>
@@ -118,7 +119,7 @@ function BotsTeam({ focus }: { focus: boolean }) {
         <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-5 px-6 py-4">
           {!store.loaded && (
             <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-reading">
-              <Loader2 className="size-3.5 animate-spin" /> Reading the bots…
+              <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the bots…
             </p>
           )}
           {store.error && (
@@ -309,7 +310,7 @@ function TeamRow({ bot, bots, unreadable, onError, asking, trouble }: { bot: Bot
         ) : doing ? (
           // A session of its is in a turn (PRO-515): what it is on, in the paused line's box so a long title truncates.
           <span className={cn("flex max-w-[320px] min-w-0 items-center gap-1.5", doing.state === "waiting" ? "text-accent" : "text-foreground")} data-testid="bot-doing-now" data-doing={doing.state}>
-            {doing.state === "waiting" ? <MessageCircleQuestion className="size-3.5 shrink-0" /> : <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
+            {doing.state === "waiting" ? <MessageCircleQuestion className="size-3.5 shrink-0" /> : <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />}
             <span className="min-w-0 truncate" title={statusLine(bot, doing)}>{statusLine(bot, doing)}</span>
           </span>
         ) : (

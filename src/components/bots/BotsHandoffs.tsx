@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, Loader2, RotateCw, Square } from "@/icons";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, CornerDownRight, RotateCw, Square } from "@/icons";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
@@ -206,7 +207,7 @@ export function BotsHandoffs() {
       ) : !list ? (
         <div className={cn("min-h-0 flex-1 py-4", gutter)}>
           <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-handoffs-reading">
-            <Loader2 className="size-3.5 animate-spin" /> Reading the hand-offs…
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the hand-offs…
           </p>
         </div>
       ) : (
@@ -316,7 +317,7 @@ function ChainList({ chains, bots, selected, folded, onPick }: { chains: readonl
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <BotPath ids={chain.bots} bots={bots} />
                       <Chip className={cn("ml-auto min-w-0 whitespace-nowrap", stateTone(chain.lead))} title={state} data-testid="bots-handoffs-chain-state">
-                        {chain.lead.state === "working" && <Loader2 className="size-3 shrink-0 animate-spin" />}
+                        {chain.lead.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
                         <span className="truncate">{state}</span>
                       </Chip>
                     </span>
@@ -485,12 +486,12 @@ function Step({ step, bots, list, now, last, current, folded, busy, stopError, o
           {/* Folded, the state, Stop and the time take their own line under the names. */}
           <span className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1", folded ? "basis-full" : "ml-auto justify-end")} data-testid="bots-handoffs-step-status">
             <Chip className={cn("min-w-0 whitespace-nowrap", stateTone(handoff))} title={state} data-testid="bots-handoffs-step-state">
-              {handoff.state === "working" && <Loader2 className="size-3 shrink-0 animate-spin" />}
+              {handoff.state === "working" && <ProcessingMark tone="current" decorative className="size-3 shrink-0" />}
               <span className="truncate">{state}</span>
             </Chip>
             {handoffOpen(handoff) && (
               <Button size="xs" variant="outline" className="min-w-0 max-w-full shrink-0" disabled={busy} onClick={onStop} data-testid="bots-handoffs-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
-                {busy ? <Loader2 className="animate-spin" /> : <Square />} <span className="truncate">Stop {toName}</span>
+                {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} <span className="truncate">Stop {toName}</span>
               </Button>
             )}
             <time className={cn("shrink-0 whitespace-nowrap text-xs text-faint", folded && "ml-auto")} dateTime={handoff.created} title={handoff.created}>{stepTime(handoff.created, now)}</time>

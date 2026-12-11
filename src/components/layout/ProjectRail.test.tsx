@@ -8,12 +8,14 @@ vi.mock("./ChatListSidebar", () => ({ ChatListSidebar: () => null }));
 vi.mock("./SessionRowExtras", () => ({ SessionRowData: () => null }));
 let sessionView: string = "agents";
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ sessions: [], view: sessionView }) }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+let automations: { lastOutcome?: string }[] = [];
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations }) }));
 vi.mock("@/lib/cloudDashboard", () => ({ useCloudDashboard: () => [] }));
 vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () => ({ visibleIds: [] }) }));
 
 beforeEach(() => {
   sessionView = "agents";
+  automations = [];
   setPrefs({ shortcuts: {} });
 });
 afterEach(cleanup);
@@ -143,4 +145,27 @@ it("highlights active Automations and Plugins destinations cleanly with inset fo
   expect(plugins.className).toContain("bg-selected");
   expect(plugins.className).toContain("font-medium");
   expect(screen.getByRole("button", { name: "Automations" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+it("marks a running destination with the working pinwheel and a failure with a still warning count", () => {
+  const props = {
+    onOpenHome: vi.fn(),
+    onNewSession: vi.fn(),
+    onSearch: vi.fn(),
+    onOpenIssues: vi.fn(),
+    onOpenAgents: vi.fn(),
+    onOpenAutomations: vi.fn(),
+    onOpenSkills: vi.fn(),
+  };
+  automations = [{ lastOutcome: "running" }];
+  const view = render(<AppDestinations {...props} />);
+  const button = screen.getByRole("button", { name: /^Automations/ });
+  const glyph = button.querySelector('[data-status-pinwheel="working"]');
+  expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+  expect(button.querySelector("[class*='animate-pulse']")).toBeNull();
+
+  automations = [{ lastOutcome: "failed" }];
+  view.rerender(<AppDestinations {...props} />);
+  expect(button.querySelector("[data-status-pinwheel]")).toBeNull();
+  expect(button.querySelector(".text-warning")?.textContent).toBe("1");
 });

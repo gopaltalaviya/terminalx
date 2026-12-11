@@ -110,7 +110,7 @@ describe("a bot's view (PRO-468)", () => {
 
   it("lists its chats and the sessions they started, and shows the home chat first", () => {
     view();
-    const chats = screen.getByRole("region", { name: "Chats with Atlas" });
+    const chats = screen.getByRole("region", { name: "Sessions with Atlas" });
     expect(within(chats).getAllByRole("button").map((row) => row.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("Home chat"), expect.stringContaining("Chat with Atlas")]));
     expect(within(screen.getByRole("region", { name: "Started by Atlas" })).getByText("Fix the relay log")).toBeTruthy();
     expect(screen.getByTestId("session-view").textContent).toContain("home");
@@ -120,14 +120,14 @@ describe("a bot's view (PRO-468)", () => {
   it("draws the open chat with no + in its header: a new chat starts from the list (PRO-533)", () => {
     view();
     expect(screen.getByTestId("session-view").dataset.noNewTab).toBe("true");
-    expect(within(screen.getByRole("region", { name: "Chats with Atlas" })).getByRole("button", { name: /New chat/ })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Sessions with Atlas" })).getByRole("button", { name: /New session/ })).toBeTruthy();
   });
 
-  it("lists a chat a mention started under Chats with the bot, with where it came from (PRO-480)", () => {
+  it("lists a chat a mention started under Sessions with the bot, with where it came from (PRO-480)", () => {
     const mentioned = session("mentioned", { bot: { id: "b1" }, title: "acme/app#7: Move CI", botChannel: { kind: "github", label: "acme/app#7", url: "https://github.com/acme/app/pull/7#c1" } });
     mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
     view();
-    const chats = within(screen.getByRole("region", { name: "Chats with Atlas" }));
+    const chats = within(screen.getByRole("region", { name: "Sessions with Atlas" }));
     const source = chats.getByTestId("bot-chat-source");
     expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
     expect(chats.getByText("acme/app#7: Move CI")).toBeTruthy();
@@ -166,7 +166,7 @@ describe("a bot's view (PRO-468)", () => {
   it("starts another chat and selects it", async () => {
     mocks.newChat.mockResolvedValue(other);
     view();
-    fireEvent.click(screen.getByRole("button", { name: "New chat with Atlas" }));
+    fireEvent.click(screen.getByRole("button", { name: "New session with Atlas" }));
     await waitFor(() => expect(mocks.selectSession).toHaveBeenCalledWith("other"));
     expect(mocks.upsertSession).toHaveBeenCalledWith(other);
   });
