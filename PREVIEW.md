@@ -1,6 +1,6 @@
 # One status mark everywhere, picker and AI Editor additions, swarm worktree safety and Windows fixes
 
-Branch `ui/unified-status-picker-writing-and-swarm-fixes`, synced with `main` at `fb1bd360c` (0.2.67). Where `main` already had the same feature (the shared model picker, the Favourites store, the cross-agent switch dialog, the AI Editor, the swarm protocol and `WorkingIndicator`), `main`'s version is the base and this branch only adds what it lacked.
+Branch `ui/unified-status-picker-writing-and-swarm-fixes`, synced with `main` at `0534b8fd6`. Where `main` already had the same feature (the shared model picker, the Favourites store, the cross-agent switch dialog, the AI Editor, the swarm protocol and `WorkingIndicator`), `main`'s version is the base and this branch only adds what it lacked.
 
 ## 1. One status mark (status)
 
@@ -69,8 +69,13 @@ These came from a security review, re-checked after the fixes. Every row has a t
 | A spawn and a wake at the same time could exceed the member cap | The cap is counted under the board write lock, and a leased wake holds its slot | `a_spawn_counts_the_slot_of_a_wake_already_leased_to_a_finished_worker` ✱ |
 | `swarm_wait` catch-up was unbounded | At most 100 messages per catch-up, with a `more` flag | `swarm_wait_hands_back_a_bounded_batch_and_keeps_the_rest_unread` ✱ |
 | An agent could delete its own worktree and session | `worktrees.delete` knows the caller and refuses the agent's own session | `an_agent_never_deletes_the_worktree_its_own_session_works_in` ✱ |
-| Off unix, a call without a tab token was treated as a person | Such a caller is "unplaced". It never acts as a person, its archives are recorded as an agent's, and it can't archive sessions with a running agent. | `a_process_that_cannot_be_placed_never_archives_as_a_person` ✱ |
-| Windows system tools could be found on PATH, or through a `SystemRoot` the environment controls | `cmd`, `clip`, `taskkill` and `powershell` run from the OS's System32 only. The PATH search never reads the current folder or relative entries. | `system_tools_ignore_a_system_root_set_in_the_environment` ✱, `windows_provider_runs_powershell_by_its_full_system_path` ✱ |
+| An agent could stop, close, delete or archive its own session through the runtime commands | An agent identified by its tab token can't stop, close, delete, reset or archive its own session through any runtime or control command, and can't run person-only commands | `a_tab_token_agent_cannot_stop_close_or_delete_its_own_session`, `a_tab_token_agent_cannot_run_person_only_commands` |
+| A swarm root could be any folder, such as the home folder | The swarm root must exist and be the top of a git work tree, on every route that sets it | `a_swarm_root_must_be_the_top_of_a_git_work_tree` ✱ |
+| A failed or unfinished stop still led to worktree removal | A killed worker is stopped and waited for, up to 10 s. If the stop fails or the process doesn't exit, the worktree is kept and reported as kept. | `a_worker_whose_stop_fails_keeps_its_worktree` ✱, `a_worker_still_running_after_its_stop_keeps_its_worktree` ✱ |
+| The swarm pump could deadlock against a tab lock | The pump reads tab states before it takes the board lock | `the_pump_reads_tab_states_before_it_takes_the_board_lock` ✱ |
+| `read_board` returned the whole board when no limit was given | At most 100 messages by default, with a `more` flag; explicit limits unchanged | `mcp_read_board_caps_messages_by_default_and_keeps_an_explicit_limit` ✱ |
+| A non-ASCII swarm id crashed branch naming | Swarm ids are sliced by whole characters | `a_swarm_branch_name_takes_whole_characters_of_a_non_ascii_id` ✱ |
+| Windows system tools could be found on PATH, or through a `SystemRoot` the environment controls | `cmd`, `clip`, `taskkill`, `powershell` and `schtasks` run from the OS's System32 only. The PATH search never reads the current folder or relative entries. | `system_tools_ignore_a_system_root_set_in_the_environment` ✱, `windows_provider_runs_powershell_by_its_full_system_path` ✱ |
 | `manage_swarm` read a worker's `cwd` as the swarm's root | `cwd` names only the worker's folder, and `root_dir` the swarm's | `mcp_manage_swarm_cwd_names_a_workers_folder_never_the_swarms_root` ✱ |
 
 Also:
@@ -92,6 +97,7 @@ Also:
   - A per-project forge override covers self-hosted GitLab.
   - Remote Dev Proxy sessions close with their session.
 - **Phone:** a worker added from the phone works in the swarm's own folder.
+- **Windows clippy:** two lints in code that recently landed on `main` failed Windows clippy: the pty resource-exhaustion check and the sidecar copy in `build_paths.rs`. Both are restructured here with the same behaviour on every platform.
 
 ## 6. Phone app (mobile)
 
@@ -144,22 +150,22 @@ Captured with the repo's Playwright WebKit suite (`scripts/webkit/pr-unified-sta
 - **Direct clipboard writes:** none remain outside the helper, and a guard test enforces it.
 - **Working marks:** every working mark follows the matrix experiment because `StatusPinwheel` handles it itself.
 - **Clean-up and kept-workspace markers:** both are neutral; no other merged or clean-up marker uses the warning colour.
-- **Windows tools:** System32 resolution is used in every place that started `cmd`, `clip`, `taskkill` or `powershell`, including `win/fs.rs` and `harness/setup.rs`.
+- **Windows tools:** System32 resolution is used in every place that started `cmd`, `clip`, `taskkill`, `powershell` or `schtasks`, including `win/fs.rs` and `harness/setup.rs`.
 
 ## How it was checked
 
-All results below are on `47e8524bc` (this branch synced with `main` `fb1bd360c`), on Windows 11.
+All results below are on `19a83f273` (this branch synced with `main` `0534b8fd6`), on Windows 11. The screenshots come from `47e8524bc`; every commit after it changes only backend code or `main`'s cloud-desktop and browser screens, which no scene shows.
 
 | Check | Command | Result |
 |---|---|---|
 | Types (desktop) | `tsc --noEmit -p .` | 0 errors |
 | Types (phone) | `cd mobile && tsc --noEmit -p .` | 0 errors |
 | Type scale | `pnpm lint:type-scale` | passed, 639 TSX files |
-| Desktop tests | `vitest run` | 934 files: 11,277 passed, 19 skipped, 0 failed |
+| Desktop tests | `vitest run` | 935 files: 11,295 passed, 19 skipped; 1 timed out under full load (`scripts/computer-macos-identity.test.mjs`, which also times out on `main` and passes alone in under a second) |
 | Phone tests | `cd mobile && vitest run` | 2,644 passed, 2 skipped, 0 failed |
 | Clippy | `cargo clippy --all-targets -- -D warnings` | clean |
-| New and fixed Rust tests | `cargo test --lib -- <9 names>` | 9 passed; each ✱ test failed on the code before its fix |
-| Rust lib tests | `cargo test --lib` | 4,363 + 22 + 32 passed (run in three groups); 17 failed, all listed below and all failing on `main` too or caused by this machine |
+| New Rust tests | `cargo test --lib -- <names>` | all pass; each ✱ test failed on the code before its fix |
+| Rust lib tests | `cargo test --lib` | 4,406 + 32 passed (the 32 network-server tests run as their own group); 17 failed, all listed below |
 | Build | `pnpm build` | passed |
 | WebKit proof | `node scripts/webkit/pr-unified-status-picker.mjs` | 11 of 11 scenes passed, Dark and Light |
 
@@ -175,8 +181,13 @@ These fail on untouched `main` `fb1bd360c` too, or come from this machine's own 
   - `session::account_launch_tests::a_codex_tab_on_an_added_account…` and `session::watch_tests::session_watch_batch_6` fail the same way on `main` from before this branch.
 - **Timing under full-suite load:** `automations::precheck::tests::automation_precheck_batch_1` and `LiveSwarmBoard`'s "Needs you" test passed every time they ran alone, on this branch and on `main`.
 
+## Known limitation
+
+- **Windows callers without a tab token:** on Windows, a process that calls the control channel without a tab token is treated as a person, so the app window and a person's own CLI can never be locked out. An agent that drops its tab token is therefore not held to the agent checks above on Windows. Unix already places such a caller by process. A reliable Windows equivalent needs an OS-level design, such as Windows job objects for agent processes, and is left for a follow-up.
+
 ## Notes for reviewers
 
-- **Windows CLI without a tab token:** on Windows, a `terminalx` command from a person's own terminal is "unplaced" too. Windows can't place it by process the way unix does, so the rule fails closed. Archiving a session with a running agent from the Windows CLI is refused; the app UI is unchanged.
+- **Where it was checked:** every check here ran on Windows 11, so the unix-only code paths are compiled first by this PR's macOS and Linux CI. The real app (`pnpm tauri:dev`) and the phone app on a device haven't been clicked through yet. The screenshots come from the WebKit harness with mocked backend data.
+
 - **Member cap:** a worker parked in the middle of a task keeps its slot, and a worker that reported `[done]` frees it. `main`'s cap test now posts `[done]` before parking.
 - **Mobile commit wording:** the commit "fix(mobile): never write over a host-list backup slot…" describes its guard-test change loosely. The cleartext-guard bullet in section 6 above is the accurate description.
