@@ -42,8 +42,9 @@
   const org = { id: ORG, name: "Local E2E", role: role === "manager" ? "owner" : "member", isPersonal: false, cloud: { enabled: true, flags: {} } };
 
   let seq = 0;
+  let clockAhead = 0;
   const events = [];
-  const event = (payload) => ({ id: `e${++seq}`, seq, sessionId: SESSION, tabId: TAB, harness: "claude", ts: new Date(now + seq).toISOString(), payload });
+  const event = (payload) => ({ id: `e${++seq}`, seq, sessionId: SESSION, tabId: TAB, harness: "claude", ts: new Date(now + seq + clockAhead).toISOString(), payload });
   const turn = (prompt, lines) => {
     events.push(event({ type: "user_message", text: prompt, queued: false }), event({ type: "turn_started" }));
     for (const line of lines) events.push(event({ type: "assistant_text", text: line }));
@@ -75,6 +76,34 @@
   const terminals = [];
   const terminal = (sessionId) => ({ ptyId: `p${terminals.length + 1}`, number: terminals.length + 1, epoch: "e1", pid: 100 + terminals.length, cwd: "/w", cols: 80, rows: 24, createdAt: now, offset: 0, exited: false, exitCode: null, control: "none", controllerId: null, ...(sessionId ? { sessionId } : {}) });
   if (f.endedShell) terminals.push({ ...terminal(SESSION), exited: true, exitCode: 1, control: "you", controllerId: you.userId });
+  const shells = new Map();
+  const say = (id, text) => { const shell = shells.get(id); notify("pty.output", { subscriptionId: id, data: btoa(text), offset: shell.offset }); shell.offset += text.length; };
+  // The smallest desktop a viewer can connect to: RFB 3.8, no password, one still picture.
+  const be = (n, value) => Array.from({ length: n }, (_, i) => (value >>> (8 * (n - 1 - i))) & 255);
+  const desk = { step: 0, bytes: [], drawn: false };
+  const paint = (...bytes) => notify("desktop.data", { streamId: "desktop-1", data: btoa(String.fromCharCode(...bytes)) });
+  const picture = () => {
+    const box = (r, g, b, x, y, w, h) => [r, g, b, 0, ...be(2, x), ...be(2, y), ...be(2, w), ...be(2, h)];
+    const parts = [[24, 28, 40, 0, 0, 1280, 36], [250, 250, 252, 240, 130, 800, 520], [226, 229, 236, 240, 130, 800, 44], [70, 120, 220, 280, 220, 300, 26], [190, 195, 206, 280, 280, 700, 14], [190, 195, 206, 280, 314, 640, 14], [190, 195, 206, 280, 348, 680, 14]].map((one) => box(...one));
+    paint(0, 0, ...be(2, 1), ...be(2, 0), ...be(2, 0), ...be(2, 1280), ...be(2, 800), ...be(4, 2), ...be(4, parts.length), 52, 74, 110, 0, ...parts.flat());
+  };
+  const viewer = (incoming) => {
+    desk.bytes.push(...incoming);
+    const take = (n) => (desk.bytes.length >= n ? desk.bytes.splice(0, n) : null);
+    for (;;) {
+      if (desk.step === 0) { if (!take(12)) return; desk.step = 1; paint(1, 1); }
+      else if (desk.step === 1) { if (!take(1)) return; desk.step = 2; paint(0, 0, 0, 0); }
+      else if (desk.step === 2) { if (!take(1)) return; desk.step = 3; paint(...be(2, 1280), ...be(2, 800), 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, ...be(4, 4), 100, 101, 109, 111); }
+      else {
+        const [kind] = desk.bytes; const at = (i) => (desk.bytes[i] << 8) | desk.bytes[i + 1];
+        const size = { 0: 20, 2: 4 + 4 * at(2), 3: 10, 4: 8, 5: 6, 150: 10, 251: 8 + 16 * (desk.bytes[6] ?? 0) }[kind];
+        if (kind === undefined || !size || !take(size)) return;
+        if (kind === 3 && !desk.drawn) { desk.drawn = true; picture(); }
+      }
+    }
+  };
+  if (f.desktop) capabilities.push("cloud-desktop/1");
+  if (f.shell) terminals.push({ ...terminal(SESSION), control: "you", controllerId: you.userId });
   const notes = [];
   const subscriptions = new Map();
   let subscription = 0;
@@ -144,6 +173,24 @@
       case "session.handoffContext":
         return ok({ sessionId: SESSION, tabId: params.tabId, title: tab.title, provider: "claude", providerSessionId: "conv-1", cwd: "/w", sourceActive: false,
           transcriptPath: "/home/tx/.claude/projects/w/conv-1.jsonl", fullUnavailableReason: null, lastPrompt: "Add the retry to the uploader", lastUpdate: "chunk 6 of 6", partialCapture: null });
+      case "pty.write":
+        commands.push({ kind: "typed", data: params.data });
+        for (const [id, shell] of shells) if (shell.ptyId === params.ptyId) say(id, params.data.replace(/\x16/g, "^V"));
+        return ok({});
+      case "pty.resize":
+      case "desktop.ack":
+      case "desktop.close":
+      case "desktop.takeControl":
+        return ok({});
+      case "desktop.open":
+        Object.assign(desk, { step: 0, bytes: [], drawn: false });
+        setTimeout(() => paint(...[..."RFB 003.008\n"].map((c) => c.charCodeAt(0))), 40);
+        return ok({ streamId: "desktop-1", window: 1048576, maxWriteBytes: 32768 });
+      case "desktop.write": {
+        const incoming = [...atob(params.data)].map((c) => c.charCodeAt(0));
+        setTimeout(() => { notify("desktop.drained", { streamId: "desktop-1", bytes: incoming.length }); viewer(incoming); }, 0);
+        return ok({});
+      }
       case "pty.list":
         return ok({ epoch: "e1", terminals });
       case "pty.create": {
@@ -154,6 +201,8 @@
       case "pty.attach": {
         const id = `sub-${++subscription}`;
         subscriptions.set(id, "pty");
+        shells.set(id, { ptyId: params.ptyId, offset: 0 });
+        if (f.shell) setTimeout(() => say(id, "you@workspace:~$ "), 60);
         const found = terminals.find((entry) => entry.ptyId === params.ptyId);
         return found ? ok({ subscriptionId: id, ...found, data: "", truncated: false }) : { id: frame.id, ok: false, error: { code: "not_found", message: "no such terminal" } };
       }
@@ -215,7 +264,8 @@
     commands,
     sessionTitle: title,
     /** Another person starts a turn. */
-    prompt(text) {
+    prompt(text, ahead = 0) {
+      clockAhead = ahead;
       push({ type: "user_message", text, queued: false });
       push({ type: "turn_started" });
       setStatus("in_progress");

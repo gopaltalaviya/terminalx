@@ -11,6 +11,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
   rust:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +53,6 @@ jobs:
             cargo nextest run --archive-file "$RUNNER_TEMP/lib.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/x" --extract-overwrite --retries 0 -E 'test(a_chat_whose_tools_left_something_running_is_kept) | test(structured_handover_tests)' --no-fail-fast > "$RUNNER_TEMP/o.log" 2>&1 && echo "RUN $n ok" || { echo "RUN $n failed"; grep -E "FAIL +\\[" "$RUNNER_TEMP/o.log" | sort -u; grep -A1 "panicked at" "$RUNNER_TEMP/o.log" | sort -u | head -6; }
           done
   screens:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -73,8 +73,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
-      - name: Types of the merged code
-        if: matrix.side == 'after'
-        run: pnpm exec tsc --noEmit && echo "TYPES OK"
-      - name: The sidebar check
-        run: node scripts/webkit/run-all.mjs sidebar-design 2>&1 | grep -E "^(FAIL|FAILED|── )" || echo "SIDEBAR OK"
+      - name: Screens
+        env:
+          WEBKIT_LAYOUT_SCREENSHOTS: scripts/webkit/output/proof
+        run: node scripts/webkit/proof-shots.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screens-${{ matrix.side }}
+          path: scripts/webkit/output/proof
