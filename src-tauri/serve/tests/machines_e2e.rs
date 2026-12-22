@@ -305,8 +305,8 @@ async fn operate(link: &mut Link, machine: &Machine<'_>, foreign: &Foreign, fail
     if !link.has("agent-commands/1") {
         failures.push(format!("{name}: rpc.hello did not grant agent-commands/1 (granted {:?}), so nothing can answer the agent's approval", link.granted));
     }
-    macro_rules! soft_eq { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { if $l != $r { println!("E2E {name} DIFFERS: {:?} is not {:?}", $l, $r); failures.push(format!("{name}: {:?} is not {:?}", $l, $r)); } }; }
-    macro_rules! soft_ne { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { if $l == $r { println!("E2E {name} DIFFERS: both are {:?}", $l); failures.push(format!("{name}: both are {:?}", $l)); } }; }
+    macro_rules! soft_eq { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { match (&$l, &$r) { (l, r) => if *l != *r { println!("E2E {name} DIFFERS: {l:?} is not {r:?}"); failures.push(format!("{name}: {l:?} is not {r:?}")); } } }; }
+    macro_rules! soft_ne { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { match (&$l, &$r) { (l, r) => if *l == *r { println!("E2E {name} DIFFERS: both are {l:?}"); failures.push(format!("{name}: both are {l:?}")); } } }; }
     // The chat agent asks: its tab is running, waits, and names the request.
     let tab_now = |listed: Value| listed["tabs"].as_array().unwrap().iter().find(|found| found["tabId"] == tab.as_str()).unwrap_or_else(|| panic!("{listed}")).clone();
     let asking = tab_now(link.ok("session.tabs", json!({})).await);

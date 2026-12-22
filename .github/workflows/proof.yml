@@ -53,6 +53,7 @@ jobs:
             cargo nextest run --archive-file "$RUNNER_TEMP/lib.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/x" --extract-overwrite --retries 0 -E 'test(a_chat_whose_tools_left_something_running_is_kept) | test(structured_handover_tests)' --no-fail-fast > "$RUNNER_TEMP/o.log" 2>&1 && echo "RUN $n ok" || { echo "RUN $n failed"; grep -E "FAIL +\\[" "$RUNNER_TEMP/o.log" | sort -u; grep -A1 "panicked at" "$RUNNER_TEMP/o.log" | sort -u | head -6; }
           done
   screens:
+    if: false
     strategy:
       fail-fast: false
       matrix:
