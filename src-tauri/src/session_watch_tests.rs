@@ -7466,11 +7466,16 @@ fn listing_the_tabs_never_waits_for_one_that_is_being_launched() {
     let launching = rig.rt.lock().unwrap();
     let (listed, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = listed.send(crate::cloud_agents::AgentOps::tabs(&ops).into_iter().map(|tab| (tab.tab_id, tab.process)).collect::<Vec<_>>());
+        // The list, and what it says of each tab's lease.
+        let tabs: Vec<_> = crate::cloud_agents::AgentOps::tabs(&ops).into_iter().map(|tab| (tab.tab_id, tab.process)).collect();
+        let _ = listed.send((tabs, crate::cloud_agents::AgentOps::busy_now(&ops, SESSION, TAB)));
     });
-    let tabs = answer.recv_timeout(Duration::from_secs(10));
+    let answered = answer.recv_timeout(Duration::from_secs(10));
     drop(launching);
-    assert!(tabs.expect("the list waited for the tab").contains(&(TAB.to_string(), "running")));
+    let (tabs, busy) = answered.expect("the list waited for the tab");
+    assert!(tabs.contains(&(TAB.to_string(), "running")));
+    assert!(busy);
+    assert!(!rig.manager.busy_now(SESSION, TAB), "idle once it is free");
     let _ = engine.stop_session(SESSION, TAB);
 }
 

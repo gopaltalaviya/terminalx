@@ -3389,7 +3389,9 @@ impl SessionManager {
                     // message. Asked to resume one with no file, Claude Code
                     // refuses and exits (#663): it is started afresh instead.
                     let written = |id: &String| {
-                        projects.as_deref().is_none_or(|root| claude::transcript::locate_in(root, tab_cwd, id).is_file())
+                        let found = |path: PathBuf| path.is_file();
+                        projects.as_deref().is_none_or(|root| found(claude::transcript::locate_in(root, tab_cwd, id)))
+                            || crate::agent_data::locate_claude(tab, tab_cwd, id).is_some_and(found)
                     };
                     (tab.provider_session_id.clone().filter(written), None, None, false)
                 }
@@ -6532,8 +6534,27 @@ impl SessionManager {
     pub fn waits_only_on_recovery(&self, session_id: &str, tab_id: &str) -> bool {
         let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
         let rt = runtime.lock().unwrap();
+        Self::only_recovers(&rt)
+    }
+
+    fn only_recovers(rt: &TabRuntime) -> bool {
         rt.status == TabStatus::Waiting && rt.recovery.is_some() && !rt.turn_open && rt.pending.is_empty() && !rt.stopping && rt.stdio_retiring.is_none()
             && matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_) | Engine::Acp(_) | Engine::OpenCode(_))
+    }
+
+    /// Whether the tab works or is about to, as a prompt's sender judges it
+    /// ([`crate::cloud_agents::AgentOps::busy`]), without waiting: a tab whose
+    /// lock is held is being launched, handed a message or stopped.
+    pub fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        let rt = match runtime.try_lock() {
+            Ok(rt) => rt,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+        };
+        rt.turn_open
+            || rt.switching_route()
+            || (self.agent_running(&rt) && matches!(rt.status, TabStatus::InProgress | TabStatus::Waiting) && !Self::only_recovers(&rt))
     }
 
     pub fn running_tabs(&self) -> Vec<RunningTab> {
@@ -8534,8 +8555,15 @@ impl SessionManager {
         next: PendingMessage,
     ) -> std::result::Result<(), String> {
         // The turn it waited for is over, and a change asked for meanwhile is
-        // the tab's by now: nothing runs in an agent that is outdated here.
-        self.structured_chat.retire_outdated(session_id, tab_id);
+        // the tab's by now. Work an outdated agent still has in the background
+        // is not cut off for it: the change waits for a later message.
+        let works_on = {
+            let rt = rt_arc.lock().unwrap();
+            !rt.structured_bg_tasks.is_empty() || !rt.structured_active_subagents.is_empty()
+        };
+        if !works_on {
+            self.structured_chat.retire_outdated(session_id, tab_id);
+        }
         if !self.structured_chat.is_alive(session_id, tab_id) {
             if let Ok(entry) = index::get(session_id) {
                 if let Some(tab) = entry.tab(tab_id).cloned() {
@@ -8915,6 +8943,10 @@ impl SessionManager {
             let leader = match &rt.engine {
                 Engine::Cli(cli) => self.terminals.pid(&cli.pane_id),
                 Engine::None => None,
+                // On Windows only a terminal's agent is in a job to look in; a
+                // chat's would read as one that could not be checked, for good.
+                // What Claude Code reports of its own is in `quiet`.
+                Engine::StructuredStdio(_) if cfg!(windows) => None,
                 Engine::StructuredStdio(_) => self.structured_chat.own_child_pid(session_id, tab_id),
                 Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
@@ -14428,7 +14460,9 @@ impl SessionManager {
     /// once its turn ends: what would start its next turn waits, so that
     /// turn runs on the next login.
     pub(crate) fn switching_route(&self, session_id: &str, tab_id: &str) -> bool {
-        self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).is_some_and(|runtime| runtime.lock().unwrap().switching_route())
+        // Every tab is found through `tabs`: it is not held while waiting for this one.
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        runtime.is_some_and(|runtime| runtime.lock().unwrap().switching_route())
     }
 
     /// A setting the CLI only reads at startup changed mid-turn: the restart

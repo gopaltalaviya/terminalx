@@ -28,6 +28,7 @@ leak an_agent_whose_tab_is_stopped
 resume a_claude_chat_resumes_only
 background a_chat_with_a_background_task
 tab-list listing_the_tabs_never
+tab-lease listing_the_tabs_never
 stop-settles stopping_a_chat_settles
 unread ending_an_idle_chats
 default-model the_default_model_written
