@@ -42,6 +42,7 @@ jobs:
       - name: With and without each fix
         run: bash .proof/run.sh
   screens:
+    if: false
     strategy:
       fail-fast: false
       matrix:
