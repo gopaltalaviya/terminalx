@@ -77,16 +77,16 @@
   const outbox = (f.outbox ?? []).map((entry, i) => ({ clientCommandId: `c${i + 1}`, tabId: TAB, kind: "send", state: "rejected", createdAt: now - 1000 + i, updatedAt: now - 1000 + i, ...entry }));
   let status = "idle";
   // What the agent asks and nobody has answered, and every live command this window sent about it.
-  let asked = [];
+  let waitingFor = [];
   const commands = [];
   const settle = (kind) => {
-    asked = [];
+    waitingFor = [];
     setTimeout(() => setStatus(kind === "permission-decision" ? "in_progress" : "idle"), 0);
   };
   // `model` and `permissionMode`: what the composer's pickers read (their labels decide how wide its toolbar wants to be).
   // `tabProcess`: what the runtime says of the agent's process; a chat agent on an older one reads "exited" while it works.
   // `signIn`: the tab's agent has no way to sign in (PRO-78), and the tab says so.
-  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: asked, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
+  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: waitingFor, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
   const terminals = [];
   const terminal = (sessionId) => ({ ptyId: `p${terminals.length + 1}`, number: terminals.length + 1, epoch: "e1", pid: 100 + terminals.length, cwd: "/w", cols: 80, rows: 24, createdAt: now, offset: 0, exited: false, exitCode: null, control: "none", controllerId: null, ...(sessionId ? { sessionId } : {}) });
   if (f.endedShell) terminals.push({ ...terminal(SESSION), exited: true, exitCode: 1, control: "you", controllerId: you.userId });
@@ -307,7 +307,7 @@
     /** The running turn asks for permission. */
     ask() {
       const requestId = `req-${seq}`;
-      asked = [{ requestId, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] }];
+      waitingFor = [{ requestId, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] }];
       push({ type: "permission_requested", requestId, toolUseId: `tool-${seq}`, toolName: "Bash", input: { command: "touch /tmp/asked" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] });
       setStatus("waiting");
     },
