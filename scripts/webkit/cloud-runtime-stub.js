@@ -21,13 +21,14 @@
   const title = f.title ?? "echo:hello from Alice";
 
   const workspace = {
-    workspace: { id: WS, orgId: ORG, name: "share-demo", provider: "local-docker", state: "ready", accessMode: "organization", createdAt: 1, updatedAt: now, releaseDisposition: null, repositories: [], authority, you: { role, canApprove: you.canApprove }, sharedWith: 1 },
+    workspace: { id: WS, orgId: ORG, name: "share-demo", provider: "local-docker", state: f.state ?? "ready", accessMode: "organization", createdAt: 1, updatedAt: now, releaseDisposition: null, repositories: [], authority, you: { role, canApprove: you.canApprove }, sharedWith: 1 },
     latestOperation: null,
   };
   const tab = { id: TAB, harness: "claude", title: "Echo:hello from Alice", model: "", permissionMode: "default", status: "idle", created: at, modified: at };
   // The session holds two finished turns, so the runtime's list says when its
   // last message was: since PRO-180 a chat without one is "Not started".
   const session = { id: SESSION, projectPath: "/w", cwd: "/w", title, branch: f.branch ?? null, created: at, modified: at, lastMessageAt: at, archived: false, pinned: !!f.pinned, tabs: [tab], activeTab: TAB };
+  if (f.worktree) Object.assign(session, { worktreeName: "fix-login" }, f.worktree);
   const capabilities = ["pty/1", ...(f.sessionTerminals === false ? [] : ["pty/2"]), "fs/1", "git/1", "session/1", "session/2", "keys/1", "agents/1", "collab/1", ...(f.agentTerminal ? ["agent-pty/1"] : [])];
   // `f.transfer`: the runtime offers Move to this Mac (PRO-217) and answers its preview; `f.uncommittedFiles` is what it says stays behind.
   if (f.transfer) capabilities.push("workspace-transfer/3");
@@ -73,6 +74,7 @@
   const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: asked, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
   const terminals = [];
   const terminal = (sessionId) => ({ ptyId: `p${terminals.length + 1}`, number: terminals.length + 1, epoch: "e1", pid: 100 + terminals.length, cwd: "/w", cols: 80, rows: 24, createdAt: now, offset: 0, exited: false, exitCode: null, control: "none", controllerId: null, ...(sessionId ? { sessionId } : {}) });
+  if (f.endedShell) terminals.push({ ...terminal(SESSION), exited: true, exitCode: 1, control: "you", controllerId: you.userId });
   const notes = [];
   const subscriptions = new Map();
   let subscription = 0;
@@ -159,7 +161,7 @@
         return f.transfer ? ok({ branch: "raccoon/org-event-channel", commit: "a".repeat(40), commits: 2, hasRemoteBase: false,
           uncommittedFiles: f.uncommittedFiles ?? 0, messages: 214, harness: "claude", title }) : { id: frame.id, ok: false, error: { code: "method_not_found", message: frame.method } };
       case "git.repositories":
-        return ok({ repositories: [] });
+        return ok({ repositories: f.repositories ?? [] });
       case "fs.list":
         return ok({ path: "", entries: [] });
       case "fs.watch": {

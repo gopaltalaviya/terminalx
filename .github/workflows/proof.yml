@@ -42,7 +42,6 @@ jobs:
       - name: With and without each fix
         run: bash .proof/run.sh
   screens:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +58,7 @@ jobs:
           node-version-file: .nvmrc
       - name: The app as it was
         if: matrix.side == 'before'
-        run: git fetch --depth=1 origin dd30dd15d329282f95764a392a6d8eceeef050a1 && git checkout FETCH_HEAD -- src packages
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8b124e0e8d8b92820f511aadf57e056d8d112a28 && git checkout FETCH_HEAD -- src packages
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
