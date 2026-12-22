@@ -53,7 +53,6 @@ jobs:
             cargo nextest run --archive-file "$RUNNER_TEMP/lib.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/x" --extract-overwrite --retries 0 -E 'test(a_chat_whose_tools_left_something_running_is_kept) | test(structured_handover_tests)' --no-fail-fast > "$RUNNER_TEMP/o.log" 2>&1 && echo "RUN $n ok" || { echo "RUN $n failed"; grep -E "FAIL +\\[" "$RUNNER_TEMP/o.log" | sort -u; grep -A1 "panicked at" "$RUNNER_TEMP/o.log" | sort -u | head -6; }
           done
   screens:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -74,15 +73,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
-      - name: Screens
-        env:
-          WEBKIT_LAYOUT_SCREENSHOTS: scripts/webkit/output/proof
-        run: node scripts/webkit/proof-shots.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: screens-${{ matrix.side }}
-          path: scripts/webkit/output/proof
+      - name: Main's own checks, on main
+        if: matrix.side == 'before'
+        run: git checkout FETCH_HEAD -- scripts/webkit
+      - name: The branch's own checks, on the branch
+        if: matrix.side == 'after'
+        run: git fetch --depth=1 origin fix/cloud-chat-approvals-model-and-worktree-panels && git checkout FETCH_HEAD -- scripts/webkit
+      - name: The checks that failed in CI
+        run: node scripts/webkit/run-all.mjs attention-approvals changes-design changes-review chat-tables editor-toolbar file-tab finished-toast helper-titles notifications-off sidebar-design sidebar-scroll tab-strip 2>&1 | grep -E "^(FAIL |FAILED: |ok all)" | sort -u | cut -c1-220 || true
   runtime:
+    if: false
     strategy:
       fail-fast: false
       matrix:
