@@ -11,11 +11,6 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
   rust:
-    if: false
-    strategy:
-      fail-fast: false
-      matrix:
-        side: [main, merged]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -39,19 +34,13 @@ jobs:
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
           cargo nextest --version
-      - name: Plain main
-        if: matrix.side == 'main'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src-tauri && git status --short | wc -l
+      - name: Put the switches in
+        run: python3 .proof/switches.py
       - name: Build once
         working-directory: src-tauri
         run: cargo nextest archive --locked --lib --archive-file "$RUNNER_TEMP/lib.tar.zst"
-      - name: The handover test, over and over
-        working-directory: src-tauri
-        run: |
-          mkdir -p "$RUNNER_TEMP/x"
-          for n in $(seq 12); do
-            cargo nextest run --archive-file "$RUNNER_TEMP/lib.tar.zst" --workspace-remap . --extract-to "$RUNNER_TEMP/x" --extract-overwrite --retries 0 -E 'test(a_chat_whose_tools_left_something_running_is_kept) | test(structured_handover_tests)' --no-fail-fast > "$RUNNER_TEMP/o.log" 2>&1 && echo "RUN $n ok" || { echo "RUN $n failed"; grep -E "FAIL +\\[" "$RUNNER_TEMP/o.log" | sort -u; grep -A1 "panicked at" "$RUNNER_TEMP/o.log" | sort -u | head -6; }
-          done
+      - name: With and without each fix
+        run: bash .proof/run.sh
   screens:
     strategy:
       fail-fast: false
@@ -69,20 +58,21 @@ jobs:
           node-version-file: .nvmrc
       - name: The app as it was
         if: matrix.side == 'before'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src packages
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 40ac2ce62066f44ad758b206570b311e486d3ff2 && git checkout FETCH_HEAD -- src packages
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
-      - name: Main's own checks, on main
-        if: matrix.side == 'before'
-        run: git checkout FETCH_HEAD -- scripts/webkit
-      - name: The branch's own checks, on the branch
-        if: matrix.side == 'after'
-        run: git fetch --depth=1 origin fix/cloud-chat-approvals-model-and-worktree-panels && git checkout FETCH_HEAD -- scripts/webkit
-      - name: The checks that failed in CI
-        run: node scripts/webkit/run-all.mjs attention-approvals changes-design changes-review chat-tables editor-toolbar file-tab finished-toast helper-titles notifications-off sidebar-design sidebar-scroll tab-strip 2>&1 | grep -E "^(FAIL |FAILED: |ok all)" | sort -u | cut -c1-220 || true
+      - name: Screens
+        env:
+          WEBKIT_LAYOUT_SCREENSHOTS: scripts/webkit/output/proof
+        run: |
+          node scripts/webkit/cloud-approvals.mjs || echo "cloud-approvals exit $?"
+          node scripts/webkit/proof-shots.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screens-${{ matrix.side }}
+          path: scripts/webkit/output/proof
   runtime:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +87,7 @@ jobs:
           persist-credentials: false
       - name: The runtime as it is on main
         if: matrix.side == 'main'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src-tauri/src
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 40ac2ce62066f44ad758b206570b311e486d3ff2 && git checkout FETCH_HEAD -- src-tauri/src
       - run: rustup show && cargo --version
       - name: The real runtime, end to end
         run: python3 -I scripts/machine-e2e/run.py tests machines_e2e

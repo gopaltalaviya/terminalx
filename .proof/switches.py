@@ -20,7 +20,6 @@ sub(S + "session.rs", [
 ])
 sub(S + "structured_chat/mod.rs", [
     ("        same(started_with) != same(wanted)\n    }\n", f'        if {off("default-model")} {{ return started_with != wanted; }}\n        !{off("outdated")} && same(started_with) != same(wanted)\n    }}\n'),
-    ("            if entry.stopped.load(Ordering::SeqCst) {\n                Err(driver)", f'            if !{off("leak")} && entry.stopped.load(Ordering::SeqCst) {{\n                Err(driver)'),
 ])
 sub(S + "structured_chat/codex_pool.rs", [("        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).set_model(model);\n", f'        if !{off("codex")} {{ self.protocol.lock().unwrap_or_else(|e| e.into_inner()).set_model(model); }}\n')])
 sub(S + "cloud_agents/mod.rs", [("        self.manager.busy_now(session_id, tab_id)\n", f'        if {off("tab-lease")} {{ self.busy(session_id, tab_id) }} else {{ self.manager.busy_now(session_id, tab_id) }}\n'), ("self.manager.pending_permissions_now();", f'if {off("tab-list")} {{ self.manager.pending_permissions() }} else {{ self.manager.pending_permissions_now() }};')])
