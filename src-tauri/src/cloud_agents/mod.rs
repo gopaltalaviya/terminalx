@@ -191,6 +191,10 @@ pub trait AgentOps: Send + Sync {
     /// Agent tabs of this workspace, without follow-ups.
     fn tabs(&self) -> Vec<AgentTabInfo>;
     fn busy(&self, session_id: &str, tab_id: &str) -> bool;
+    /// [`Self::busy`] for a list, which waits for no tab.
+    fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        self.busy(session_id, tab_id)
+    }
     fn send(&self, session_id: &str, tab_id: &str, text: &str) -> Result<()>;
     /// A message with images (PRO-22), handed to the agent as a local
     /// tab's are. An agent host that cannot take images says so.
@@ -415,6 +419,10 @@ impl AgentOps for ManagerOps {
             || (self.manager.is_running(session_id, tab_id)
                 && matches!(self.manager.status_of(session_id, tab_id), TabStatus::InProgress | TabStatus::Waiting)
                 && !self.manager.waits_only_on_recovery(session_id, tab_id))
+    }
+
+    fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
+        self.manager.busy_now(session_id, tab_id)
     }
 
     fn send(&self, session_id: &str, tab_id: &str, text: &str) -> Result<()> {
@@ -828,7 +836,7 @@ impl CloudAgents {
                 .collect();
             if let Some(collab) = self.collab.get() {
                 // Busy as the mailbox and the workspace RPC judge a lease.
-                let busy = self.ops.busy(&tab.session_id, &tab.tab_id);
+                let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
                 tab.lease = collab.lease(&tab.tab_id, now_ms(), busy);
             }
         }

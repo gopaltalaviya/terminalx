@@ -574,7 +574,7 @@ function showResumeAsked({ workspace }: CloudWorkspaceListItem, at: number): () 
   const before = state.orgs[orgId]?.workspaces.find((row) => row.workspace.id === workspaceId)?.latestOperation ?? null;
   const asked: NonNullable<CloudWorkspaceListItem["latestOperation"]> = {
     id: `asked:${workspaceId}:${at}`, workspaceId, type: "create", action: "resume", state: "queued", stage: "queued", cancelable: false,
-    createdAt: at, updatedAt: at, lastProviderContactAt: null, nextAttemptAt: null, retryReason: null, errorCode: null,
+    createdAt: at, updatedAt: at, lastProviderContactAt: null, nextAttemptAt: null, retryReason: null, errorCode: null, progress: null, events: null,
   };
   replace((row) => row.workspace.state === "suspended", asked);
   return () => replace((row) => row.latestOperation?.id === asked.id, before);

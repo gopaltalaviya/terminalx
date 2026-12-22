@@ -2291,20 +2291,25 @@ mod tests {
         cfg.provider = ProviderKind::Codex;
         cfg.model = Some("gpt-5.4".into());
         cfg.effort = Some("high".into());
-        let mut proto = CodexProtocol::new(&cfg);
-        proto.thread_id = Some("th-1".into());
-        let turn = |proto: &mut CodexProtocol| proto.build_turn_start("go").expect("a turn on an open thread")["params"].clone();
-        let before = turn(&mut proto);
+        // The driver a chat is given, over a process that answers nothing.
+        let mut command = Command::new(cfg.binary.as_ref().unwrap());
+        command.args(&cfg.extra_args);
+        let pool = Arc::new(CodexServerPool::new(1, Duration::from_secs(60)));
+        let driver = PooledCodexDriver::open_dedicated(pool, &cfg, command, |_| {}).unwrap();
+        driver.protocol.lock().unwrap().thread_id = Some("th-1".into());
+        let turn = || driver.protocol.lock().unwrap().build_turn_start("go").expect("a turn on an open thread")["params"].clone();
+        let before = turn();
         assert_eq!((&before["model"], &before["effort"]), (&json!("gpt-5.4"), &json!("high")));
-        proto.set_model("gpt-5.4-mini");
-        proto.set_effort(Some("low"));
-        let after = turn(&mut proto);
+        driver.set_model("gpt-5.4-mini").unwrap();
+        driver.set_effort(Some("low")).unwrap();
+        let after = turn();
         assert_eq!((&after["model"], &after["effort"]), (&json!("gpt-5.4-mini"), &json!("low")));
         // None in particular: the provider's own default is not named.
-        proto.set_model("");
-        proto.set_effort(None);
-        let default = turn(&mut proto);
+        driver.set_model("").unwrap();
+        driver.set_effort(None).unwrap();
+        let default = turn();
         assert!(default.get("model").is_none() && default.get("effort").is_none(), "{default}");
+        driver.close_sync(Duration::from_secs(2)).unwrap();
     }
 
     #[test]
