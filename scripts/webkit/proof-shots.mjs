@@ -22,6 +22,7 @@ const cases = {
   } },
   paste: { session: { shell: true }, extra: panel(true) + `window.__TERMINALX_PLATFORM__ = "windows";`, async run(page) {
     await sidebar(page); await page.getByText("echo:hello from Alice").first().click();
+    await page.getByText("chunk 6 of 6").first().waitFor(); if (!(await page.getByTestId("cloud-terminal").count())) await page.keyboard.press("Control+J");
     await page.getByTestId("cloud-terminal").waitFor(); await page.waitForTimeout(900);
     await page.evaluate(() => { const box = document.createElement("textarea"); box.id = "copy-from"; box.value = "git status --short"; document.body.append(box); box.focus(); box.select(); });
     await page.keyboard.press("Control+C"); await page.evaluate(() => document.getElementById("copy-from").remove());

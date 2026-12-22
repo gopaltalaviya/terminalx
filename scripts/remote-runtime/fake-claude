@@ -288,6 +288,9 @@ class Fake:
         if prompt.startswith("echo:"):
             self.say(prompt[len("echo:"):])
             return not self.interrupted.is_set()
+        if prompt.startswith("who:"):
+            self.say("model=%s started=%s conversation=%s pid=%d" % (self.opts["model"], "resume" if self.opts["resume"] else "new", self.session, os.getpid()))
+            return not self.interrupted.is_set()
         if prompt.startswith("slow:"):
             parts = prompt.split(":")
             count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5

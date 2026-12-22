@@ -81,3 +81,22 @@ jobs:
         with:
           name: screens-${{ matrix.side }}
           path: scripts/webkit/output/proof
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, merged]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TERMINALX_E2E_REQUIRE_LINUX: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The runtime as it is on main
+        if: matrix.side == 'main'
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8b124e0e8d8b92820f511aadf57e056d8d112a28 && git checkout FETCH_HEAD -- src-tauri/src
+      - run: rustup show && cargo --version
+      - name: The real runtime, end to end
+        run: python3 -I scripts/machine-e2e/run.py tests machines_e2e
