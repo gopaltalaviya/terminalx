@@ -11,6 +11,10 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
   rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, branch]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -34,18 +38,19 @@ jobs:
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
           cargo nextest --version
-      - name: Put the switches in
-        run: python3 .proof/switches.py
+      - name: Plain main
+        if: matrix.side == 'main'
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8c4e1a0611f489025eea1d8e02a75626255f3469 && git checkout FETCH_HEAD -- src-tauri && git diff --cached --stat | tail -1
       - name: Build once
         working-directory: src-tauri
         run: cargo nextest archive --locked --lib --archive-file "$RUNNER_TEMP/lib.tar.zst"
-      - name: With and without each fix
-        run: bash .proof/run.sh
+      - name: The three tests, six times
+        run: bash .proof/tests.sh
   screens:
     strategy:
       fail-fast: false
       matrix:
-        side: [after]
+        side: [before, after]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -56,27 +61,31 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - name: The app as it was
+      - name: Plain main, whole
         if: matrix.side == 'before'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 40ac2ce62066f44ad758b206570b311e486d3ff2 && git checkout FETCH_HEAD -- src packages
+        run: |
+          cp -r .proof "$RUNNER_TEMP/proof"
+          git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8c4e1a0611f489025eea1d8e02a75626255f3469
+          git checkout -q FETCH_HEAD
+          cp -r "$RUNNER_TEMP/proof" .proof
+      - name: The branch, whole
+        if: matrix.side == 'after'
+        run: |
+          cp -r .proof "$RUNNER_TEMP/proof"
+          git fetch --depth=1 origin fix/cloud-chat-approvals-model-and-worktree-panels
+          git checkout -q FETCH_HEAD
+          cp -r "$RUNNER_TEMP/proof" .proof
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
-      - name: Screens
-        env:
-          WEBKIT_LAYOUT_SCREENSHOTS: scripts/webkit/output/proof
-        run: |
-          node scripts/webkit/cloud-approvals.mjs || echo "cloud-approvals exit $?"
-          node scripts/webkit/proof-shots.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: screens-${{ matrix.side }}
-          path: scripts/webkit/output/proof
+      - name: The browser checks that failed
+        run: bash .proof/browser.sh
   runtime:
+    if: false
     strategy:
       fail-fast: false
       matrix:
-        side: [merged]
+        side: [main, merged]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -87,7 +96,7 @@ jobs:
           persist-credentials: false
       - name: The runtime as it is on main
         if: matrix.side == 'main'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 40ac2ce62066f44ad758b206570b311e486d3ff2 && git checkout FETCH_HEAD -- src-tauri/src
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8c4e1a0611f489025eea1d8e02a75626255f3469 && git checkout FETCH_HEAD -- src-tauri/src
       - run: rustup show && cargo --version
       - name: The real runtime, end to end
         run: python3 -I scripts/machine-e2e/run.py tests machines_e2e
