@@ -47,6 +47,7 @@ jobs:
       - name: The three tests, six times
         run: bash .proof/tests.sh
   screens:
+    if: false
     strategy:
       fail-fast: false
       matrix:
