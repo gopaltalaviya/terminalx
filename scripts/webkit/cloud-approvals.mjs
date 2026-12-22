@@ -20,6 +20,16 @@ let failed = 0;
 /** Whether `locator` is on screen within a moment; a control that never comes is a failed check, not a crash. */
 const shows = (locator) => locator.first().waitFor({ timeout: 4_000 }).then(() => true, () => false);
 
+/** Whether the card is plain to see once it has faded in: opaque, and inside the window. */
+const plainToSee = (card) => card.evaluate(async (element) => {
+  await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})));
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const box = element.getBoundingClientRect();
+  let opacity = 1;
+  for (let node = element; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+  return opacity === 1 && box.width > 0 && box.top >= 0 && box.bottom <= innerHeight;
+});
+
 async function session(tabProcess, colorScheme) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 6, tabProcess } }, VIEWPORT, { colorScheme });
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
@@ -34,7 +44,7 @@ for (const tabProcess of ["exited", "running"]) {
     await page.evaluate(() => window.__PW_RUNTIME__.ask());
     const card = page.locator("[data-ask-card]");
     const button = card.getByRole("button", { name: new RegExp(`^${action}`) });
-    const shown = await shows(button);
+    const shown = await shows(button) && await plainToSee(card.first());
     if (screenshots) await page.screenshot({ path: `${screenshots}/cloud-approval-${tabProcess}-${colorScheme}.png` });
     if (shown) await button.first().click();
     const sent = shown && await page.waitForFunction(() => window.__PW_RUNTIME__.commands.length > 0, null, { timeout: 4_000 }).then(() => true, () => false);
