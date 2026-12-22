@@ -2145,3 +2145,17 @@ describe("HTTP 400 invalid_request smart failure card", () => {
     expect(onRetryInNewChat).not.toHaveBeenCalled();
   });
 });
+
+describe("a turn stamped by a computer whose clock runs ahead", () => {
+  it("counts up from when it was first seen instead of standing at 0s", () => {
+    vi.useFakeTimers();
+    try {
+      render(<TurnBlock turn={{ ...turn([]), live: true } as Turn} sessionId="s" stream={[]} working workingSince={Date.now() + 60_000} />);
+      expect(screen.getByTestId("working-line").textContent).toBe("Working 0s");
+      act(() => void vi.advanceTimersByTime(5_000));
+      expect(screen.getByTestId("working-line").textContent).toBe("Working 5s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

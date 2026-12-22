@@ -571,3 +571,15 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend.mock.calls[2][0]).toBe("Plain follow-up");
   });
 });
+
+describe("swarm mode left on by an earlier message", () => {
+  it("shows on the composer and is turned off there", () => {
+    render(<SwarmComposerHarness allowSwarm />);
+    expect(screen.queryByTestId("composer-swarm-chip")).toBeNull();
+    act(() => setSwarmStickyConfig("tab:tab-swarm-1", { enabled: true }));
+    const chip = screen.getByTestId("composer-swarm-chip");
+    expect(chip.textContent).toContain("Swarm on");
+    fireEvent.click(chip);
+    expect(screen.queryByTestId("composer-swarm-chip")).toBeNull();
+  });
+});
