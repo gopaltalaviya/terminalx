@@ -607,6 +607,10 @@ struct WorkspaceSshState {
     runtime: Option<Arc<crate::workspace_ssh_listener::Runtime>>,
 }
 
+/// Stands in for `gh` in the tests of `semanticReview.postComment`.
+#[cfg(test)]
+type PostInlineComment = Arc<dyn Fn(&crate::semantic_review::InlineReviewCommentRequest) -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult> + Send + Sync>;
+
 pub struct WorkspaceRpc {
     scope: Scope,
     /// The generation the relay host registered with; offsets and cursors
@@ -655,18 +659,7 @@ pub struct WorkspaceRpc {
     verify_pr_coordinator: OnceLock<Arc<crate::verify_pr::VerifyPrCoordinator>>,
     /// Test hook for `semanticReview.postComment` to avoid shelling out to `gh`.
     #[cfg(test)]
-    post_inline_comment_for_tests: Mutex<
-        Option<
-            Arc<
-                dyn Fn(
-                        &crate::semantic_review::InlineReviewCommentRequest,
-                    )
-                        -> anyhow::Result<crate::semantic_review::InlineReviewCommentResult>
-                    + Send
-                    + Sync,
-            >,
-        >,
-    >,
+    post_inline_comment_for_tests: Mutex<Option<PostInlineComment>>,
     /// Monotonic sequence number for `swarm.event` notifications.
     swarm_event_seq: AtomicU64,
     /// Post-sleep reconnect, pending RPC failure, and idempotent Swarm wake coordinator.
@@ -6573,7 +6566,12 @@ impl WorkspaceRpc {
                 }
             }
         };
-        let sent = self.manager().and_then(|manager| manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files).map_err(RpcError::internal));
+        let sent = self.manager().and_then(|manager| {
+            // The person's whose connection it is, unless their app says an agent sent it.
+            let sent = if params[crate::cloud_agents::mailbox::FROM_AGENT] == true { manager.send_pressed(&session.id, &tab.id, text.to_string(), images, None, files) }
+                else { manager.send_from_person(&session.id, &tab.id, text.to_string(), images, None, files, None) };
+            sent.map_err(RpcError::internal)
+        });
         if !image_ids.is_empty() {
             self.agents()?.attachments.remove(&image_ids);
         }
