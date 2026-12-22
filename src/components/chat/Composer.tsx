@@ -7,7 +7,7 @@ import { ContextPopover, LongContextWarningBar } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Network, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, ChevronUp, CircleAlert, Eye, FileText, FolderOpen, GitFork, Lock, Maximize2, MessageSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -2345,23 +2345,6 @@ export function Composer({
             }
             extraControl={beforeSend}
           />
-          {/* Swarm mode outlives the message that turned it on, and changes what every later one does. */}
-          {swarmAllowed && effectiveSwarm.enabled && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 shrink-0 gap-1 rounded-full border border-transparent bg-accent/10 px-2 text-xs text-accent hover:bg-accent/15 hover:text-accent"
-              disabled={disabled}
-              title="Swarm mode is on: each message starts or steers a swarm. Click to turn it off."
-              aria-label="Swarm mode is on. Turn it off"
-              data-testid="composer-swarm-chip"
-              onClick={() => setSwarmStickyConfig(swarmScopeKey, { enabled: false }, stickyRemoteTarget)}
-            >
-              <Network className="size-3.5" aria-hidden />
-              <span>Swarm on</span>
-              <X className="size-3" aria-hidden />
-            </Button>
-          )}
 
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
