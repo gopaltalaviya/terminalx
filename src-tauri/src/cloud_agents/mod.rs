@@ -334,11 +334,14 @@ impl AgentOps for ManagerOps {
     }
 
     fn tabs(&self) -> Vec<AgentTabInfo> {
-        let pending = self.manager.pending_permissions();
+        // Never waits for a tab: a launch holds its lock for seconds, and this
+        // answers in order on a connection that carries everything else too.
+        let pending = self.manager.pending_permissions_now();
         let mut out = Vec::new();
         for entry in self.entries() {
             for tab in &entry.tabs {
-                let running = self.manager.is_running(&entry.id, &tab.id);
+                let running = self.manager.is_running_now(&entry.id, &tab.id);
+                let (sign_in, login) = self.manager.sign_in_now(&entry.id, tab);
                 let last_seq = crate::store::log_path(&entry.id, &tab.id).and_then(|path| crate::store::last_seq(&path)).unwrap_or(0);
                 out.push(AgentTabInfo {
                     session_id: entry.id.clone(),
@@ -372,8 +375,8 @@ impl AgentOps for ManagerOps {
                         .collect(),
                     follow_ups: Vec::new(),
                     lease: None,
-                    sign_in: self.manager.sign_in_required(&entry.id, &tab.id, &tab.harness),
-                    login: self.manager.agent_login(&entry.id, &tab.id),
+                    sign_in,
+                    login,
                     last_seq,
                     created: tab.created.clone(),
                     modified: tab.modified.clone(),

@@ -127,6 +127,10 @@ pub type SidekickEventCallback =
 struct StructuredSessionEntry {
     config: Mutex<StructuredSessionConfig>,
     driver: Mutex<Option<Arc<dyn StructuredProvider>>>,
+    /// The model and effort the driver's process was started with. `config`
+    /// moves on with the tab's settings; a process that only reads them at
+    /// startup does not.
+    started_with: Mutex<Option<(Option<String>, Option<String>)>>,
     spool: Arc<ProviderRelaySpool>,
     callback: Mutex<Option<EventCallback>>,
     last_activity: Mutex<Instant>,
@@ -933,6 +937,7 @@ impl StructuredChatEngine {
                     Arc::new(StructuredSessionEntry {
                         config: Mutex::new(config.clone()),
                         driver: Mutex::new(None),
+                        started_with: Mutex::new(None),
                         spool: Arc::new(ProviderRelaySpool::default()),
                         callback: Mutex::new(on_event.clone()),
                         last_activity: Mutex::new(Instant::now()),
@@ -1061,14 +1066,7 @@ impl StructuredChatEngine {
         let provider_session_id = driver
             .provider_session_id()
             .or_else(|| config.provider_session_id.clone());
-        let replaced = entry
-            .driver
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(driver);
-        if let Some(prev) = replaced {
-            let _ = prev.close_sync(Duration::from_millis(200));
-        }
+        Self::install_driver(&entry, driver, &config)?;
 
         Ok(StructuredSessionInfo {
             session_key: key,
@@ -1078,6 +1076,38 @@ impl StructuredChatEngine {
             alive: true,
             spool: entry.spool.snapshot(),
         })
+    }
+
+    /// Makes a just-started agent the tab's, ending the one it replaces. A tab
+    /// stopped while its agent was starting is no longer in `sessions`: nothing
+    /// could reach that agent again to end it, so it is ended here instead.
+    fn install_driver(
+        entry: &StructuredSessionEntry,
+        driver: Arc<dyn StructuredProvider>,
+        config: &StructuredSessionConfig,
+    ) -> anyhow::Result<()> {
+        let unused = {
+            let mut current = entry.driver.lock().unwrap_or_else(|e| e.into_inner());
+            // `stop_session` sets this under the same lock.
+            if entry.stopped.load(Ordering::SeqCst) {
+                Err(driver)
+            } else {
+                *entry.started_with.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((config.model.clone(), config.effort.clone()));
+                Ok(current.replace(driver))
+            }
+        };
+        match unused {
+            Ok(Some(replaced)) => {
+                let _ = replaced.close_sync(Duration::from_millis(200));
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(late) => {
+                let _ = late.close_sync(Duration::from_millis(200));
+                anyhow::bail!("the agent was stopped while it was starting")
+            }
+        }
     }
 
     fn live_info(
@@ -1795,6 +1825,66 @@ impl StructuredChatEngine {
         Ok(false)
     }
 
+    /// Whether the tab's live agent was started with another model or effort
+    /// than the tab has now, and cannot take the change while it runs: Claude
+    /// Code reads both when it starts. The others name them on every turn or
+    /// take them live, or could not pick their conversation up again (Pi).
+    pub fn settings_outdated(&self, session_id: &str, tab_id: &str) -> bool {
+        self.outdated_driver(session_id, tab_id).is_some()
+    }
+
+    fn outdated_driver(&self, session_id: &str, tab_id: &str) -> Option<Arc<StructuredSessionEntry>> {
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tab_key(session_id, tab_id))
+            .cloned()?;
+        let live = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|driver| driver.kind() == ProviderKind::Claude && driver.is_alive());
+        let started_with = entry.started_with.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let wanted = {
+            let config = entry.config.lock().unwrap_or_else(|e| e.into_inner());
+            (config.model.clone(), config.effort.clone())
+        };
+        // A launch and a change write "the default" differently.
+        let same = |(model, effort): (Option<String>, Option<String>)| {
+            let named = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "default");
+            (named(model), named(effort))
+        };
+        (live && same(started_with) != same(wanted)).then_some(entry)
+    }
+
+    /// The process of the tab's own live agent. A pooled Codex server is
+    /// shared by several tabs and so is nobody's own.
+    pub fn own_child_pid(&self, session_id: &str, tab_id: &str) -> Option<u32> {
+        let entry = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tab_key(session_id, tab_id))
+            .cloned()?;
+        let driver = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        (driver.kind() != ProviderKind::Codex && driver.is_alive()).then(|| driver.child_pid()).flatten()
+    }
+
+    /// End an idle agent [`Self::settings_outdated`] speaks of, so the next
+    /// start resumes its conversation on the settings the tab has now. Waits
+    /// for the process: the conversation is its own until it is gone. The
+    /// caller makes sure nothing runs in it. True when one was ended.
+    pub fn retire_outdated(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(entry) = self.outdated_driver(session_id, tab_id) else { return false };
+        let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        if let Err(error) = driver.close_sync(Duration::from_secs(2)) {
+            log::warn!("end the agent of tab {tab_id} to change its settings: {error:#}");
+        }
+        true
+    }
+
     /// Update the active reasoning effort / thinking level live for a structured
     /// session (updating both its saved launch config and any currently running
     /// provider driver without restarting the tab).
@@ -2464,6 +2554,7 @@ impl StructuredChatEngine {
                     let entry = Arc::new(StructuredSessionEntry {
                         config: Mutex::new(session_cfg.clone()),
                         driver: Mutex::new(None),
+                        started_with: Mutex::new(Some((session_cfg.model.clone(), session_cfg.effort.clone()))),
                         spool,
                         callback: Mutex::new(callback),
                         last_activity: Mutex::new(Instant::now()),
@@ -3608,6 +3699,28 @@ done
         assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, Some(137)), Some(137));
         assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, None), Some(-1));
         assert_eq!(crate::structured_chat::provider::resolved_exit_code(false, Some(0)), Some(0));
+    }
+
+    #[test]
+    fn an_agent_whose_tab_is_stopped_while_it_starts_is_ended_not_left_running() {
+        let engine = StructuredChatEngine::default();
+        let agent = stand_in_agent("s-stop-while-starting", None);
+        engine.start_session(agent.clone(), None).unwrap();
+        let entry = Arc::clone(&engine.sessions.lock().unwrap()[&tab_key(&agent.session_id, &agent.tab_id)]);
+        let late: Arc<dyn StructuredProvider> = Arc::new(
+            ClaudeStdioDriver::spawn_with_command(&agent, build_claude_command(&agent), |_| {}, |_, _| {}).unwrap(),
+        );
+        engine.stop_session(&agent.session_id, &agent.tab_id).unwrap();
+
+        let installed = StructuredChatEngine::install_driver(&entry, Arc::clone(&late), &agent);
+
+        assert!(installed.is_err());
+        assert!(entry.driver.lock().unwrap().is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while late.is_alive() {
+            assert!(Instant::now() < deadline, "the late agent still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

@@ -725,6 +725,16 @@ impl CodexProtocol {
     /// `codex app-server`. Subsequent `turn/start` requests immediately carry
     /// the updated `approvalPolicy` / `sandboxPolicy`, and any in-flight
     /// approval prompts are auto-approved while bypass mode is active.
+    /// The model later turns are started on; none in particular when empty.
+    pub fn set_model(&mut self, model: &str) {
+        self.model = Some(model.trim()).filter(|model| !model.is_empty() && *model != "default").map(str::to_owned);
+    }
+
+    /// The effort later turns are started on; the model's own when `None`.
+    pub fn set_effort(&mut self, effort: Option<&str>) {
+        self.effort = effort.map(str::trim).filter(|effort| !effort.is_empty()).map(str::to_owned);
+    }
+
     pub fn set_permission_mode(&mut self, mode: &str) {
         self.permission_mode = Some(mode.to_string());
     }
@@ -2076,6 +2086,17 @@ impl StructuredProvider for PooledCodexDriver {
         Ok(())
     }
 
+    /// Codex is told the model and effort with every turn it starts.
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).set_model(model);
+        Ok(())
+    }
+
+    fn set_effort(&self, effort: Option<&str>) -> anyhow::Result<()> {
+        self.protocol.lock().unwrap_or_else(|e| e.into_inner()).set_effort(effort);
+        Ok(())
+    }
+
     fn provider_session_id(&self) -> Option<String> {
         self.protocol
             .lock()
@@ -2262,6 +2283,28 @@ mod tests {
 
         // Keep l2 alive through the test.
         pool.release_at(&k2, l2.server_id, t0 + Duration::from_secs(41));
+    }
+
+    #[test]
+    fn a_codex_chat_starts_its_next_turn_on_the_model_and_effort_it_was_changed_to() {
+        let mut cfg = crate::structured_chat::tests::stand_in_agent("s1", None);
+        cfg.provider = ProviderKind::Codex;
+        cfg.model = Some("gpt-5.4".into());
+        cfg.effort = Some("high".into());
+        let mut proto = CodexProtocol::new(&cfg);
+        proto.thread_id = Some("th-1".into());
+        let turn = |proto: &mut CodexProtocol| proto.build_turn_start("go").expect("a turn on an open thread")["params"].clone();
+        let before = turn(&mut proto);
+        assert_eq!((&before["model"], &before["effort"]), (&json!("gpt-5.4"), &json!("high")));
+        proto.set_model("gpt-5.4-mini");
+        proto.set_effort(Some("low"));
+        let after = turn(&mut proto);
+        assert_eq!((&after["model"], &after["effort"]), (&json!("gpt-5.4-mini"), &json!("low")));
+        // None in particular: the provider's own default is not named.
+        proto.set_model("");
+        proto.set_effort(None);
+        let default = turn(&mut proto);
+        assert!(default.get("model").is_none() && default.get("effort").is_none(), "{default}");
     }
 
     #[test]
