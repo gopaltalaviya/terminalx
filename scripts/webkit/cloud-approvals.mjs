@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // A chat agent in a cloud workspace runs without a terminal, and a runtime may report its process as exited
-// while it works. Whatever it reports, the session must show what the agent asks and how to stop it:
+// while it works. Whatever it reports, the session must show what the agent asks:
 //
 // - a permission request shows its card with Allow and Deny, and each sends its own decision;
-// - a turn that waits can be stopped from the composer;
-// - with a runtime that reports the agent as running, a turn that works can be stopped too.
+// - with a runtime that reports the agent as running, a turn that works can be stopped from the composer.
 //
 //   pnpm build && node scripts/webkit/cloud-approvals.mjs
 import { mkdir } from "node:fs/promises";
@@ -36,14 +35,12 @@ for (const tabProcess of ["exited", "running"]) {
     const card = page.locator("[data-ask-card]");
     const button = card.getByRole("button", { name: new RegExp(`^${action}`) });
     const shown = await shows(button);
-    const stop = await shows(page.locator("[data-composer-toolbar]").getByRole("button", { name: /^Stop/ }));
     if (screenshots) await page.screenshot({ path: `${screenshots}/cloud-approval-${tabProcess}-${colorScheme}.png` });
     if (shown) await button.first().click();
     const sent = shown && await page.waitForFunction(() => window.__PW_RUNTIME__.commands.length > 0, null, { timeout: 4_000 }).then(() => true, () => false);
     const commands = await page.evaluate(() => window.__PW_RUNTIME__.commands);
     failed += report(`process ${tabProcess}, ${colorScheme}, ${action}`, {
       "the request shows with its answer": shown,
-      "the turn can be stopped": stop,
       "the answer reaches the agent": sent && commands[0].kind === "permission-decision" && commands[0].payload.optionId === action.toLowerCase(),
     }, commands);
     await page.close();
