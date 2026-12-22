@@ -305,11 +305,13 @@ async fn operate(link: &mut Link, machine: &Machine<'_>, foreign: &Foreign, fail
     if !link.has("agent-commands/1") {
         failures.push(format!("{name}: rpc.hello did not grant agent-commands/1 (granted {:?}), so nothing can answer the agent's approval", link.granted));
     }
+    macro_rules! soft_eq { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { if $l != $r { println!("E2E {name} DIFFERS: {:?} is not {:?}", $l, $r); failures.push(format!("{name}: {:?} is not {:?}", $l, $r)); } }; }
+    macro_rules! soft_ne { ($l:expr, $r:expr $(, $($rest:tt)*)?) => { if $l == $r { println!("E2E {name} DIFFERS: both are {:?}", $l); failures.push(format!("{name}: both are {:?}", $l)); } }; }
     // The chat agent asks: its tab is running, waits, and names the request.
     let tab_now = |listed: Value| listed["tabs"].as_array().unwrap().iter().find(|found| found["tabId"] == tab.as_str()).unwrap_or_else(|| panic!("{listed}")).clone();
     let asking = tab_now(link.ok("session.tabs", json!({})).await);
     println!("E2E {name} asking: transport={} process={} status={} pending={}", asking["transport"], asking["process"], asking["status"], asking["pendingPermissions"].as_array().map_or(0, Vec::len));
-    assert_eq!((&asking["process"], &asking["status"], &asking["pendingPermissions"][0]["requestId"]), (&json!("running"), &json!("waiting"), &json!(request)), "{asking}");
+    soft_eq!((&asking["process"], &asking["status"], &asking["pendingPermissions"][0]["requestId"]), (&json!("running"), &json!("waiting"), &json!(request)), "{asking}");
     let decided = link.call("session.decide", json!({ "sessionId": session, "tabId": tab, "requestId": request, "optionId": "allow", "clientRequestId": format!("{tag}-decide") })).await;
     if decided["ok"] == true {
         assert_eq!(decided["result"]["requestId"], json!(request), "{decided}");
@@ -323,32 +325,32 @@ async fn operate(link: &mut Link, machine: &Machine<'_>, foreign: &Foreign, fail
     // what the next message goes to, in the same conversation.
     let idle = tab_now(link.ok("session.tabs", json!({})).await);
     println!("E2E {name} idle: process={} status={}", idle["process"], idle["status"]);
-    assert_eq!(idle["process"], "running", "{idle}");
+    soft_eq!(idle["process"], "running", "{idle}");
     let said = |events: &[Value]| texts(events, "assistant_text").into_iter().filter(|text| text.starts_with("model=")).collect::<Vec<_>>();
     link.ok("session.send", send("who:".into(), "who-1")).await;
     let first = said(&link.wait_events(&session, &tab, "who answers", |events| said(events).len() == 1 && count(events, "turn_completed") >= 4).await)[0].clone();
-    link.ok("session.setModel", json!({ "sessionId": session, "tabId": tab, "model": "haiku" })).await;
+    link.ok("session.setModel", json!({ "sessionId": session, "tabId": tab, "model": "haiku", "clientRequestId": format!("{tag}-model-1") })).await;
     link.ok("session.send", send("who:".into(), "who-2")).await;
     let second = said(&link.wait_events(&session, &tab, "who answers after the change", |events| said(events).len() == 2 && count(events, "turn_completed") >= 5).await)[1].clone();
     println!("E2E {name} before the change: {first}\nE2E {name} after the change:  {second}");
     let part = |line: &str, key: &str| line.split(' ').find_map(|word| word.strip_prefix(&format!("{key}=")).map(str::to_string)).unwrap();
-    assert_eq!((part(&first, "model"), part(&second, "model")), ("sonnet".into(), "haiku".into()));
-    assert_eq!((part(&second, "started"), part(&second, "conversation")), ("resume".into(), part(&first, "conversation")));
-    assert_ne!(part(&first, "pid"), part(&second, "pid"));
+    soft_eq!((part(&first, "model"), part(&second, "model")), ("sonnet".into(), "haiku".into()));
+    soft_eq!((part(&second, "started"), part(&second, "conversation")), ("resume".into(), part(&first, "conversation")));
+    soft_ne!(part(&first, "pid"), part(&second, "pid"));
 
     // Picked during a turn, it waits: the turn is not cut short.
     link.ok("session.send", send("slow:6:400".into(), "slow-2")).await;
     link.wait_events(&session, &tab, "the turn to change in", |events| texts(events, "assistant_text").iter().any(|text| text == "chunk 1 of 6")).await;
-    link.ok("session.setModel", json!({ "sessionId": session, "tabId": tab, "model": "opus" })).await;
+    link.ok("session.setModel", json!({ "sessionId": session, "tabId": tab, "model": "opus", "clientRequestId": format!("{tag}-model-2") })).await;
     let during = tab_now(link.ok("session.tabs", json!({})).await);
     println!("E2E {name} during a turn: model={} requested={}", during["model"], during["requestedModel"]);
-    assert_eq!((&during["model"], &during["requestedModel"]), (&json!("haiku"), &json!("opus")), "{during}");
+    soft_eq!((&during["model"], &during["requestedModel"]), (&json!("haiku"), &json!("opus")), "{during}");
     let events = link.wait_events(&session, &tab, "the whole turn", |events| count(events, "turn_completed") >= 6).await;
     assert!(texts(&events, "assistant_text").iter().any(|text| text == "chunk 6 of 6"), "{:?}", summary(&events));
     link.ok("session.send", send("who:".into(), "who-3")).await;
     let third = said(&link.wait_events(&session, &tab, "who answers after the turn", |events| said(events).len() == 3 && count(events, "turn_completed") >= 7).await)[2].clone();
     println!("E2E {name} after the turn:    {third}");
-    assert_eq!((part(&third, "model"), part(&third, "started"), part(&third, "conversation")), ("opus".into(), "resume".into(), part(&first, "conversation")));
+    soft_eq!((part(&third, "model"), part(&third, "started"), part(&third, "conversation")), ("opus".into(), "resume".into(), part(&first, "conversation")));
     vec![session]
 }
 

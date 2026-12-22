@@ -41,7 +41,7 @@ jobs:
           cargo nextest --version
       - name: Plain main
         if: matrix.side == 'main'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8b124e0e8d8b92820f511aadf57e056d8d112a28 && git checkout FETCH_HEAD -- src-tauri && git status --short | wc -l
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src-tauri && git status --short | wc -l
       - name: Build once
         working-directory: src-tauri
         run: cargo nextest archive --locked --lib --archive-file "$RUNNER_TEMP/lib.tar.zst"
@@ -69,7 +69,7 @@ jobs:
           node-version-file: .nvmrc
       - name: The app as it was
         if: matrix.side == 'before'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8b124e0e8d8b92820f511aadf57e056d8d112a28 && git checkout FETCH_HEAD -- src packages
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src packages
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vite build
       - run: sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
@@ -96,7 +96,7 @@ jobs:
           persist-credentials: false
       - name: The runtime as it is on main
         if: matrix.side == 'main'
-        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 8b124e0e8d8b92820f511aadf57e056d8d112a28 && git checkout FETCH_HEAD -- src-tauri/src
+        run: git fetch --depth=1 https://github.com/terminalx-ai/terminalx 2c52fed2ab3b2950d65fe976b007c25328ec394d && git checkout FETCH_HEAD -- src-tauri/src
       - run: rustup show && cargo --version
       - name: The real runtime, end to end
         run: python3 -I scripts/machine-e2e/run.py tests machines_e2e

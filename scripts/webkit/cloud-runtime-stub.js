@@ -60,6 +60,20 @@
     events.push(event({ type: "turn_completed", status: "error", authFailed: false, durationMs: 1000 }), event({ type: "recovery", kind: "usage_limit" }));
   }
 
+  // `f.handoff`: tabs another agent was added in, each with its own events, and what the app asked for.
+  const added = [];
+  const asked = [];
+  const closed = new Set();
+  const addTab = ({ agent, model = "", prompt }) => {
+    const tabId = `t${added.length + 2}`;
+    const own = (n, payload) => ({ id: `${tabId}-e${n}`, seq: n, sessionId: SESSION, tabId, harness: agent, ts: new Date(now + seq + n).toISOString(), payload });
+    const said = prompt ? [{ type: "user_message", text: prompt, queued: false }, { type: "turn_started" }, { type: "assistant_text", text: "I have the history. What next?" }, { type: "turn_completed", status: "ok", authFailed: false, durationMs: 1000 }] : [];
+    const info = { ...tabInfo(), tabId, title: tab.title, harness: agent, model, status: "idle", lastSeq: said.length, hasMessages: said.length > 0 };
+    added.push({ info, events: said.map((payload, i) => own(i + 1, payload)) });
+    return info;
+  };
+  const tabs = () => [tabInfo(), ...added.map((entry) => entry.info)].filter((info) => !closed.has(info.tabId));
+
   const outbox = (f.outbox ?? []).map((entry, i) => ({ clientCommandId: `c${i + 1}`, tabId: TAB, kind: "send", state: "rejected", createdAt: now - 1000 + i, updatedAt: now - 1000 + i, ...entry }));
   let status = "idle";
   // What the agent asks and nobody has answered, and every live command this window sent about it.
@@ -130,7 +144,19 @@
     const ok = (result) => ({ id: frame.id, ok: true, result });
     switch (frame.method) {
       case "session.tabs":
-        return ok({ tabs: [tabInfo()] });
+        return ok({ tabs: tabs() });
+      case "session.handoff":
+      case "session.addTab": {
+        if (!f.handoff) return { id: frame.id, ok: false, error: { code: "method_not_found", message: frame.method } };
+        asked.push({ method: frame.method, ...params });
+        const info = addTab(params);
+        return ok({ sessionId: SESSION, tabId: info.tabId, session, tab: info, startError: null });
+      }
+      case "session.close":
+        if (!f.handoff) return { id: frame.id, ok: false, error: { code: "method_not_found", message: frame.method } };
+        asked.push({ method: frame.method, ...params });
+        closed.add(params.tabId);
+        return ok({ sessionId: SESSION });
       case "session.list":
         return ok({ sessions: [session] });
       case "session.update":
@@ -141,6 +167,8 @@
       case "session.subscribe": {
         const id = `sub-${++subscription}`;
         subscriptions.set(id, "session");
+        const other = added.find((entry) => entry.info.tabId === params.tabId);
+        if (other) return ok({ subscriptionId: id, events: other.events.map((entry) => ({ cursor: `1:${entry.seq}`, event: entry })), cursor: `1:${other.events.length}` });
         return ok({ subscriptionId: id, events: events.map((entry) => ({ cursor: `1:${entry.seq}`, event: entry })), cursor: `1:${seq}` });
       }
       case "session.unsubscribe":
@@ -263,6 +291,8 @@
   window.__PW_RUNTIME__ = {
     commands,
     sessionTitle: title,
+    /** The tabs the app asked this runtime to hand over to, add or close, in order (`f.handoff`). */
+    asked,
     /** Another person starts a turn. */
     prompt(text, ahead = 0) {
       clockAhead = ahead;
