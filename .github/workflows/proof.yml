@@ -34,7 +34,8 @@ jobs:
           git diff --stat && ! git diff --quiet
       - name: Tests
         working-directory: src-tauri
-        run: cargo test --locked --lib -- organization_environment:: organization_compute:: cloud_workspaces::
+        run: |
+          cargo test --locked --lib -- organization_environment:: organization_compute:: cloud_workspaces::
       - name: Clippy, on the changed files
         if: matrix.rule == 'new'
         working-directory: src-tauri
