@@ -326,6 +326,26 @@ async fn phase2_collaboration_v2_invalid_approval_source_retires_the_previous_po
     }
 }
 
+/// One check for a first send and for "Send again": an approver let in by a
+/// link to everyone may write, and may not have the CLI run a command.
+#[tokio::test(flavor = "multi_thread")]
+async fn phase2_collaboration_v2_everyone_may_send_words_and_no_command() {
+    let _home = crate::store::temp_home();
+    let m = machine();
+    let session = index::get(&m.session_id).unwrap();
+    let (peer, _events) = Peer::for_user("everyone-command".into(), Authority::Participate, Some("admin".into()));
+    let may = |text: &str| {
+        let policy = &m.rpc.collab.runtime_policy;
+        let permit = collab::v2::Permit::new(m.rpc.collab.clone(), "admin", policy.stamp("admin"), collab::v2::Action::Drive);
+        permit.with(|| m.rpc.check_message_text(&peer, &session, &session.tabs[0], text, false))
+    };
+    m.rpc.collab.install_v2(v2_policy("1", "driver", true, json!("everyone"))).unwrap();
+    assert_eq!(may("/model opus").unwrap_err().code, "forbidden");
+    assert!(may("fix the login").is_ok());
+    m.rpc.collab.install_v2(v2_policy("2", "driver", true, json!("explicit"))).unwrap();
+    assert!(may("/model opus").is_ok(), "an explicit approver may");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn phase2_collaboration_v2_everyone_cannot_acquire_a_lease_without_an_asking_witness() {
     let _home = crate::store::temp_home();

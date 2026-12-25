@@ -796,13 +796,16 @@ impl CloudAgentClient {
                     && plaintext.get("message").is_none_or(Value::is_string)
             }
             // A held follow-up's change (#1328): which one, and what to do to it; an edit says its new text.
+            // A pause is of the whole queue, so it names none.
             "follow-up" => {
-                plaintext.get("followUpId").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-                    && match plaintext.get("op").and_then(Value::as_str) {
-                        Some("edit") => text.is_some(),
-                        Some("withdraw" | "release") => true,
-                        _ => false,
-                    }
+                let named = plaintext.get("followUpId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+                match plaintext.get("op").and_then(Value::as_str) {
+                    Some("edit") => named && text.is_some(),
+                    Some("withdraw" | "release") => named,
+                    Some("move") => named && plaintext.get("beforeId").is_none_or(|id| id.is_null() || id.is_string()),
+                    Some("pause") => plaintext.get("paused").is_some_and(Value::is_boolean),
+                    _ => false,
+                }
             }
             _ => true,
         };

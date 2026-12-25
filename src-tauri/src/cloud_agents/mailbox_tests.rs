@@ -606,6 +606,57 @@ fn stop_drops_queued_follow_ups_and_lists_them_in_its_receipt() {
     assert_eq!(h.ops.notes.lock().unwrap().len(), 1);
 }
 
+#[test]
+fn a_stop_from_an_app_that_shows_a_pause_keeps_what_waits_and_pauses_it() {
+    let h = harness();
+    *h.ops.busy.lock().unwrap() = true;
+    for id in ["c1", "c2"] {
+        handle(&h.agents, &lease(&h.agents, id, "send", json!({ "v": 1, "text": id })));
+    }
+    let stop = lease(&h.agents, "c3", "stop", json!({ "v": 1, "keepQueued": true }));
+    let receipt = handle(&h.agents, &stop);
+    assert_eq!(open_receipt(&h.agents, &stop, &receipt)["droppedFollowUps"], json!([]));
+    assert_eq!(*h.ops.stops.lock().unwrap(), 1);
+    let tab = h.agents.tab("tab-1").unwrap();
+    assert_eq!((tab.follow_ups.len(), tab.follow_ups_paused), (2, true));
+    assert!(h.ops.notes.lock().unwrap().is_empty(), "nothing was lost, so the chat says nothing");
+
+    // The agent is idle now: what waits stays, and a new message goes at once.
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 0);
+    handle(&h.agents, &lease(&h.agents, "c4", "send", json!({ "v": 1, "text": "new" })));
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["new"]);
+
+    // Resume sends the next one.
+    *h.ops.busy.lock().unwrap() = false;
+    handle(&h.agents, &lease(&h.agents, "c5", "follow-up", json!({ "v": 1, "op": "pause", "paused": false })));
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["new", "c1"]);
+}
+
+#[test]
+fn a_stop_with_nothing_waiting_leaves_no_pause() {
+    let h = harness();
+    handle(&h.agents, &lease(&h.agents, "c1", "stop", json!({ "v": 1, "keepQueued": true })));
+    assert!(!h.agents.tab("tab-1").unwrap().follow_ups_paused);
+}
+
+#[test]
+fn a_pause_ends_when_a_stop_drops_the_queue() {
+    let h = harness();
+    *h.ops.busy.lock().unwrap() = true;
+    handle(&h.agents, &lease(&h.agents, "c1", "send", json!({ "v": 1, "text": "first" })));
+    handle(&h.agents, &lease(&h.agents, "c2", "follow-up", json!({ "v": 1, "op": "pause", "paused": true })));
+    handle(&h.agents, &lease(&h.agents, "c3", "stop", json!({ "v": 1 })));
+    *h.ops.busy.lock().unwrap() = true;
+    handle(&h.agents, &lease(&h.agents, "c4", "send", json!({ "v": 1, "text": "later" })));
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 1, "a message queued after the stop is sent when the turn ends");
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["later"]);
+}
+
 // PRO-84: a transcript showed the restart notice three times.
 fn a_turn_interrupted_by_a_restart_is_noted_once_until_something_else_is_said() {
     let h = harness();

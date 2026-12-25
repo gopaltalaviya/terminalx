@@ -27,6 +27,10 @@ pub const FILE_MISSING_MESSAGE: &str = "Not sent: a file of this message did not
 /// change its text, take it out of the queue, send it next and interrupt the
 /// turn, reorder it before another held follow-up, or pause/resume the queue.
 pub const FOLLOW_UP_OPS: [&str; 5] = ["edit", "withdraw", "release", "move", "pause"];
+/// On a `stop`, the app shows a paused queue: what waits is kept and paused,
+/// as a local tab's Stop does. Without it a stop drops the queue, since an
+/// older app would show it as about to be sent.
+pub const KEEP_QUEUED: &str = "keepQueued";
 /// Receipt category of a `follow-up` command whose follow-up is no longer held.
 pub const FOLLOW_UP_GONE: &str = "follow-up-gone";
 pub const FOLLOW_UP_GONE_MESSAGE: &str = "That message is no longer held: it went to the agent, or was withdrawn.";
@@ -458,7 +462,10 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 extra
             };
             let from_agent = command.plaintext[FROM_AGENT] == true;
-            let queue = command.kind == "send" && (ops.busy(session_id, tab_id) || !agents.follow_ups.list(tab_id).is_empty());
+            // Behind what waits already, unless that is paused: an idle agent
+            // then takes a new message at once, as a local tab's does.
+            let waits = || !agents.follow_ups.list(tab_id).is_empty() && !agents.follow_ups.is_paused(tab_id);
+            let queue = command.kind == "send" && (ops.busy(session_id, tab_id) || waits());
             // Into the session's attachments folder here, queued or not: the
             // agent is handed their paths on this computer (PRO-407).
             let files = match agents.attachments.take_files(command.actor_id, session_id, &file_ids) {
@@ -494,7 +501,15 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
             }
         }
         "stop" => {
-            let dropped = agents.follow_ups.clear(tab_id).unwrap_or_default();
+            let dropped = if plaintext[KEEP_QUEUED] == true {
+                // Paused before the agent stops: its end must not send the next one.
+                if let Err(error) = agents.follow_ups.set_paused(tab_id, true) {
+                    log::warn!("save the pause of {tab_id} before its stop: {error:#}");
+                }
+                Vec::new()
+            } else {
+                agents.follow_ups.clear(tab_id).unwrap_or_default()
+            };
             for follow_up in &dropped {
                 ops.note(session_id, tab_id, &format!("Stopped before sending a queued message: {}", preview(&follow_up.text)));
                 agents.attachments.remove(&follow_up.images);

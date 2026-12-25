@@ -5051,3 +5051,65 @@ async fn phase1b_terminal_prompt_unread_ai_assist_and_mcp_status_over_rpc() {
     let mcp = call(&f.rpc, &viewer, "session.mcpStatus", json!({ "sessionId": session.id, "tabId": tab_id })).await.unwrap();
     assert!(mcp["servers"].is_array());
 }
+
+/// A session whose agent is busy and whose chat holds one "/compact" (1) and
+/// one line of prose (2), as "Send again" finds them.
+async fn resend_fixture() -> (Fixture, crate::store::TempHome, SessionEntry, String) {
+    let home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    f.rpc.set_agents(crate::cloud_agents::CloudAgents::open(&f._dir.path().join("agents"), Arc::new(BusyTab), None, None, 7).unwrap());
+    let session = seed_session(&f.root, "Fix login", None);
+    let tab = session.tabs[0].id.clone();
+    let log = crate::store::log_path(&session.id, &tab).unwrap();
+    for (seq, text) in [(1, "/compact"), (2, "read @/etc/hosts")] {
+        crate::store::append_line(&log, &json!({ "id": format!("e{seq}"), "sessionId": session.id, "tabId": tab, "harness": "claude", "seq": seq, "ts": "2026-11-25T00:00:00Z", "payload": { "type": "user_message", "text": text, "queued": false } }).to_string()).unwrap();
+    }
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "admin", "role": "manager", "canApprove": true },
+        { "userId": "plain", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+    (f, home, session, tab)
+}
+
+async fn resend_peer(rpc: &Arc<WorkspaceRpc>, authority: Authority, user: &str) -> Arc<Peer> {
+    let (peer, _events) = Peer::for_user(format!("d-{user}"), authority, Some(user.into()));
+    call(rpc, &peer, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "session/5", protocol::AI_ASSIST, "collab/1"] })).await.unwrap();
+    peer
+}
+
+/// "Send again" is a send: the same words are refused for the same reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_again_is_held_to_the_rules_of_a_first_send() {
+    let (f, _home, session, tab) = resend_fixture().await;
+    let admin = resend_peer(&f.rpc, Authority::Manage, "admin").await;
+    let plain = resend_peer(&f.rpc, Authority::Participate, "plain").await;
+    for (peer, seq, text, reason) in [
+        (&admin, 1, "/compact", "command-not-queued"),
+        (&plain, 2, "read @/etc/hosts", "file-mention-forbidden"),
+    ] {
+        for (method, what) in [("session.send", json!({ "text": text })), ("session.resendMessage", json!({ "seq": seq }))] {
+            let mut params = json!({ "sessionId": session.id, "tabId": tab, "clientRequestId": format!("request-{seq}-{method}") });
+            params.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+            let answer = f.rpc.handle(peer, &json!({ "id": "1", "method": method, "params": params })).await;
+            assert_eq!(answer["error"]["data"]["reason"], reason, "{method}: {answer}");
+        }
+    }
+}
+
+/// It runs on the workspace's agent account, so it needs what a message needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_someone_who_may_send_may_ask_a_side_question() {
+    let (f, _home, session, tab) = resend_fixture().await;
+    let ask = |question: &str| json!({ "sessionId": session.id, "tabId": tab, "question": question });
+    let viewer = resend_peer(&f.rpc, Authority::Participate, "viewer").await;
+    assert_eq!(code(call(&f.rpc, &viewer, "session.askSideQuestion", ask("What changed?")).await), "forbidden");
+    // An empty one is refused as a question, so the person was let in.
+    let plain = resend_peer(&f.rpc, Authority::Participate, "plain").await;
+    assert_eq!(code(call(&f.rpc, &plain, "session.askSideQuestion", ask("  ")).await), "invalid_params");
+}

@@ -237,7 +237,9 @@ impl FollowUps {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", paused_path.display())),
         };
-        Ok(Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) })
+        let queue = Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) };
+        queue.forget_pauses_of_empty_queues();
+        Ok(queue)
     }
 
     pub fn list(&self, tab_id: &str) -> Vec<FollowUp> {
@@ -373,8 +375,12 @@ impl FollowUps {
         self.paused.lock().unwrap().contains(tab_id)
     }
 
-    /// Pause or resume a tab's held follow-up queue durably (`follow-ups/2`).
+    /// Pause or resume a tab's held follow-up queue durably (`follow-ups/2`);
+    /// returns whether it is paused now. An empty queue has nothing to pause.
+    /// A pause that cannot be saved still holds until the runtime restarts.
     pub fn set_paused(&self, tab_id: &str, paused: bool) -> Result<bool> {
+        let tabs = self.tabs.lock().unwrap();
+        let paused = paused && tabs.get(tab_id).is_some_and(|queue| !queue.is_empty());
         let mut guard = self.paused.lock().unwrap();
         let mut next = guard.clone();
         if paused {
@@ -383,13 +389,32 @@ impl FollowUps {
             next.remove(tab_id);
         }
         if next != *guard {
-            crate::cloud_bootstrap::write_durable(&self.paused_path, &serde_json::to_vec(&next)?)?;
-            *guard = next;
+            let saved = serde_json::to_vec(&next).map_err(Into::into).and_then(|bytes| crate::cloud_bootstrap::write_durable(&self.paused_path, &bytes));
+            if paused || saved.is_ok() {
+                *guard = next;
+            }
+            saved?;
         }
         Ok(paused)
     }
 
-    /// Drop every follow-up of a tab (a stop); returns what was dropped.
+    /// A pause ends with its queue, or it would hold what is queued later.
+    fn forget_pauses_of_empty_queues(&self) {
+        let tabs = self.tabs.lock().unwrap();
+        let mut paused = self.paused.lock().unwrap();
+        let before = paused.len();
+        paused.retain(|tab_id| tabs.get(tab_id).is_some_and(|queue| !queue.is_empty()));
+        if paused.len() == before {
+            return;
+        }
+        let saved = serde_json::to_vec(&*paused).map_err(Into::into).and_then(|bytes| crate::cloud_bootstrap::write_durable(&self.paused_path, &bytes));
+        if let Err(error) = saved {
+            log::warn!("save which follow-up queues are paused: {error:#}");
+        }
+    }
+
+    /// Drop every follow-up of a tab (it was closed, or stopped by an app
+    /// that keeps none); returns what was dropped.
     pub fn clear(&self, tab_id: &str) -> Result<Vec<FollowUp>> {
         let mut dropped = Vec::new();
         self.change(|tabs| dropped = tabs.remove(tab_id).unwrap_or_default())?;
@@ -405,6 +430,8 @@ impl FollowUps {
         }
         crate::cloud_bootstrap::write_durable(&self.path, &serde_json::to_vec(&next)?)?;
         *tabs = next;
+        drop(tabs);
+        self.forget_pauses_of_empty_queues();
         Ok(())
     }
 }
@@ -547,6 +574,8 @@ mod tests {
         assert!(!queue.move_before("t1", "c", Some("missing")).unwrap());
         assert!(!queue.move_before("t1", "missing", None).unwrap());
         assert!(!queue.is_paused("t1"));
+        assert!(!queue.set_paused("t2", true).unwrap(), "nothing waits there to be paused");
+        assert!(!queue.is_paused("t2"));
         assert!(queue.set_paused("t1", true).unwrap());
         assert!(queue.is_paused("t1"));
         drop(queue);
@@ -557,5 +586,20 @@ mod tests {
         assert!(!reopened.set_paused("t1", false).unwrap());
         drop(reopened);
         assert!(!FollowUps::open(dir.path()).unwrap().is_paused("t1"));
+
+        // A pause ends with the queue it was for, however that empties, and
+        // one an earlier version left behind is forgotten.
+        let queue = FollowUps::open(dir.path()).unwrap();
+        for id in ["c", "b", "a"] {
+            queue.set_paused("t1", true).unwrap();
+            assert!(queue.is_paused("t1"));
+            queue.remove("t1", id).unwrap();
+        }
+        assert!(!queue.is_paused("t1"));
+        queue.push("t1", item("d")).unwrap();
+        assert!(!queue.is_paused("t1"), "what is queued later is not held by the old pause");
+        drop(queue);
+        fs::write(dir.path().join("followups-paused.json"), r#"["gone"]"#).unwrap();
+        assert!(!FollowUps::open(dir.path()).unwrap().is_paused("gone"));
     }
 }

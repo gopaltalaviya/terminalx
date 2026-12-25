@@ -281,6 +281,12 @@ impl SessionManager {
         self.resend_message(session_id, tab_id, sent.seq, by_person)
     }
 
+    /// The words `resend_message` would send again, for who may send them.
+    pub fn sent_text(&self, session_id: &str, tab_id: &str, seq: u64) -> Result<String> {
+        let sent = sent_at(&store::log_path(session_id, tab_id)?, seq).ok_or_else(|| anyhow!("That message is no longer in this conversation's record."))?;
+        Ok(sent.text)
+    }
+
     /// "Send again" on a message the agent dropped unanswered, taking
     /// another prompt in its place (#722): sent as a new message, as it was
     /// sent, images and all. The one it replaces stays in the chat as it is,

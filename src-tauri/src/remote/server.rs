@@ -2093,6 +2093,8 @@ impl WorkspaceRpc {
             | "session.answerTerminalPrompt"
             | "session.aiEdit"
             | "session.aiEditDraft"
+            // It runs on the workspace's own agent account, as a message does.
+            | "session.askSideQuestion"
             | "session.attach" => Role::Driver,
             // Bytes sent to a port are input to whatever listens there.
             "ports.list" | "ports.open" | "ports.write" => Role::Driver,
@@ -6576,9 +6578,6 @@ impl WorkspaceRpc {
         if self.collab.runtime_policy.is_v2() {
             let permit = collab::v2::current().ok_or_else(|| RpcError::forbidden("Collaboration provenance missing"))?;
             permit.check(self.manager()?.collaboration_v2_witness(&session.id, &tab.id).as_ref()).map_err(collaboration_drive_refusal)?;
-            if self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or("")) && slash::is_command(params.get("text").and_then(Value::as_str).unwrap_or("")) {
-                permit.check_configuration().map_err(|_| RpcError::forbidden("Explicit configuration authority required"))?;
-            }
         }
         // Images and files uploaded with `session.attach` ride with the text, or alone.
         let image_ids = crate::cloud_agents::attachments::named(&params).ok_or_else(|| RpcError::invalid("images is a list of at most 8 uploaded attachments"))?;
@@ -6598,20 +6597,7 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden("sending needs driver access to the workspace"));
         }
         let busy = agents_busy(&self.agents, &session.id, &tab.id);
-        // And the same rule for what the CLI runs by itself (PRO-88): a
-        // slash command, a `!` shell command, an `@/path` mention.
-        if !self.access(peer).can_configure() {
-            if let Err(refusal) = slash::check(text, &tab.harness, Some(Path::new(&session.cwd))) {
-                return Err(RpcError::forbidden(refusal.message()).with_data(json!({ "reason": refusal.category(), "command": refusal.command })));
-            }
-        }
-        // A slash or `!` command never waits in the session's own queue,
-        // whoever sends it: nothing re-checks that queue if they lose the
-        // right before the running turn ends (the mailbox's follow-up queue
-        // is re-checked). Prose queues as before, mentions included.
-        if slash::is_command(text) && (busy || self.sessions.as_ref().is_some_and(|sessions| sessions.turn_open(&session.id, &tab.id))) {
-            return Err(RpcError::new("conflict", slash::NOT_QUEUED_MESSAGE).with_data(json!({ "reason": slash::NOT_QUEUED_CATEGORY })));
-        }
+        self.check_message_text(peer, &session, tab, text, busy)?;
         let now = crate::cloud_agents::now_ms();
         match peer.user_id.as_deref() {
             Some(user) => {
@@ -7267,6 +7253,30 @@ impl WorkspaceRpc {
         Ok(json!({ "tab": agents.tab(&tab.tab_id) }))
     }
 
+    /// Whether `peer` may have these words typed for the agent now, sent for
+    /// the first time or again: what its CLI runs by itself (PRO-88: a slash
+    /// command, a `!` shell command, an `@/path` mention) needs the right to
+    /// configure the agent, given explicitly and not by a link to everyone.
+    fn check_message_text(&self, peer: &Peer, session: &SessionEntry, tab: &crate::store::index::TabEntry, text: &str, busy: bool) -> Result<(), RpcError> {
+        if self.collab.runtime_policy.is_v2() && self.collab.runtime_policy.everyone(peer.user_id.as_deref().unwrap_or("")) && slash::is_command(text) {
+            let permit = collab::v2::current().ok_or_else(|| RpcError::forbidden("Collaboration provenance missing"))?;
+            permit.check_configuration().map_err(|_| RpcError::forbidden("Explicit configuration authority required"))?;
+        }
+        if !self.access(peer).can_configure() {
+            if let Err(refusal) = slash::check(text, &tab.harness, Some(Path::new(&session.cwd))) {
+                return Err(RpcError::forbidden(refusal.message()).with_data(json!({ "reason": refusal.category(), "command": refusal.command })));
+            }
+        }
+        // A slash or `!` command never waits in the session's own queue,
+        // whoever sends it: nothing re-checks that queue if they lose the
+        // right before the running turn ends (the mailbox's follow-up queue
+        // is re-checked). Prose queues as before, mentions included.
+        if slash::is_command(text) && (busy || self.sessions.as_ref().is_some_and(|sessions| sessions.turn_open(&session.id, &tab.id))) {
+            return Err(RpcError::new("conflict", slash::NOT_QUEUED_MESSAGE).with_data(json!({ "reason": slash::NOT_QUEUED_CATEGORY })));
+        }
+        Ok(())
+    }
+
     /// `session/5`: replay an earlier user message by `seq` on this runtime,
     /// preserving its stored images and files without re-uploading them.
     fn session_resend_message(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
@@ -7296,23 +7306,18 @@ impl WorkspaceRpc {
             None => {}
         }
         let manager = self.manager()?;
-        if !self.access(peer).can_configure() {
-            if let Ok(events) = manager.load_events(&session.id, &tab.id) {
-                if let Some(crate::events::Payload::UserMessage { text, .. }) = events.into_iter().find(|e| e.seq == seq).map(|e| e.payload) {
-                    if let Err(refusal) = slash::check(&text, &tab.harness, Some(Path::new(&session.cwd))) {
-                        return Err(RpcError::forbidden(refusal.message()).with_data(json!({ "reason": refusal.category(), "command": refusal.command })));
-                    }
-                }
-            }
-        }
-        let outcome = manager.resend_message(&session.id, &tab.id, seq, true).map_err(|error| {
+        let refused = |error: anyhow::Error| {
             let text = format!("{error:#}");
             if text.contains("no longer in this conversation's record") {
                 RpcError::not_found(text)
             } else {
                 RpcError::new("conflict", text)
             }
-        })?;
+        };
+        // Its words are read first: a message nobody could check is not sent.
+        let text = manager.sent_text(&session.id, &tab.id, seq).map_err(refused)?;
+        self.check_message_text(peer, &session, tab, &text, busy)?;
+        let outcome = manager.resend_message(&session.id, &tab.id, seq, true).map_err(refused)?;
         if let Some(user) = peer.user_id.as_deref() {
             let _ = self.collab.claim(&tab.id, user, now, busy, false);
         }

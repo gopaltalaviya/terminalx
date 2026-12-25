@@ -169,6 +169,35 @@ fn an_outbox_entry_says_how_many_images_its_message_names() {
     }
 }
 
+#[test]
+fn every_change_of_a_held_message_is_queued_and_a_malformed_one_is_not() {
+    // Every answer is lost: entries stay unsent, which is all this needs.
+    let fixture = fixture(&serve(Arc::new(|_, _, _| None)));
+    give_key(&fixture);
+    let change = |payload: Value| fixture.client.enqueue(ORG, WS, "tab-1", "follow-up", payload, true);
+    for payload in [
+        json!({ "op": "edit", "followUpId": "c1", "text": "new words" }),
+        json!({ "op": "withdraw", "followUpId": "c1" }),
+        json!({ "op": "release", "followUpId": "c1" }),
+        json!({ "op": "move", "followUpId": "c1", "beforeId": "c2" }),
+        json!({ "op": "move", "followUpId": "c1", "beforeId": null }),
+        json!({ "op": "pause", "paused": true }),
+        json!({ "op": "pause", "paused": false }),
+    ] {
+        assert!(change(payload.clone()).is_ok(), "{payload}");
+    }
+    for payload in [
+        json!({ "op": "move", "beforeId": "c2" }),
+        json!({ "op": "move", "followUpId": "c1", "beforeId": 2 }),
+        json!({ "op": "pause" }),
+        json!({ "op": "pause", "paused": "yes" }),
+        json!({ "op": "withdraw" }),
+        json!({ "op": "other", "followUpId": "c1" }),
+    ] {
+        assert_eq!(change(payload.clone()).unwrap_err(), "cloud_agent_request_invalid", "{payload}");
+    }
+}
+
 /// #1329: files other than images are counted as images are, and files
 /// alone are a message.
 fn an_outbox_entry_says_how_many_files_its_message_names() {
