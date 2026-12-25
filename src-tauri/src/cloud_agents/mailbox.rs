@@ -530,7 +530,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 let Some(paused) = plaintext.get("paused").and_then(Value::as_bool) else {
                     return ("rejected", Some("payload-invalid"), json!({}));
                 };
-                return match agents.follow_ups.set_paused(tab_id, paused) {
+                let result = match agents.follow_ups.set_paused(tab_id, paused) {
                     Ok(paused) => {
                         if !paused {
                             agents.nudge_follow_ups(tab_id);
@@ -539,6 +539,9 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     }
                     Err(error) => failed(error),
                 };
+                // Told now: nothing else about the tab may change for a while.
+                agents.changed(Some(tab_id), true);
+                return result;
             }
             let id = plaintext.get("followUpId").and_then(Value::as_str).unwrap_or("");
             let gone = || ("rejected", Some(FOLLOW_UP_GONE), json!({ "followUpId": id, "message": FOLLOW_UP_GONE_MESSAGE }));
@@ -562,13 +565,11 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     Ok(None) => gone(),
                     Err(error) => failed(error),
                 },
-                "release" => match agents.follow_ups.to_front(tab_id, id) {
+                "release" => match agents.follow_ups.release(tab_id, id) {
                     // First in line, then the running turn is interrupted
                     // (Escape, #427): the queue sends it once the turn has
                     // settled, as it sends any follow-up. An idle tab sends it now.
                     Ok(true) => {
-                        // Explicitly releasing a held message resumes a paused queue so it can go out.
-                        let _ = agents.follow_ups.set_paused(tab_id, false);
                         let interrupted = if ops.busy(session_id, tab_id) {
                             match ops.interrupt(session_id, tab_id) {
                                 Ok(interrupted) => interrupted,

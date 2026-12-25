@@ -67,6 +67,8 @@ export type OutboxPayload =
   | { requestId: string; optionId: string; message?: string }
   | { requestId: string; answers: Record<string, string> }
   | FollowUpChange
+  /** A stop: whether what waits in the tab's queue is kept, paused. */
+  | { keepQueued: boolean }
   | Record<string, never>;
 
 /**

@@ -636,6 +636,52 @@ fn a_stop_from_an_app_that_shows_a_pause_keeps_what_waits_and_pauses_it() {
 }
 
 #[test]
+fn a_message_sent_now_from_a_paused_queue_goes_alone() {
+    let h = harness();
+    *h.ops.busy.lock().unwrap() = true;
+    for id in ["c1", "c2", "c3"] {
+        handle(&h.agents, &lease(&h.agents, id, "send", json!({ "v": 1, "text": id })));
+    }
+    handle(&h.agents, &lease(&h.agents, "c4", "stop", json!({ "v": 1, "keepQueued": true })));
+    *h.ops.busy.lock().unwrap() = false;
+    handle(&h.agents, &lease(&h.agents, "c5", "follow-up", json!({ "v": 1, "op": "release", "followUpId": "c2" })));
+    assert_eq!(h.agents.dispatch_follow_ups(), 1);
+    assert_eq!(*h.ops.sent.lock().unwrap(), vec!["c2"]);
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 0, "the others wait for Resume");
+    let tab = h.agents.tab("tab-1").unwrap();
+    assert_eq!((tab.follow_ups.len(), tab.follow_ups_paused), (2, true));
+
+    // Paused again before it went: the release is over.
+    *h.ops.busy.lock().unwrap() = true;
+    handle(&h.agents, &lease(&h.agents, "c6", "follow-up", json!({ "v": 1, "op": "release", "followUpId": "c3" })));
+    handle(&h.agents, &lease(&h.agents, "c7", "stop", json!({ "v": 1, "keepQueued": true })));
+    *h.ops.busy.lock().unwrap() = false;
+    h.agents.nudge_follow_ups("tab-1");
+    assert_eq!(h.agents.dispatch_follow_ups(), 0);
+}
+
+#[test]
+fn a_pause_and_a_resume_are_told_at_once() {
+    use crate::sink::EventSink as _;
+    let dir = tempfile::tempdir().unwrap();
+    let ops = Arc::new(FakeOps::default());
+    let sink = Arc::new(crate::sink::BroadcastSink::new(8));
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    sink.listen(super::super::TABS_CHANGED, Box::new(move |_| { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }));
+    let agents = CloudAgents::open(dir.path(), ops.clone(), Some(sink), Some((Arc::new(FakeApi::default()), identity())), 7).unwrap();
+    *ops.busy.lock().unwrap() = true;
+    handle(&agents, &lease(&agents, "c1", "send", json!({ "v": 1, "text": "later" })));
+    for (id, paused) in [("c2", true), ("c3", false)] {
+        let before = told.load(std::sync::atomic::Ordering::SeqCst);
+        handle(&agents, &lease(&agents, id, "follow-up", json!({ "v": 1, "op": "pause", "paused": paused })));
+        assert!(told.load(std::sync::atomic::Ordering::SeqCst) > before, "paused: {paused}");
+    }
+}
+
+#[test]
 fn a_stop_with_nothing_waiting_leaves_no_pause() {
     let h = harness();
     handle(&h.agents, &lease(&h.agents, "c1", "stop", json!({ "v": 1, "keepQueued": true })));

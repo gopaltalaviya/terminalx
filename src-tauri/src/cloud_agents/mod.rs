@@ -931,10 +931,7 @@ impl CloudAgents {
         let mut sent = 0;
         for tab_id in tabs {
             let _admission = self.collab.get().map(|collab| collab.enter_admission());
-            if self.follow_ups.is_paused(&tab_id) {
-                continue;
-            }
-            let Some(next) = self.follow_ups.list(&tab_id).into_iter().next() else { continue };
+            let Some(next) = self.follow_ups.next(&tab_id) else { continue };
             if self.ops.busy(&next.session_id, &tab_id) {
                 continue;
             }

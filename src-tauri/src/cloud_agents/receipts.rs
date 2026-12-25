@@ -221,6 +221,9 @@ pub struct FollowUps {
     paused_path: PathBuf,
     tabs: Mutex<BTreeMap<String, Vec<FollowUp>>>,
     paused: Mutex<BTreeSet<String>>,
+    /// The one message of a paused queue that is to go all the same, by tab.
+    /// Not saved: after a restart it waits with the others.
+    released: Mutex<BTreeMap<String, String>>,
 }
 
 impl FollowUps {
@@ -237,13 +240,21 @@ impl FollowUps {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", paused_path.display())),
         };
-        let queue = Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) };
+        let queue = Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused), released: Mutex::default() };
         queue.forget_pauses_of_empty_queues();
         Ok(queue)
     }
 
     pub fn list(&self, tab_id: &str) -> Vec<FollowUp> {
         self.tabs.lock().unwrap().get(tab_id).cloned().unwrap_or_default()
+    }
+
+    /// The follow-up of a tab that may go to its agent now: the first, or
+    /// none while the queue is paused and that one was not released.
+    pub fn next(&self, tab_id: &str) -> Option<FollowUp> {
+        let first = self.tabs.lock().unwrap().get(tab_id)?.first().cloned()?;
+        let released = || self.released.lock().unwrap().get(tab_id) == Some(&first.client_command_id);
+        (!self.is_paused(tab_id) || released()).then_some(first)
     }
 
     pub fn tabs(&self) -> Vec<String> {
@@ -325,8 +336,9 @@ impl FollowUps {
     }
 
     /// Put a held follow-up first in its tab's queue (#1328), durably, so it
-    /// is the next to go. False when it is no longer held.
-    pub fn to_front(&self, tab_id: &str, id: &str) -> Result<bool> {
+    /// is the next to go. A paused queue sends that one and stays paused, as a
+    /// local tab's does. False when it is no longer held.
+    pub fn release(&self, tab_id: &str, id: &str) -> Result<bool> {
         let mut found = false;
         self.change(|tabs| {
             if let Some(queue) = tabs.get_mut(tab_id) {
@@ -337,6 +349,9 @@ impl FollowUps {
                 }
             }
         })?;
+        if found {
+            self.released.lock().unwrap().insert(tab_id.to_string(), id.to_string());
+        }
         Ok(found)
     }
 
@@ -381,6 +396,7 @@ impl FollowUps {
     pub fn set_paused(&self, tab_id: &str, paused: bool) -> Result<bool> {
         let tabs = self.tabs.lock().unwrap();
         let paused = paused && tabs.get(tab_id).is_some_and(|queue| !queue.is_empty());
+        self.released.lock().unwrap().remove(tab_id);
         let mut guard = self.paused.lock().unwrap();
         let mut next = guard.clone();
         if paused {
@@ -401,6 +417,7 @@ impl FollowUps {
     /// A pause ends with its queue, or it would hold what is queued later.
     fn forget_pauses_of_empty_queues(&self) {
         let tabs = self.tabs.lock().unwrap();
+        self.released.lock().unwrap().retain(|tab_id, id| tabs.get(tab_id).is_some_and(|queue| queue.iter().any(|follow_up| follow_up.client_command_id == *id)));
         let mut paused = self.paused.lock().unwrap();
         let before = paused.len();
         paused.retain(|tab_id| tabs.get(tab_id).is_some_and(|queue| !queue.is_empty()));
@@ -544,14 +561,14 @@ mod tests {
             queue.push("t1", item(id, id)).unwrap();
         }
         assert!(queue.edit("t1", "b", "b, edited").unwrap());
-        assert!(queue.to_front("t1", "c").unwrap());
+        assert!(queue.release("t1", "c").unwrap());
         drop(queue);
         let queue = FollowUps::open(dir.path()).unwrap();
         assert_eq!(queue.list("t1"), vec![item("c", "c"), item("a", "a"), item("b", "b, edited")]);
         assert_eq!(queue.get("t1", "b"), Some(item("b", "b, edited")));
         assert_eq!(queue.remove("t1", "a").unwrap(), Some(item("a", "a")));
         assert!(!queue.edit("t1", "a", "gone").unwrap());
-        assert!(!queue.to_front("t1", "a").unwrap());
+        assert!(!queue.release("t1", "a").unwrap());
         assert_eq!(queue.remove("t1", "a").unwrap(), None);
         assert_eq!(queue.get("t2", "c"), None, "ids are per tab");
         queue.remove("t1", "b").unwrap();
