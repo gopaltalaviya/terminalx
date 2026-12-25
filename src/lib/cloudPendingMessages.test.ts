@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "@/types/events";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
-import { DELIVERY_GRACE_MS, NOT_DELIVERABLE_LINE, isMessageCommand, nextGraceEnd, pendingCloudMessages, trackPending, undeliverable, waitingLine, type PendingTrack } from "./cloudPendingMessages";
+import { DELIVERY_GRACE_MS, NOT_DELIVERABLE_LINE, isMessageCommand, nextGraceEnd, noteWithdrawn, pendingCloudMessages, trackPending, undeliverable, waitingLine, type PendingTrack } from "./cloudPendingMessages";
 
 const entry = (id: string, fields: Partial<OutboxEntry> = {}): OutboxEntry => ({
   clientCommandId: id,
@@ -91,6 +91,29 @@ describe("a cloud message on its way (#1291)", () => {
     ]);
     expect(isMessageCommand({ kind: "steer" })).toBe(true);
     expect(isMessageCommand({ kind: "permission-decision" })).toBe(false);
+  });
+});
+
+describe("a held message that will not be sent", () => {
+  const applied = (id: string) => entry(id, { state: "applied", receipt: { queued: true } });
+  const held = (id: string) => ({ clientCommandId: id, text: `text ${id}` });
+
+  it("is not drawn as on its way once a stop has dropped it", () => {
+    const tracks = new Map<string, PendingTrack>();
+    expect(step(tracks, [applied("c-1"), applied("c-2")], [held("c-1"), held("c-2")], []).map((m) => m.phase)).toEqual(["held", "held"]);
+    const stop = entry("c-3", { kind: "stop", text: null, state: "applied", receipt: { droppedFollowUps: ["c-1"] } });
+    // The one the stop did not list went to the agent, and is still followed there.
+    expect(step(tracks, [applied("c-1"), applied("c-2"), stop], [], []).map((m) => m.id)).toEqual(["c-2"]);
+  });
+
+  it("is not drawn as on its way once it is withdrawn, and is again when that was refused", () => {
+    const tracks = new Map<string, PendingTrack>();
+    step(tracks, [applied("w-1")], [held("w-1")], []);
+    noteWithdrawn("w-1", true);
+    expect(step(tracks, [applied("w-1")], [held("w-1")], []).map((m) => m.phase), "still held: the runtime has not answered").toEqual(["held"]);
+    expect(step(tracks, [applied("w-1")], [], [])).toEqual([]);
+    noteWithdrawn("w-1", false);
+    expect(step(tracks, [applied("w-1")], [], []).map((m) => m.phase)).toEqual(["waiting"]);
   });
 });
 

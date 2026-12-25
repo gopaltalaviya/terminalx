@@ -909,6 +909,25 @@ describe("SessionOverviewMenu data extractors", () => {
     });
   });
 
+  it("shows no swarm for a cloud session that has none, though another session of the workspace does", async () => {
+    const listSwarms = vi.fn(async (params: { sessionId?: string } = {}) => (params.sessionId ? [] : [{ swarmId: "swarm-other", title: "Billing", goal: "Rewrite billing", sessionId: "s-other" }]));
+    const getSwarmSnapshot = vi.fn();
+    const cloudClient = {
+      connection: { state: "connected" }, hasCapability: (cap: string) => cap === "swarm/1", listSwarms, getSwarmSnapshot,
+    } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient;
+    render(
+      <TooltipProvider>
+        <SessionOverviewMenu session={makeSession({ id: "cloud:org-1:ws-1:s-cloud-1" })} logSessionId="s-cloud-1" isGit={false} local={false} cloud cloudClient={cloudClient} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
+    await waitFor(() => expect(listSwarms).toHaveBeenCalledWith({ sessionId: "s-cloud-1" }));
+    await screen.findByTestId("session-overview-menu");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listSwarms).toHaveBeenCalledTimes(1);
+    expect(getSwarmSnapshot).not.toHaveBeenCalled();
+  });
+
   it("B3: reads cloud subagents from the VM via swarm.getSnapshot when open and connected with swarm/1", async () => {
     const listSwarmsMock = vi.fn(async () => [
       { swarmId: "swarm-cloud-1", title: "Cloud Swarm", goal: "Fix VM tests", sessionId: "s-cloud-1" },

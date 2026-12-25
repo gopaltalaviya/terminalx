@@ -1162,7 +1162,8 @@ describe("cloud agent tabs store", () => {
     expect((await steerCloudAgent(machine, "t-1", "use the cursor", client)).state).toBe("applied");
     expect(client.mutate).toHaveBeenLastCalledWith("session.steer", { sessionId: "s-1", tabId: "t-1", text: "use the cursor" });
     expect((await stopCloudAgent(machine, "t-1", client)).state).toBe("applied");
-    expect(client.mutate).toHaveBeenLastCalledWith("session.stop", { sessionId: "s-1", tabId: "t-1" });
+    // What waits in the queue is kept and paused, as a local tab's Stop does.
+    expect(client.mutate).toHaveBeenLastCalledWith("session.stop", { sessionId: "s-1", tabId: "t-1", keepQueued: true });
 
     // A decision that may have landed before the link dropped is sent again with the same id, so the machine applies it once.
     client.mutate.mockRejectedValueOnce(new Error("connection lost"));
@@ -1186,6 +1187,12 @@ describe("cloud agent tabs store", () => {
     await expect(steerCloudAgent(machine, "t-1", "x", client)).rejects.toThrow(/Not connected/);
     await flushCloudAgentCache(machine);
     expect(backend.calls).toEqual([]);
+  });
+
+  it("asks a workspace to keep what waits when it stops a tab", async () => {
+    applyLiveTabs(scope, [tabInfo()]);
+    void stopCloudAgent(scope, "t-1", null).catch(() => undefined);
+    await vi.waitFor(() => expect(backend.calls.find((call) => call.cmd === "cloud_agent_enqueue")!.args).toMatchObject({ kind: "stop", payload: { keepQueued: true } }));
   });
 
   // #1328: a held follow-up is changed by its sending command's id, on the runtime that holds it.

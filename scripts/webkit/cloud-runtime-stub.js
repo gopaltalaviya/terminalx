@@ -33,6 +33,17 @@
   if (f.transfer) capabilities.push("workspace-transfer/3");
   // `f.handoff`: the runtime opens another agent's tab with its first prompt (`handoff/1`, #1327), and runs Codex too.
   if (f.handoff) capabilities.push("handoff/1");
+  // `f.queue`: the runtime holds messages sent while the agent works, and they can be paused (`follow-ups/2`). A Stop
+  // keeps them paused when it is asked to; `"drops"`: an older runtime, whose Stop drops them and says which.
+  if (f.queue) {
+    capabilities.push("follow-ups/1", "follow-ups/2");
+    workspace.workspace.agentCommandKinds = ["send", "steer", "stop", "permission-decision", "follow-up"];
+  }
+  let held = [];
+  let paused = false;
+  // `f.otherSwarm`: another session of the workspace runs a swarm; this one has none.
+  if (f.otherSwarm) capabilities.push("swarm/1");
+  const otherSwarm = { swarmId: "swarm-s2", title: "Billing page", goal: "Rewrite the billing page", rootDir: "/w", sessionId: "s2" };
   if (f.manualStatus) {
     session.manualStatus = f.manualStatus;
     capabilities.push("session-status/1");
@@ -84,7 +95,7 @@
   // `model` and `permissionMode`: what the composer's pickers read (their labels decide how wide its toolbar wants to be).
   // `tabProcess`: what the runtime says of the agent's process; a chat agent on an older one reads "exited" while it works.
   // `signIn`: the tab's agent has no way to sign in (PRO-78), and the tab says so.
-  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: waitingFor, followUps: [], lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
+  const tabInfo = () => ({ sessionId: SESSION, tabId: TAB, title: tab.title, harness: "claude", model: f.model ?? "", effort: null, permissionMode: f.permissionMode ?? "default", status, process: f.tabProcess ?? "running", pendingPermissions: waitingFor, followUps: held, ...(paused ? { followUpsPaused: true } : {}), lastSeq: seq, created: at, modified: at, ...(f.signIn ? { signIn: f.signIn } : {}), ...(f.login ? { login: f.login } : {}) });
   // `f.continued`: another agent already went on from the tab with this handoff, and the tab was closed since.
   if (f.continued) {
     addTab({ agent: "codex", model: "gpt-5.4", prompt: f.continued });
@@ -133,6 +144,11 @@
         return ok({ sessionId: SESSION });
       case "session.list":
         return ok({ sessions: [session] });
+      case "swarm.list":
+        return ok({ swarms: params.sessionId === SESSION ? [] : [otherSwarm] });
+      case "swarm.getSnapshot":
+        return ok({ snapshot: { ...otherSwarm, threads: [], messages: [], tasks: [], lastReadSeq: 0, createdAt: at, updatedAt: at,
+          workers: ["billing-api", "billing-ui"].map((name, i) => ({ id: `w-${i}`, name, state: "working", model: "claude", role: "worker", sessionId: "s2", tabId: `s2-t${i}` })) } });
       case "session.update":
         if (authority !== "manage" || !capabilities.includes("session-status/1") || params.sessionId !== SESSION) return { id: frame.id, ok: false, error: { code: "forbidden", message: "Status update refused" } };
         session.manualStatus = params.manualStatus;
@@ -205,6 +221,39 @@
     }
   };
 
+  /** A command for a runtime that holds a queue, as its mailbox applies it; the receipt. */
+  const applyToQueue = (id, kind, payload) => {
+    const tell = () => setTimeout(() => notify("session.tabs", { tabs: [tabInfo()] }), 0);
+    const settled = () => { if (!held.length) paused = false; tell(); };
+    if (kind === "send") {
+      const waits = status === "in_progress" || (held.length > 0 && !paused);
+      if (waits) held = [...held, { clientCommandId: id, text: payload.text, actorId: you.userId }];
+      else setTimeout(() => window.__PW_RUNTIME__.prompt(payload.text), 0);
+      tell();
+      return { queued: waits };
+    }
+    if (kind === "stop") {
+      const keep = payload.keepQueued === true && f.queue !== "drops";
+      const dropped = keep ? [] : held;
+      for (const message of dropped) push({ type: "status", text: `Stopped before sending a queued message: ${message.text}` });
+      if (keep) paused = held.length > 0;
+      else held = [];
+      push({ type: "turn_completed", status: "aborted", authFailed: false, durationMs: 900 });
+      setTimeout(() => setStatus("idle"), 0);
+      settled();
+      return { droppedFollowUps: dropped.map((message) => message.clientCommandId) };
+    }
+    if (payload.op === "pause") {
+      paused = payload.paused && held.length > 0;
+      if (!paused && status !== "in_progress") setTimeout(() => window.__PW_RUNTIME__.sendNext(), 0);
+      tell();
+      return { paused };
+    }
+    if (payload.op === "withdraw") held = held.filter((message) => message.clientCommandId !== payload.followUpId);
+    settled();
+    return { followUpId: payload.followUpId };
+  };
+
   Object.assign(stub.answers, {
     // `f.readiness`: the Phase 2 readiness keys the account service gives the organization.
     account_status: { state: "signed-in", identity: { name: "You", email: "you@example.com", organization: org.name, organizationId: ORG }, expiresAt: null, lastError: null, context: { scope: "s", revision: "s:1" }, organizations: [org], ...(f.readiness ? { phase2Readiness: { [ORG]: f.readiness } } : {}) },
@@ -220,6 +269,10 @@
     // A stop or an answer the reader sends: kept for the test, and taken by the agent at once.
     cloud_agent_enqueue: ({ kind, payload, ...rest }) => {
       commands.push({ kind, payload });
+      if (f.queue && kind !== "permission-decision") {
+        const id = `sent-${commands.length}`;
+        return { clientCommandId: id, tabId: rest.tabId ?? TAB, kind, text: payload.text ?? null, state: "applied", createdAt: Date.now(), updatedAt: Date.now(), receipt: applyToQueue(id, kind, payload) };
+      }
       settle(kind);
       return { clientCommandId: `sent-${commands.length}`, tabId: rest.tabId ?? TAB, kind, state: "applied", createdAt: Date.now(), updatedAt: Date.now(), payload };
     },
@@ -252,6 +305,20 @@
       push({ type: "user_message", text, queued: false });
       push({ type: "turn_started" });
       setStatus("in_progress");
+    },
+    /** What the runtime holds until the turn ends (`f.queue`). */
+    queue: () => ({ held: held.map((message) => message.text), paused, status }),
+    /** The running turn ends, and the next held message goes unless the queue is paused. */
+    finish() {
+      push({ type: "turn_completed", status: "ok", authFailed: false, durationMs: 1200 });
+      setStatus("idle");
+      setTimeout(() => this.sendNext(), 0);
+    },
+    sendNext() {
+      if (paused || !held.length) return;
+      const [next, ...rest] = held;
+      held = rest;
+      this.prompt(next.text);
     },
     /** The running turn says one more line. */
     chunk(text) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, HeldQueue, Payload } from "@/types/events";
-import { followUpRoute, heldQueueFrom } from "./heldQueue";
+import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps } from "./heldQueue";
 
 const queue: HeldQueue = { items: ["a", "b", "c"].map(id => ({ id, text: id, images: [] })), paused: false, sending: null, next: null, error: null };
 const event = (payload: Payload, seq = 1): AgentEvent => ({ id: String(seq), sessionId: "s", tabId: "t", seq, ts: "", harness: "claude", payload });
@@ -19,6 +19,12 @@ describe("held follow-ups", () => {
   });
   it("ignores queue records and prompts belonging to subagents", () => {
     expect(heldQueueFrom([{ ...event({ type: "held_queue", queue }), subagent: { id: "child" } }]).items).toEqual([]);
+  });
+  it("says what a runtime holds is paused when the runtime says so", () => {
+    const waiting = [{ clientCommandId: "c-1", text: "then the tests" }];
+    expect(heldQueueFromFollowUps(waiting, true)).toMatchObject({ paused: true, items: [{ id: "c-1" }] });
+    expect(heldQueueFromFollowUps(waiting).paused).toBe(false);
+    expect(heldQueueFromFollowUps([], true).paused).toBe(false);
   });
   it.each([
     ["now", false, "now"], ["now", true, "hold"], ["hold", false, "hold"], ["hold", true, "interrupt"],

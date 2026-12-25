@@ -48,6 +48,20 @@ export const DELIVERY_GRACE_MS = 30_000;
 
 const MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "steer"]);
 
+/** Held messages this window took out of their queue: settled as sent to the runtime, and never on their way to the agent. */
+const withdrawnIds = new Set<string>();
+
+/** Note that a held message is being withdrawn, or (`withdrawn` false) that it was not after all. */
+export function noteWithdrawn(id: string, withdrawn: boolean) {
+  if (withdrawn) withdrawnIds.add(id);
+  else withdrawnIds.delete(id);
+}
+
+/** What the tab's stops dropped from its queue, as their receipts list it. */
+function droppedByStops(entries: readonly OutboxEntry[]): Set<unknown> {
+  return new Set(entries.flatMap((entry) => (entry.kind === "stop" && Array.isArray(entry.receipt?.droppedFollowUps) ? entry.receipt.droppedFollowUps : [])));
+}
+
 /** A command that is a message to the agent (a send or a steer): drawn as a Queued card, never as an outbox row. */
 export function isMessageCommand(entry: Pick<OutboxEntry, "kind">): boolean {
   return MESSAGE_KINDS.has(entry.kind);
@@ -142,6 +156,7 @@ export function pendingCloudMessages(
         (later.images ?? 0) === (failed.images ?? 0) &&
         (later.files ?? 0) === (failed.files ?? 0),
     );
+  const dropped = droppedByStops(entries);
   const typed: PendingCloudMessage[] = [];
   const later: PendingCloudMessage[] = [];
   for (const entry of sorted) {
@@ -155,6 +170,8 @@ export function pendingCloudMessages(
       if (!arrived(entry.clientCommandId, base.text, base.images, base.files)) later.push({ ...base, phase: "waiting" });
       continue;
     }
+    // Withdrawn, or dropped by a stop, before the agent had it: it is not on its way.
+    if (withdrawnIds.has(entry.clientCommandId) || dropped.has(entry.clientCommandId)) continue;
     // Applied: typed, or handed on from the runtime's follow-ups; drawn until its own event is in, within the grace.
     const track = tracks.get(entry.clientCommandId);
     if (entry.state !== "applied" || !track || arrived(entry.clientCommandId, base.text, base.images, base.files)) continue;

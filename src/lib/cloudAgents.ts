@@ -22,6 +22,7 @@ import {
 } from "@/lib/cloudAgentApi";
 import type { AgentEvent } from "@/types/events";
 import { inputRefusalText } from "@/lib/cloudCollab";
+import { noteWithdrawn } from "@/lib/cloudPendingMessages";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/models";
 import { clearDrafts, getDraft, setDraft, subscribeDrafts } from "@/lib/drafts";
 import { dismissErrorKey, showError } from "@/lib/errorToasts";
@@ -731,6 +732,7 @@ export async function refreshFromCheckpoint(scope: CloudAgentScope, tabId: strin
       status: p.status,
       process: p.process,
       followUps: p.followUps ?? [],
+      followUpsPaused: p.followUpsPaused ?? false,
       history: p.history ?? null,
       reset: p.reset ?? null,
       lastSeq: upTo ?? current.info.lastSeq,
@@ -1772,12 +1774,18 @@ export async function steerCloudAgent(scope: CloudAgentScope, tabId: string, tex
   return enqueue(scope, tabId, "steer", { text }, client);
 }
 
+/**
+ * What waits in the tab's queue is kept and paused, as a local tab's Stop
+ * does (`keepQueued`); a runtime from before that drops it and says so in
+ * the stop's receipt.
+ */
 export async function stopCloudAgent(scope: CloudAgentScope, tabId: string, client: WorkspaceRpcClient | null) {
+  const payload = { keepQueued: true };
   if (isDevScope(scope)) {
-    await commandLive(scope, tabId, "session.stop", {}, client);
+    await commandLive(scope, tabId, "session.stop", payload, client);
     return appliedEntry(tabId, "stop");
   }
-  return enqueue(scope, tabId, "stop", {}, client);
+  return enqueue(scope, tabId, "stop", payload, client);
 }
 
 /**
@@ -1921,9 +1929,17 @@ export async function changeCloudFollowUp(scope: CloudAgentScope, tabId: string,
     }
     return;
   }
-  const entry = await enqueue(scope, tabId, "follow-up", change, client);
-  const settled = await commandSettled(scope, entry.clientCommandId);
-  if (settled.state !== "applied") throw new Error(followUpRefusal(settled));
+  // Noted before it is asked: the runtime's list lets go of the message before the receipt is here.
+  const withdrawn = change.op === "withdraw" ? change.followUpId : null;
+  if (withdrawn) noteWithdrawn(withdrawn, true);
+  try {
+    const entry = await enqueue(scope, tabId, "follow-up", change, client);
+    const settled = await commandSettled(scope, entry.clientCommandId);
+    if (settled.state !== "applied") throw new Error(followUpRefusal(settled));
+  } catch (error) {
+    if (withdrawn) noteWithdrawn(withdrawn, false);
+    throw error;
+  }
 }
 
 /** A follow-up change that did not apply, in words: the runtime's own sentence where it wrote one. */

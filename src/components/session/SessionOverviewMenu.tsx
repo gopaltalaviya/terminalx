@@ -904,11 +904,8 @@ export function SessionOverviewMenu({
             return;
           }
           const remoteSessionId = logSessionId ?? session.id;
-          let swarms = await cloudClient.listSwarms({ sessionId: remoteSessionId }).catch(() => []);
-          if (!swarms.length) {
-            swarms = await cloudClient.listSwarms().catch(() => []);
-          }
-          const matched = swarms[0];
+          // Only a swarm of this session: the workspace's other sessions have their own.
+          const [matched] = await cloudClient.listSwarms({ sessionId: remoteSessionId }).catch(() => []);
           if (!matched || cancelled) {
             if (!cancelled) setSwarmSnapshot(null);
             return;

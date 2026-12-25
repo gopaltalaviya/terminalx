@@ -668,7 +668,8 @@ export function TabView({
   const { followUps } = usePrefs();
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
-  const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, events]);
+  const remotePaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  const heldQueue = useMemo(() => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remotePaused) : heldQueueFrom(events)), [backend.outbox, remoteFollowUps, remotePaused, events]);
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
     return () => noteTabHeldCount(tab.id, 0);
