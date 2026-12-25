@@ -5093,8 +5093,8 @@ async fn send_again_is_held_to_the_rules_of_a_first_send() {
         (&admin, 1, "/compact", "command-not-queued"),
         (&plain, 2, "read @/etc/hosts", "file-mention-forbidden"),
     ] {
-        for (method, what) in [("session.send", json!({ "text": text })), ("session.resendMessage", json!({ "seq": seq }))] {
-            let mut params = json!({ "sessionId": session.id, "tabId": tab, "clientRequestId": format!("request-{seq}-{method}") });
+        for (method, id, what) in [("session.send", "first", json!({ "text": text })), ("session.resendMessage", "again", json!({ "seq": seq }))] {
+            let mut params = json!({ "sessionId": session.id, "tabId": tab, "clientRequestId": format!("request-{id}-{seq}") });
             params.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
             let answer = f.rpc.handle(peer, &json!({ "id": "1", "method": method, "params": params })).await;
             assert_eq!(answer["error"]["data"]["reason"], reason, "{method}: {answer}");
