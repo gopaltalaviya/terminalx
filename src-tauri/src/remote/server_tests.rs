@@ -5406,6 +5406,7 @@ async fn session_link_issue_and_unlink_issue_over_rpc() {
     let stored = crate::store::index::get(&session.id).unwrap();
     assert!(stored.issue.is_none());
     assert!(stored.issue_work.unlinked.contains(&"https://github.com/acme/repo/issues/42".to_string()));
+}
 
 /// A session whose agent is busy and whose chat holds one "/compact" (1) and
 /// one line of prose (2), as "Send again" finds them.
