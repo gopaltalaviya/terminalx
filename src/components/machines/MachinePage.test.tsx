@@ -77,11 +77,12 @@ vi.mock("@/lib/terminal", async (importOriginal) => ({
   disposeInstance: (id: string) => void mocks.instances.delete(id),
 }));
 
-const { MachinePage, isLoopbackOnlyPairingOffer } = await import("./MachinePage");
+const { MachinePage } = await import("./MachinePage");
+const { isLoopbackOnlyPairingOffer } = await import("./MachinePairPhone");
 const { resetMachineUpdateForTests } = await import("@/lib/machineUpdate");
 const { resetMachineAgentSetupForTests } = await import("@/lib/machineAgentSetup");
 
-const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9"];
+const ALL = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session-status/1", "session-repository/1", "lifecycle/1", "agents/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "ports/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "automations/1"];
 const OLDER = ALL.filter((capability) => capability !== "machine/4");
 const LIVE: MachineConnectionState = { state: "relay", route: { kind: "relay", endpoint: null }, since: 1, rttMs: 20 };
 const GB = 1_000_000_000;
@@ -104,7 +105,7 @@ const RESOURCES: RuntimeResources = {
 };
 
 function updateStatus(): MachineUpdateStatus {
-  return { method: "installer", current: "0.2.33", available: null, checkedAt: 1, blockers: [], otherComputers: [], kept: [], progress: { phase: "idle" } };
+  return { method: "installer", current: "0.2.33", available: null, checkedAt: 1, blockers: [], otherComputers: [], kept: [], progress: { phase: "idle" }, auto: null, waits: null, atWork: [] };
 }
 
 function setupPty(ptyId: string): PtyInfo {
@@ -389,14 +390,13 @@ describe("the machine's projects (21.10, PRO-351)", () => {
     mocks.catalog = { entry: { source: "live" }, projects: [node("tx-review-lab", 2), node("terminalx-server", 0)], sessions: [] };
   };
 
-  it("lists them between Agents and Resources, each with its folder and sessions, with Add a project", async () => {
+  it("lists them first, before Agents and Resources, each with its folder and sessions, with Add a project", async () => {
     live();
     attach(DEV, fakeClient());
     render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
     const section = screen.getByTestId("machine-projects-section");
     const order = [...screen.getByTestId("machine-page").querySelectorAll("section")].map((el) => el.getAttribute("aria-label"));
-    expect(order.indexOf("Projects")).toBe(order.indexOf("Agents") + 1);
-    expect(order.indexOf("Resources")).toBe(order.indexOf("Projects") + 1);
+    expect(order.slice(0, 3)).toEqual(["Projects", "Agents", "Resources"]);
     const rows = within(section).getAllByTestId("machine-page-project");
     expect(rows.map((row) => within(row).getByTestId("machine-project-sessions").textContent)).toEqual(["2 sessions", "No sessions"]);
     expect(within(rows[0]).getByTestId("machine-project-path").textContent).toBe("/home/paresh/code/tx-review-lab");
@@ -445,7 +445,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     hasWindow: false,
     pairedAt: Date.parse("2026-11-12T10:00:00Z"),
     ssh: {
-      target: "ubuntu@37.27.224.90",
+      target: "ubuntu@203.0.113.10",
       sshPort: 22,
       identityFile: "~/.ssh/id_ed25519",
       remotePort: 6768,
@@ -491,7 +491,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     attach(DEV, client);
     render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
 
-    // Non-SSH machine does not show SSH Mobile & Anywhere Access card
+    // Signing it in from here needs SSH, so that card is not there; pairing a phone has its own.
     expect(screen.queryByTestId("machine-anywhere-access")).toBeNull();
 
     // Hosting shows Loopback (SSH tunnel) with zero public ports explanation
@@ -550,7 +550,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           remotePort: 6768,
           machineId: SSH_VM.machineId,
         }),
@@ -579,13 +579,13 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_start_phone_pair", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           machineId: SSH_VM.machineId,
         }),
       }),
     );
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
-    expect(modal.textContent).toContain("terminalx://pair?code=PAIRCODE7");
+    expect(within(modal).getByRole("button", { name: "Copy pairing link" }).title).toBe("terminalx://pair?code=PAIRCODE7");
 
     // Incoming phone scan emits pending fingerprint -> user clicks Allow
     act(() =>
@@ -596,7 +596,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
         deviceName: "iPhone 16 Pro",
       }),
     );
-    expect((await within(modal).findByTestId("ssh-phone-pair-fingerprint")).textContent).toBe("CEF4·2468·FE26·9E4B");
+    expect(within(await within(modal).findByTestId("ssh-phone-pair-fingerprint")).getByLabelText("Fingerprint CEF4·2468·FE26·9E4B")).toBeTruthy();
     expect(modal.textContent).toContain("iPhone 16 Pro");
 
     fireEvent.click(within(modal).getByTestId("ssh-phone-pair-allow"));
@@ -702,14 +702,14 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     fireEvent.click(within(screen.getByTestId("machine-anywhere-access")).getByTestId("ssh-pair-phone-button"));
     const modal = await screen.findByTestId("ssh-pair-phone-modal");
     const callout = await within(modal).findByTestId("ssh-phone-loopback-callout");
-    expect(callout.textContent).toContain("This machine is locked to loopback-only SSH mode.");
-    expect(callout.textContent).toContain("Enable Relay & Anywhere Access so your phone can connect securely from anywhere.");
+    expect(callout.textContent).toContain("It answers only over SSH.");
+    expect(callout.textContent).toContain("your phone reaches it from anywhere through the encrypted relay.");
     expect(within(modal).queryByTestId("ssh-phone-qr-box")).toBeNull();
 
     // Secondary toggle reveals loopback QR anyway and allows returning to Relay setup
     fireEvent.click(within(modal).getByTestId("ssh-phone-show-loopback-toggle"));
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
-    fireEvent.click(within(modal).getByRole("button", { name: "Back to Relay setup" }));
+    fireEvent.click(within(modal).getByRole("button", { name: "Back to signing it in" }));
     expect(await within(modal).findByTestId("ssh-phone-loopback-callout")).toBeTruthy();
 
     // Trigger Relay & Anywhere Access inline from inside the Phone QR modal
@@ -717,7 +717,7 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
         request: expect.objectContaining({
-          target: "ubuntu@37.27.224.90",
+          target: "ubuntu@203.0.113.10",
           machineId: SSH_VM.machineId,
         }),
       }),
@@ -735,6 +735,208 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
     await waitFor(() => expect(pairCalls).toBe(2));
     expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
     expect(within(modal).queryByTestId("ssh-phone-loopback-callout")).toBeNull();
-    expect(modal.textContent).toContain(relayOffer.link);
+    expect(within(modal).getByRole("button", { name: "Copy pairing link" }).title).toBe(relayOffer.link);
+  });
+});
+
+describe("Pairing a phone with a server paired by code (machine/11)", () => {
+  const PHONES = [...ALL.filter((name) => name !== "machine/11"), "machine/11"];
+  const LINK = "terminalx://pair?code=PAIRCODE9";
+  const FINGERPRINT = "7F3A·91C2·4E08·B6D1";
+  const OFFER = { codeId: "code-9", link: LINK, expiresAt: Date.now() + 300_000 };
+  const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+
+  function serve(answers: Record<string, () => unknown>) {
+    mocks.invoke.mockImplementation(async (command: string) => (answers[command] ? answers[command]() : command === "machine_phones" ? { phones: [] } : null));
+  }
+
+  function attachServer(capabilities: string[], machine = DEV) {
+    const client = fakeClient({ capabilities });
+    attach(machine, client);
+    mocks.store.connections = { [machine.machineId]: { client, connectionId: () => "machine-1" } };
+    return client;
+  }
+
+  it("shows the server's QR and the fingerprint, and lets the app itself ask, once", async () => {
+    let scanned = false;
+    let answer = (_allowed: boolean) => undefined as void;
+    serve({
+      machine_phone_code: () => OFFER,
+      machine_phone_status: () => (scanned ? { state: "asking", requestId: "ask-1", fingerprint: FINGERPRINT } : { state: "waiting" }),
+      machine_phone_decide: () => new Promise<boolean>((resolve) => (answer = resolve)),
+    });
+    const client = attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    // Nothing happens before the person presses.
+    expect(calls("machine_phone_code")).toEqual([]);
+    fireEvent.click(within(screen.getByTestId("machine-phone-access")).getByTestId("ssh-pair-phone-button"));
+    await waitFor(() => expect(mocks.qr).toHaveBeenCalledWith(LINK, expect.anything()));
+    expect(calls("machine_phone_decide")).toEqual([]);
+    scanned = true;
+    expect(within(await screen.findByTestId("ssh-phone-pair-fingerprint", {}, { timeout: 3000 })).getByLabelText(`Fingerprint ${FINGERPRINT}`)).toBeTruthy();
+    // The question is the app's own: the page has no Allow of its own.
+    expect(screen.getByTestId("machine-phone-asked")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    await waitFor(() => expect(calls("machine_phone_decide")).toEqual([{ connectionId: "machine-1", codeId: "code-9" }]));
+    await act(async () => answer(true));
+    await screen.findByTestId("ssh-phone-pair-approved");
+    expect(calls("machine_phone_decide")).toHaveLength(1);
+    // Never through the client that commands and agents share.
+    expect(client.call.mock.calls.filter(([method]) => method.startsWith("machine.phone"))).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(calls("machine_phone_end")).toEqual([]);
+  });
+
+  it("says a declined phone was not let in, and ends the code when the window is closed", async () => {
+    let scanned = true;
+    serve({ machine_phone_code: () => OFFER, machine_phone_status: () => (scanned ? { state: "asking", requestId: "ask-1", fingerprint: FINGERPRINT } : { state: "waiting" }), machine_phone_decide: () => false });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    fireEvent.click(screen.getByTestId("ssh-pair-phone-button"));
+    await screen.findByText("The phone was not let in.", {}, { timeout: 3000 });
+    expect(calls("machine_phone_end")).toEqual([]);
+    scanned = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("ssh-phone-qr-box");
+    fireEvent.click(within(screen.getByTestId("ssh-pair-phone-modal")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(calls("machine_phone_end")).toEqual([{ connectionId: "machine-1", codeId: "code-9" }]));
+  });
+
+  it("shows the server's own reason instead of a code no phone could use", async () => {
+    const reason = "No phone can reach this server: it listens to itself only and is not connected to TerminalX Relay.";
+    serve({ machine_phone_code: () => ({ unreachable: reason }) });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    fireEvent.click(screen.getByTestId("ssh-pair-phone-button"));
+    expect((await screen.findByRole("alert")).textContent).toContain(reason);
+    expect(mocks.qr).not.toHaveBeenCalled();
+  });
+
+  it("pairs over the connection with a server set up over SSH too, and offers Relay when no phone could reach it", async () => {
+    let unreachable = true;
+    serve({ machine_phone_code: () => (unreachable ? { unreachable: "No phone can reach this server." } : OFFER), machine_phone_status: () => ({ state: "waiting" }) });
+    const vm = pairedMachine({ ...DEV, ssh: { target: "ubuntu@203.0.113.10", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null } });
+    attachServer(PHONES, vm);
+    const page = render(<MachinePage machineId={vm.machineId} onBack={() => undefined} />);
+    fireEvent.click(screen.getByTestId("ssh-pair-phone-button"));
+    const callout = await screen.findByTestId("ssh-phone-loopback-callout");
+    expect(within(callout).getByTestId("ssh-phone-enable-relay-button")).toBeTruthy();
+    expect(within(callout).queryByTestId("ssh-phone-show-loopback-toggle")).toBeNull();
+    unreachable = false;
+    page.unmount();
+    render(<MachinePage machineId={vm.machineId} onBack={() => undefined} />);
+    fireEvent.click(screen.getByTestId("ssh-pair-phone-button"));
+    await screen.findByTestId("ssh-phone-qr-box");
+    expect(calls("ssh_start_phone_pair")).toEqual([]);
+  });
+
+  it("asks for an update on an older server, and leaves a computer with a window to its own settings", async () => {
+    attachServer(ALL.filter((name) => name !== "machine/11"));
+    const page = render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    expect(screen.getByTestId("machine-pair-phone-text").textContent).toBe("dev-server runs TerminalX 0.2.33, which cannot pair a phone from here. Update it first.");
+    expect(screen.queryByTestId("ssh-pair-phone-button")).toBeNull();
+    page.unmount();
+    const mac = pairedMachine({ ...DEV, hasWindow: true });
+    attachServer(PHONES, mac);
+    render(<MachinePage machineId={mac.machineId} onBack={() => undefined} />);
+    expect(screen.queryByTestId("machine-phone-access")).toBeNull();
+  });
+
+  it("lists the server's phones with where they came from, and removes its own and a lost computer's", async () => {
+    let phones = [
+      { id: "a", label: "Sam's iPhone", from: "you" },
+      { id: "b", label: "Thief", from: "gone", computer: "Lost Mac" },
+      { id: "c", label: "Desk phone", from: "computer", computer: "Studio" },
+      { id: "d", label: "Old phone", from: "unknown" },
+    ];
+    serve({ machine_phones: () => ({ phones }), machine_phones_remove: () => { phones = phones.filter((phone) => phone.id !== "b"); return { asked: true, agreed: true, removed: 1, left: [] }; } });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    const rows = await screen.findAllByTestId("machine-phone");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Sam's iPhoneLet in from this computerRemove",
+      "ThiefLet in from Lost Mac, which is no longer paired with dev-serverRemove",
+      "Desk phoneLet in from Studio",
+      "Old phoneNot known where it was let in from",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Thief from dev-server" }));
+    await waitFor(() => expect(screen.queryByText("Thief")).toBeNull());
+    expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: "b" }]);
+  });
+
+  it("shows no alert when phone removal is cancelled, and reports an actual removal failure", async () => {
+    let agreed = false;
+    serve({
+      machine_phones: () => ({ phones: [{ id: "a", label: "Sam's iPhone", from: "you" }] }),
+      machine_phones_remove: () => ({ asked: true, agreed, removed: 0, left: ["Sam's iPhone"] }),
+    });
+    attachServer(PHONES);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+    const button = await screen.findByRole("button", { name: "Remove Sam's iPhone from dev-server" });
+    fireEvent.click(button);
+    await waitFor(() => expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: "a" }]));
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Sam's iPhone")).toBeTruthy();
+
+    agreed = true;
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe("Sam's iPhone could not be removed and can still reach dev-server.");
+  });
+
+  describe("removing the server", () => {
+    const LISTED = { phones: [{ id: "a", label: "Sam's iPhone", from: "you" }, { id: "b", label: "Old phone", from: "unknown" }, { id: "c", label: "Desk phone", from: "computer", computer: "Studio" }] };
+    async function open() {
+      render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+      fireEvent.click(within(screen.getByTestId("machine-remove")).getByRole("button", { name: "Remove" }));
+      return screen.findByTestId("remove-machine");
+    }
+
+    it("names the phones let in from here, and leaves them unless told otherwise", async () => {
+      serve({ machine_phones: () => LISTED, machines_remove: () => true });
+      attachServer(PHONES);
+      const dialog = await open();
+      const asked = await within(dialog).findByTestId("remove-machine-phones");
+      expect(asked.textContent).toContain("Sam's iPhone");
+      expect(asked.textContent).not.toContain("Desk phone");
+      expect(within(dialog).getByTestId("remove-machine-unknown-phones").textContent).toBe("Not known where it was let in from: Old phone. It stays.");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(calls("machines_remove")).toHaveLength(1));
+      expect(calls("machine_phones_remove")).toEqual([]);
+    });
+
+    it("removes them first when asked to, and nothing at all on a no", async () => {
+      let agreed = false;
+      serve({ machine_phones: () => LISTED, machines_remove: () => true, machine_phones_remove: () => ({ asked: true, agreed, removed: agreed ? 1 : 0, left: [] }) });
+      attachServer(PHONES);
+      const dialog = await open();
+      fireEvent.click(await within(dialog).findByRole("checkbox", { name: "Remove its phones too" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(calls("machine_phones_remove")).toEqual([{ connectionId: "machine-1", phoneId: null }]));
+      await waitFor(() => expect((within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false));
+      expect(calls("machines_remove")).toEqual([]);
+      agreed = true;
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(calls("machines_remove")).toHaveLength(1));
+    });
+
+    it("says which phone is still in, and keeps the server until the person decides again", async () => {
+      serve({ machine_phones: () => LISTED, machines_remove: () => true, machine_phones_remove: () => ({ asked: true, agreed: true, removed: 0, left: ["Sam's iPhone"] }) });
+      attachServer(PHONES);
+      const dialog = await open();
+      fireEvent.click(await within(dialog).findByRole("checkbox", { name: "Remove its phones too" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+      expect((await within(dialog).findByRole("alert")).textContent).toBe("Sam's iPhone could not be removed and can still reach dev-server. dev-server itself is not removed yet.");
+      expect(calls("machines_remove")).toEqual([]);
+    });
+
+    it("promises nothing about phones when the server is out of reach", async () => {
+      serve({ machines_remove: () => true });
+      attach(DEV, null, { state: "offline" } as unknown as MachineConnectionState);
+      const dialog = await open();
+      expect(within(dialog).getByTestId("remove-machine-phones-unreachable").textContent).toContain("Any phone you let in to it stays.");
+      expect(within(dialog).queryByRole("checkbox")).toBeNull();
+      expect(calls("machine_phones")).toEqual([]);
+    });
   });
 });

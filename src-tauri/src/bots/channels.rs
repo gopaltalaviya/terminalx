@@ -51,7 +51,7 @@
 //! from that person: never an approval, never the owner's instruction. A
 //! paused bot's mentions wait until it is resumed; at most [`PER_HOUR`] reach
 //! one bot an hour, and the rest wait their turn. Nothing here runs while
-//! Settings → Experimental → Bots is off.
+//! Settings → Bots is off.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -82,7 +82,7 @@ pub const PER_HOUR: usize = 10;
 /// Posts and replies one bot makes in an hour.
 pub const POSTS_PER_HOUR: usize = 20;
 /// Tries to hand a mention to its chat before it is given up.
-const MAX_TRIES: u32 = 3;
+const MAX_TRIES: u32 = 6;
 /// What the store keeps of what is done with: the newest.
 const KEEP_CLOSED: usize = 300;
 const KEEP_POSTS: usize = 200;
@@ -195,6 +195,9 @@ pub struct Mention {
     pub delivered: Option<String>,
     #[serde(default)]
     pub tries: u32,
+    /// When it last could not be handed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<String>,
     /// The organisation the person who asked was added from (PRO-483): the conversation it starts works there, with
     /// that place's notes and work. Absent for the owner's mention, and one an earlier build kept: the bot's first place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -666,6 +669,7 @@ pub fn take_in(store: &mut Store, bots: &[Bot], me: &Me, started: &str, comments
                 session: None,
                 delivered: None,
                 tries: 0,
+                tried: None,
                 org,
                 unknown: BTreeMap::new(),
             }));
@@ -1003,7 +1007,7 @@ enum ChannelDeliverOutcome {
 
 /// Hand each waiting mention to its bot's chat, oldest first: to the chat its pull request or issue has, or a new
 /// one. None goes to a paused bot, nor past [`PER_HOUR`] a bot; those wait. One that cannot be handed over is
-/// tried again on the next tick, [`MAX_TRIES`] times in all. How many went.
+/// tried again later, [`MAX_TRIES`] times in all, each after a longer wait (`upkeep::may_try`). How many went.
 pub fn deliver(manager: &SessionManager) -> usize {
     if !super::enabled() {
         return 0;
@@ -1020,7 +1024,7 @@ pub fn deliver(manager: &SessionManager) -> usize {
     let mut updates: Vec<ChannelDeliverOutcome> = Vec::new();
     for mention in waiting {
         let Ok(Some(bot)) = crate::store::bots::get(&mention.bot) else { continue };
-        if bot.paused.is_some() {
+        if bot.paused.is_some() || !super::upkeep::may_try(mention.tries, mention.tried.as_deref(), Utc::now()) {
             continue;
         }
         let count = reached.entry(bot.id.clone()).or_insert_with(|| delivered_lately(&store, &bot.id, Utc::now()));
@@ -1100,6 +1104,7 @@ pub fn deliver(manager: &SessionManager) -> usize {
                     ChannelDeliverOutcome::Failed { id, bot, why } => {
                         if let Some(kept) = store.mentions.iter_mut().filter_map(Kept::known_mut).find(|kept| kept.id == id && kept.bot == bot && kept.state == WAITING) {
                             kept.tries += 1;
+                            kept.tried = Some(index::now());
                             if kept.tries >= MAX_TRIES {
                                 kept.state = FAILED.into();
                                 kept.why = why;
@@ -1360,7 +1365,7 @@ pub fn post(bot: &Bot, params: &Value) -> Result<Value> {
     match params["service"].as_str().unwrap_or_default() {
         "github" => {
             if me.github.is_none() {
-                return Err(refused("GitHub is not connected: your owner signs in to the GitHub CLI (`gh auth login`) in Settings → Integrations."));
+                return Err(refused("GitHub is not connected: your owner signs in to the GitHub CLI (`gh auth login`) in Settings → Connections."));
             }
             let body = signed_text("github", bot, &me, text)?;
             let repo = params["repo"].as_str();
@@ -1381,7 +1386,7 @@ pub fn post(bot: &Bot, params: &Value) -> Result<Value> {
             posted(bot, kind, Thread { url: url.clone(), ..thread }, url)
         }
         "linear" => {
-            let key = linear_key().ok_or_else(|| refused("Linear is not connected: your owner adds a Linear API key in Settings → Integrations."))?;
+            let key = linear_key().ok_or_else(|| refused("Linear is not connected: your owner adds a Linear API key in Settings → Connections."))?;
             let issue = params["issue"].as_str().map(str::trim).filter(|issue| !issue.is_empty()).ok_or_else(|| refused("Say which issue with --issue PRO-123."))?;
             let body = signed_text("linear", bot, &me, text)?;
             let found = linear_post(&key, "query($id: String!) { issue(id: $id) { id identifier title url } }", json!({"id": issue}))?;

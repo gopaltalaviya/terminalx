@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Bot,
   FileCode2,
   FileDiff,
   FolderTree,
@@ -67,8 +68,9 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
+import { isWindows } from "@/lib/platform";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
-import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
+import { noteChangesCount, useChangesCount, useChangesRead, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
 import {
   closeEditor,
@@ -89,6 +91,7 @@ import { isFailingCheck } from "@/lib/checks";
 import { tabPanelId } from "@/lib/sessionTabIds";
 import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
+import { buildTranscript } from "@/lib/transcript";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
@@ -128,6 +131,8 @@ export type { PanelTab };
 export const PANEL_MIN = 300;
 export const PANEL_MAX = 760;
 export const PANEL_DEFAULT = 400;
+/** From here a Windows tab row has room for the label as well as two tabs. */
+const TARGET_LABEL_MIN_WIDTH = 520;
 const PANEL_MIN_NARROW = 200;
 const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
@@ -229,7 +234,7 @@ const LazyTerminalView = lazy(() =>
 );
 
 const HUB_TAB_META: Record<OpenableHubTabId, { label: string; icon: typeof MessageCircleQuestion }> = {
-  "side-question": { label: "Side Question", icon: MessageCircleQuestion },
+  "side-question": { label: "Side question", icon: MessageCircleQuestion },
   plugins: { label: "Plugins", icon: Puzzle },
 };
 
@@ -245,11 +250,12 @@ type NonHubPanelTab =
   | { kind: "aux"; tab: Exclude<AuxPanelTab, "hub"> };
 
 const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: ShortcutId }[] = [
+  { id: "bot", label: "Bot", icon: Bot },
   { id: "artifacts", label: "Artifacts", icon: Sparkles },
   { id: "changes", label: "Changes", icon: FileDiff, shortcut: "panel.changes" },
   { id: "branch", label: "Checks", icon: GitPullRequest, shortcut: "panel.repository" },
   { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
-  { id: "swarm", label: "Swarm", icon: Network },
+  { id: "swarm", label: "Team", icon: Network },
   { id: "browser", label: "Browser", icon: Globe },
   { id: "simulator", label: "Simulator", icon: Smartphone },
   { id: "ports", label: "Ports", icon: Plug },
@@ -310,6 +316,7 @@ export const RightPanel = memo(function RightPanel({
   sessionId,
   mentionTabId,
   onSendCommentsToChat,
+  onSendNotes,
   onSendImageAnnotationsToChat,
   computerTab,
   onFixErrors,
@@ -326,6 +333,7 @@ export const RightPanel = memo(function RightPanel({
   repositoriesError,
   onRetryRepositories,
   readOnlyReason,
+  botPage,
   ports,
   portsCount = 0,
   terminals = false,
@@ -343,7 +351,7 @@ export const RightPanel = memo(function RightPanel({
 }: {
   cwd: string;
   isGit?: boolean;
-  /** Why there is no Branch or Changes, shown above Files when `isGit` is false and the reason is worth saying. */
+  /** Why there is no Changes or Checks when `isGit` is false: said in the launcher, where the two are missing. */
   gitNote?: string;
   /** Undefined asks the panel to resolve the checkout branch itself. */
   branch?: string | null;
@@ -358,6 +366,8 @@ export const RightPanel = memo(function RightPanel({
   mentionTabId?: string | null;
   /** Optional override for routing inline diff review comments into the active session composer draft. */
   onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  /** Sends review notes to a cloud or machine session's agent as one message. Absent where none can be reached. */
+  onSendNotes?: (prompt: string) => Promise<{ queued: boolean }>;
   /** Optional override for routing image region annotations into the active session composer draft. */
   onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   /** The tab on screen and its conversation, whose desktop the Computer tab attaches. */
@@ -383,6 +393,12 @@ export const RightPanel = memo(function RightPanel({
   onRetryRepositories?: () => void;
   /** Shown above the panels when this attachment may read but not change the workspace. */
   readOnlyReason?: string | null;
+  /**
+   * A bot's chat: the Bot tab, with what the bot works on, its chats, its apps and how it is set up. The first tab,
+   * and the one a chat opens on. An element, not a function: the panel is drawn again for each event of the open turn,
+   * and the page only when it changed. Absent for every other session.
+   */
+  botPage?: ReactNode;
   /** A cloud workspace's Ports tab (PRO-28), drawn only while it is the tab shown; absent for anyone who may not use previews. */
   ports?: () => ReactNode;
   /** Ports forwarded to this Mac now, shown on the tab ("Ports 3", 14.11); none shown at 0. */
@@ -460,9 +476,11 @@ export const RightPanel = memo(function RightPanel({
   const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
   const hasLocalArtifacts = !!sessionId && !isRemote && !readOnlyReason;
   const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
+  const hasBotPage = !!botPage;
 
   const isCoreTabAvailable = useCallback(
     (candidate: PanelTab): boolean => {
+      if (candidate === "bot") return hasBotPage;
       if (candidate === "swarm") return !isRemote || hasRemoteSwarm;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
@@ -471,7 +489,7 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "simulator") return !isRemote;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote, hasRemoteSwarm],
+    [hasBotPage, hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote, hasRemoteSwarm],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -560,7 +578,7 @@ export const RightPanel = memo(function RightPanel({
         return saved;
       }
     }
-    return "hub";
+    return hasBotPage ? null : "hub";
   });
   useEffect(() => { shownScopes.add(editorScopeId); }, [editorScopeId]);
   const openDockTabs = useMemo(() => {
@@ -656,7 +674,7 @@ export const RightPanel = memo(function RightPanel({
 
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
-    tab: initialCoreTab,
+    tab: initialCoreTab ?? (hasBotPage ? "bot" : null),
   }));
   const current = useRef(sessionId);
   current.current = sessionId;
@@ -676,9 +694,10 @@ export const RightPanel = memo(function RightPanel({
   const branchPicture = !gitSource?.cloud;
 
   // Dynamic open-tabs-only state scoped per session when switching between real sessions.
-  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() =>
-    initialCoreTab ? [initialCoreTab] : [],
-  );
+  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() => {
+    const first: PanelTab[] = hasBotPage ? ["bot"] : [];
+    return initialCoreTab && initialCoreTab !== "bot" ? [...first, initialCoreTab] : first;
+  });
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
   const prevStableId = prevSessionIdRef.current ? stableSessionKey(prevSessionIdRef.current) : undefined;
   const isSwitchingSession =
@@ -741,8 +760,9 @@ export const RightPanel = memo(function RightPanel({
       persistedActiveAuxTabBySession.set(prevId, activeAuxTab);
     }
 
+    // A chat of a bot shown for the first time has the Bot tab open, as a panel drawn for it would.
     const restoredCore = sessionId
-      ? (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
+      ? (openCoreTabsBySessionRef.current.get(sessionId) ?? (hasBotPage ? (["bot"] as PanelTab[]) : [])).filter((id) =>
           isCoreTabAvailable(id),
         )
       : [];
@@ -1346,11 +1366,16 @@ export const RightPanel = memo(function RightPanel({
   const checksMark = useChecksMark(sessionId);
   const changesSource = isGit ? (gitSource ?? localGitSource(cwd)) : null;
   const changesCount = useChangesCount(changesSource?.key);
+  const changesRead = useChangesRead(changesSource?.key);
 
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
     setModifiedFiles([]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+
+  // Read again when the Changes view's own list changed: it may show another scope than the whole branch this counts.
+  useEffect(() => {
     if (optimistic || !changesSource || !wantsChangesSummary) return;
     let cancelled = false;
     const id = window.setTimeout(() => {
@@ -1377,7 +1402,7 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey, changesRead]);
 
   useEffect(() => {
     setSwarmWorkers([]);
@@ -1581,31 +1606,46 @@ export const RightPanel = memo(function RightPanel({
     activeAuxTab === "hub" && hasLocalArtifacts,
   );
 
+  const needsHubOverview = activeAuxTab === "hub";
+  const needsBackgroundTasks = needsHubOverview || Boolean(activeAuxTab?.startsWith("task:"));
+  const overviewTranscript = useMemo(
+    () => (needsHubOverview || needsBackgroundTasks) && events.length > 0
+      ? buildTranscript(events as AgentEvent[], false)
+      : undefined,
+    [needsHubOverview, needsBackgroundTasks, events, version],
+  );
   const overviewPullRequests = useOverviewPullRequests(
     cwd,
-    activeAuxTab === "hub" && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
-    events,
-    version,
+    needsHubOverview && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
+    needsHubOverview ? events : [],
+    needsHubOverview ? version : 0,
     `${focusPr}:${refreshTick}:${statusKey}`,
   );
   const overviewSubagents = useMemo(
-    () => extractOverviewSubagents(events, hubSubagents),
-    [events, hubSubagents, version],
+    () => (needsHubOverview ? extractOverviewSubagents(events, hubSubagents, overviewTranscript) : []),
+    [needsHubOverview, events, hubSubagents, overviewTranscript, version],
   );
   const overviewBackgroundTasks = useMemo(() => {
-    const extracted = extractOverviewBackgroundTasks(events, backgroundTasks);
+    if (!needsBackgroundTasks) return [];
+    const extracted = extractOverviewBackgroundTasks(events, backgroundTasks, overviewTranscript);
     return extracted.map((task) =>
       task.status === "running" && isBackgroundTaskKilled(task.id)
         ? { ...task, status: "done" as const }
         : task,
     );
-  }, [events, backgroundTasks, version, isBackgroundTaskKilled]);
-  const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
-  const overviewArtifacts = useMemo(
-    () => extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : []),
-    [events, localArtifacts, version],
+  }, [needsBackgroundTasks, events, backgroundTasks, overviewTranscript, version, isBackgroundTaskKilled]);
+  const overviewGoals = useMemo(
+    () => (needsHubOverview ? extractOverviewGoals(events, overviewTranscript) : []),
+    [needsHubOverview, events, overviewTranscript, version],
   );
-  const overviewUploads = useMemo(() => extractOverviewUploads(events), [events, version]);
+  const overviewArtifacts = useMemo(
+    () => (needsHubOverview ? extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : [], overviewTranscript) : []),
+    [needsHubOverview, events, localArtifacts, overviewTranscript, version],
+  );
+  const overviewUploads = useMemo(
+    () => (needsHubOverview ? extractOverviewUploads(events) : []),
+    [needsHubOverview, events, version],
+  );
 
   const activePanelFile = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("file:")) return null;
@@ -1648,7 +1688,8 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab(`terminal:${taskId}`);
         return;
       }
-      const matched = liveBackgroundTaskById.get(taskId);
+      const matched = liveBackgroundTaskById.get(taskId)
+        ?? (needsBackgroundTasks ? undefined : extractOverviewBackgroundTasks(events, backgroundTasks).find((task) => task.id === taskId));
       if (matched) {
         if (externalBackgroundTasks?.some((t) => t.id === taskId) && onFocusExternalTerminal) {
           onFocusExternalTerminal(taskId);
@@ -1674,6 +1715,9 @@ export const RightPanel = memo(function RightPanel({
       openTerminalIds,
       sessionId,
       liveBackgroundTaskById,
+      needsBackgroundTasks,
+      events,
+      backgroundTasks,
       externalBackgroundTasks,
       onFocusExternalTerminal,
       openBackgroundTaskTab,
@@ -1698,6 +1742,9 @@ export const RightPanel = memo(function RightPanel({
     !isSwitchingSession && activeAuxTab === null && tab !== null && visibleOpenCoreTabs.includes(tab)
       ? tab
       : null;
+  // From one chat of a bot to the next the page stays on screen: it is the same bot's.
+  const showsBotPage =
+    effectiveCoreTab === "bot" || (isSwitchingSession && activeAuxTab === null && choice.tab === "bot" && visibleOpenCoreTabs.includes("bot"));
   const hasAnySelectedTab =
     effectiveCoreTab !== null ||
     (activeAuxTab !== null && activeAuxTab !== "hub");
@@ -1882,6 +1929,9 @@ export const RightPanel = memo(function RightPanel({
     openHubTabs.length +
     openSubagents.length +
     openBackgroundTasks.length;
+  // On Windows the row ends with the window's own buttons, and at its usual width the panel has room for either the
+  // label or a second tab. The tabs come first; the label is back on a wider panel.
+  const targetFits = !isWindows || openTabCount === 0 || maximized || clampedPanelWidth >= TARGET_LABEL_MIN_WIDTH;
 
   return (
     <aside
@@ -1936,7 +1986,7 @@ export const RightPanel = memo(function RightPanel({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
+            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
             isResizing
               ? "border-accent bg-accent opacity-100"
               : "opacity-0 group-hover/sash:opacity-90 group-focus-visible/sash:border-accent group-focus-visible/sash:bg-accent group-focus-visible/sash:opacity-100",
@@ -2039,7 +2089,7 @@ export const RightPanel = memo(function RightPanel({
                           <span
                             className="inline-block size-1.5 rounded-full bg-accent"
                             role="img"
-                            aria-label="active swarm"
+                            aria-label="active team"
                             data-testid="panel-swarm-active"
                           />
                         )}
@@ -2466,8 +2516,8 @@ export const RightPanel = memo(function RightPanel({
         {/* Corner pair: [Maximize/Restore][Hide panel]. The toggle is always last and lines up with the
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {targetLabel && (
-            <span className="max-w-24 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
+          {targetLabel && targetFits && (
+            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
@@ -2528,7 +2578,7 @@ export const RightPanel = memo(function RightPanel({
                 repositories.onSelect(next || null);
               }}
               options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
-              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-2xs"
+              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
             />
           </div>
         )}
@@ -2549,13 +2599,13 @@ export const RightPanel = memo(function RightPanel({
             )}
           </div>
         )}
-        {!isGit && gitNote && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
+        {!isGit && gitNote && activeAuxTab === "hub" && (
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
             {gitNote}
           </p>
         )}
         {readOnlyReason && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" data-testid="panel-read-only">
             {readOnlyReason}
           </p>
         )}
@@ -2567,6 +2617,7 @@ export const RightPanel = memo(function RightPanel({
               changesCount={changesCount}
               checksFailing={checksMark === "failed"}
               activeSwarmId={effectiveSwarmId}
+              hasBot={hasBotPage}
               hasArtifacts={hasArtifactsTab}
               hasBrowser={(browser && !!sessionId) || !!cloudDesktop}
               hasPorts={!!ports}
@@ -2695,11 +2746,11 @@ export const RightPanel = memo(function RightPanel({
                 key={key}
                 data-testid={`panel-terminal-view-${pane.id}`}
                 {...(pane.docked ? {} : { role: "tabpanel", id: tabPanelId({ kind: "terminal", id: pane.id }), "aria-label": pane.title, "aria-hidden": !active })}
-                className={cn("relative h-full bg-card", !active && "hidden")}
+                className={cn("relative h-full bg-background", !active && "hidden")}
               >
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                    <div className="tx-late flex h-full items-center justify-center text-xs text-muted-foreground">
                       Loading terminal…
                     </div>
                   }
@@ -2707,7 +2758,7 @@ export const RightPanel = memo(function RightPanel({
                   <LazyTerminalView id={pane.id} visible={active} focused={active} moveToDock={terminals && !pane.docked} shell />
                 </Suspense>
                 {pane.exited && !pane.docked && (
-                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-xs text-muted-foreground hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </div>
                 )}
@@ -2791,6 +2842,7 @@ export const RightPanel = memo(function RightPanel({
                   <ChangesPanel
                     reviewTabId={readOnlyReason ? null : mentionTabId}
                     onSendCommentsToChat={resolvedSendCommentsToChat}
+                    onSendNotes={readOnlyReason ? undefined : onSendNotes}
                     onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
                     key={`${stableId ?? cwd}:${refreshTick}`}
@@ -2822,6 +2874,12 @@ export const RightPanel = memo(function RightPanel({
               )}
             </>
           )}
+          {/* Kept while its tab is open, so a task half typed there outlives a look at another tab. */}
+          {botPage && visibleOpenCoreTabs.includes("bot") && (
+            <div className={cn("h-full", !showsBotPage && "hidden")} data-testid="panel-bot">
+              {botPage}
+            </div>
+          )}
           {/* Local session artifacts (PRO-245) + Team org artifacts toggle when both exist. */}
           {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && artifactsOrg && (
             <div className="flex h-full min-h-0 flex-col" data-testid="artifacts-panel-dual">
@@ -2834,7 +2892,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-label="Artifacts scope"
                   value={artifactsScope}
                   onChange={setArtifactsScope}
-                  className="h-6 border border-hairline text-2xs"
+                  className="h-6 border border-hairline text-xs"
                   options={[
                     { value: "session", label: "Session" },
                     { value: "team", label: "Team" },

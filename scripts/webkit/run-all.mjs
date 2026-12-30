@@ -48,13 +48,13 @@ import { parkedIn } from "./parked.mjs";
 
 /** The checks CI requires, in the order they were added. */
 export const checks = [
-  "cloud-automations",
+  "cloud-automations", "ticket-runs",
   "changes-review", "merge-conflicts", "diff-options", "settings-navigation", "orchestration", "run-limits", "run-sidebar",
   "orchestrate-start", "readable-panels", "layered-configuration", "sidebar-scroll", "sidebar-order", "sidebar-extras", "working-marks",
-  "cloud-session", "cloud-approvals", "cloud-move", "cloud-outbox", "cloud-history", "cloud-sidebar", "cloud-attention", "cloud-sections", "same-name-organizations", "cloud-vms-order", "cloud-held-queue", "workspace-sections", "local-sections",
+  "cloud-session", "cloud-approvals", "cloud-move", "cloud-outbox", "cloud-history", "cloud-sidebar", "cloud-attention", "cloud-sections", "same-name-organizations", "cloud-vms-order", "cloud-held-queue", "grok-build-cloud-agents", "workspace-sections", "local-sections",
   "session-status", "shortcuts", "start-from", "create-project", "terminal-search", "terminal-places", "worktree-cleanup", "merged-cleanup",
   "dialog-lists",
-  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "organization-visibility", "chat-links",
+  "account-row", "issue-session", "issue-work", "pipeline-checks", "agent-dashboard:1", "agent-dashboard:2", "agent-dashboard:3", "overview", "organization-visibility", "chat-links",
   "chat-find", "chat-wrapping", "file-citations", "chat-controls", "link-chat", "app-resources", "usage-refresh",
   "dictation-edits", "environment", "agent-logins", "model-access", "tab-strip", "pane-split", "editor-toolbar", "file-tab", "dock-tabs",
   "machine-name", "account-settings", "mcp-settings", "context-menus", "attention-approvals", "repository-settings", "sparse-checkout",
@@ -62,7 +62,7 @@ export const checks = [
   "helper-titles", "error-toast", "notifications-off", "pair-phone", "file-tree-filter", "quick-open", "tab-errors",
   "review-threads", "run-menu", "branch-toasts", "composer-attachments",
   "organization-roster", "invites-welcome", "permission-details", "chat-tables", "command-palette", "machine-sidebar", "machine-session", "machine-ports",
-  "sidebar-design", "chat-transcript", "changes-design", "sidebar-menus", "machines-screens", "review-tab", "checks-panel", "turn-details", "settings-design",
+  "sidebar-design", "chat-transcript", "changes-design", "merge-path", "sidebar-menus", "agent-updates", "machines-screens", "review-tab", "checks-panel", "turn-details", "settings-design",
   "project-settings", "pr-panel-design", "settings-pro-377", "cloud-setup", "held-followups", "first-run", "confirm-dialogs",
   "attachment-preview", "chat-mentions", "session-start", "composer-controls", "session-menu", "chat-scrollbar", "prompt-dot-rail", "settings-stats",
   "automation-sources",
@@ -86,6 +86,7 @@ export const checks = [
   "organization-routes",
   "org-usage-limit",
   "sidebar-hover-stability",
+  "automation-starters",
   "automations-parity",
   "right-panel-parity",
   "ask-question-card",

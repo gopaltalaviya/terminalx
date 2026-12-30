@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { closeLinkIssue, closeLinkPr, closeMoveToProject, closeRenameSession, useDialogs } from "@/lib/dialogs";
 import { conversationTitle, moveQuickChatToProject, renameConversation, useSessionStore } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
-import { parseCloudWorkspaceKey } from "@/types/target";
+import { cloudWorkspaceKey, cloudWorkspaceRoot, isMachineKey, machineProjectKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { LocalSectionDialogs } from "./LocalSectionDialogs";
 import { TabDialogs } from "./TabDialogs";
 import { LinkIssueDialog } from "./LinkIssueDialog";
@@ -30,6 +30,16 @@ export function SessionDialogs() {
     : null;
   const moving = sessions.find((session) => session.id === dialogs.moveToProject);
   const linking = sessions.find((session) => session.id === dialogs.linkIssue);
+  const linkingCloudKey = !linking && dialogs.linkIssue && parseCloudWorkspaceKey(dialogs.linkIssue)?.sessionId
+    ? dialogs.linkIssue
+    : null;
+  // A session on a paired machine: its machine keeps the name and the issue.
+  const renamingMachineKey = !renaming && !renamingCloudKey && isMachineKey(dialogs.renameSession)
+    ? dialogs.renameSession
+    : null;
+  const linkingMachineKey = !linking && !linkingCloudKey && isMachineKey(dialogs.linkIssue)
+    ? dialogs.linkIssue
+    : null;
   const linkingPr = sessions.find((session) => session.id === dialogs.linkPr);
   return (
     <>
@@ -44,12 +54,123 @@ export function SessionDialogs() {
       {renamingCloudKey && (
         <CloudRenameSessionDialog key={renamingCloudKey} sessionKey={renamingCloudKey} onClose={closeRenameSession} />
       )}
+      {renamingMachineKey && (
+        <MachineRenameSessionDialog key={renamingMachineKey} sessionKey={renamingMachineKey} onClose={closeRenameSession} />
+      )}
       {moving && <MoveToProjectDialog key={moving.id} session={moving} onClose={closeMoveToProject} />}
       {linking && <LinkIssueDialog key={linking.id} session={linking} onClose={closeLinkIssue} />}
+      {linkingCloudKey && <CloudLinkIssueDialog key={linkingCloudKey} sessionKey={linkingCloudKey} onClose={closeLinkIssue} />}
+      {linkingMachineKey && <MachineLinkIssueDialog key={linkingMachineKey} sessionKey={linkingMachineKey} onClose={closeLinkIssue} />}
       {linkingPr && <LinkPrDialog key={linkingPr.id} session={linkingPr} onClose={closeLinkPr} />}
       <TabDialogs />
       <LocalSectionDialogs />
     </>
+  );
+}
+
+function MachineRenameSessionDialog({ sessionKey, onClose }: { sessionKey: string; onClose: () => void }) {
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void import("@/lib/machineCatalog").then(({ findMachineSession }) => {
+      if (!active) return;
+      const found = findMachineSession(sessionKey);
+      if (found) setShown(found.title);
+    });
+    return () => { active = false; };
+  }, [sessionKey]);
+  if (shown === null) return null;
+  return (
+    <RenameSessionDialog
+      shown={shown}
+      onSave={async (title) => {
+        const { updateMachineSession } = await import("@/lib/machineCatalog");
+        await updateMachineSession(sessionKey, { title });
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+/** The dialog reads a session's title and project; everything else it needs is asked of the machine. */
+function MachineLinkIssueDialog({ sessionKey, onClose }: { sessionKey: string; onClose: () => void }) {
+  const [title, setTitle] = useState<string | null>(null);
+  const parsed = parseMachineKey(sessionKey);
+  useEffect(() => {
+    let active = true;
+    if (!parsed?.projectId) return;
+    void import("@/lib/machineCatalog").then(({ findMachineSession }) => {
+      if (!active) return;
+      const found = findMachineSession(sessionKey);
+      if (found) setTitle(found.title);
+    });
+    return () => { active = false; };
+  }, [sessionKey, parsed?.projectId]);
+  if (!parsed?.projectId || title === null) return null;
+  const project = machineProjectKey(parsed.machineId, parsed.projectId);
+  const session: SessionEntry = { id: sessionKey, title, projectPath: project, cwd: project, worktreeRemoved: false, created: "", modified: "", archived: false, pinned: false, tabs: [] };
+  return (
+    <LinkIssueDialog
+      session={session}
+      onLink={async (issue) => {
+        if (issue.provider !== "github" && issue.provider !== "linear" && issue.provider !== "jira") throw new Error("Unsupported issue provider.");
+        const { linkMachineSessionIssue } = await import("@/lib/machineCatalog");
+        await linkMachineSessionIssue(sessionKey, { ...issue, provider: issue.provider });
+      }}
+      onClose={onClose}
+    />
+  );
+}
+
+function CloudLinkIssueDialog({ sessionKey, onClose }: { sessionKey: string; onClose: () => void }) {
+  const [title, setTitle] = useState<string | null>(null);
+  const parsed = parseCloudWorkspaceKey(sessionKey);
+  useEffect(() => {
+    let active = true;
+    if (!parsed?.sessionId) {
+      setTitle("Untitled session");
+      return;
+    }
+    void Promise.all([import("@/lib/cloudSessions"), import("@/lib/cloudCatalog")]).then(([cs, cc]) => {
+      if (!active) return;
+      const fromLive = cs.liveCloudSessionList(parsed.orgId, parsed.workspaceId)?.find((entry) => entry.id === parsed.sessionId);
+      const fromCache = cc.getCloudCatalog().orgs[parsed.orgId]?.sessions[parsed.workspaceId]?.sessions.find((entry) => entry.id === parsed.sessionId);
+      setTitle(fromLive?.title ?? fromCache?.title ?? "Untitled session");
+    });
+    return () => { active = false; };
+  }, [parsed?.orgId, parsed?.workspaceId, parsed?.sessionId]);
+
+  if (!parsed?.sessionId || title === null) return null;
+  const remoteRoot = cloudWorkspaceRoot(parsed.orgId, parsed.workspaceId);
+  const placeholder = {
+    id: sessionKey,
+    title,
+    projectPath: remoteRoot,
+    cwd: remoteRoot,
+    branch: "",
+    tabs: [],
+    activeTab: "",
+    created: "",
+    modified: "",
+  } as unknown as SessionEntry;
+
+  return (
+    <LinkIssueDialog
+      session={placeholder}
+      onLink={async (issue) => {
+        const { connectedCloudClient } = await import("@/lib/cloudConnections");
+        const client = connectedCloudClient(cloudWorkspaceKey(parsed.orgId, parsed.workspaceId));
+        if (!client) throw new Error("Connect to this VM to link an issue.");
+        if (!client.hasCapability("session/7")) {
+          throw new Error("Update this VM's runtime to link issues.");
+        }
+        if (issue.provider !== "github" && issue.provider !== "linear" && issue.provider !== "jira") {
+          throw new Error("Unsupported issue provider.");
+        }
+        await client.linkSessionIssue(parsed.sessionId!, { ...issue, provider: issue.provider });
+      }}
+      onClose={onClose}
+    />
   );
 }
 
@@ -233,7 +354,7 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
         {running && <p role="status" className="mt-3 text-xs text-warning">An agent is working in this chat. Moving stops it; it resumes the same conversation in the project when you open the tab.</p>}
         {!running && session.tabs.length > 0 && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Its agents restart in the project and resume the same conversation. If an agent cannot resume there, the history stays in the tab and “Continue in New Session…” carries it on.
+            Its agents restart in the project and resume the same conversation. If an agent cannot resume there, the history stays in the tab and “Continue in a new session…” carries it on.
           </p>
         )}
         {scratch && scratch.files > 0 && (

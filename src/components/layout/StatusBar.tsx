@@ -1,10 +1,10 @@
+import { StateWord } from "@/components/ui/page";
 import { thisComputer } from "@/lib/platform";
 import { returnFocusAfterKeyboardOnly } from "@/lib/focusReturn";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { BarChart3, ChevronRight, Cpu, History, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { ChevronRight, Cpu, History, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -122,10 +122,9 @@ export function StatusBar({
               <WithTooltip label={keepAwake.reasons.length ? `Keeping awake — ${keepAwake.reasons.join("; ")}` : `Keeping ${thisComputer} awake`}>
                 <span
                   data-testid="status-keeping-awake"
-                  className="tx-status-pill tx-pill-success h-5 text-xs"
+                  className="flex h-5 items-center"
                 >
-                  <span aria-hidden className="size-1.5 rounded-full bg-add" />
-                  {tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}
+                  <StateWord tone="done">{tier !== "icon" ? "Keeping awake" : <span className="sr-only">Keeping awake</span>}</StateWord>
                 </span>
               </WithTooltip>
             ) : null}
@@ -253,6 +252,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
             type="button"
             className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             aria-label={`${resources.agentCount} live agents using ${formatBytes(resources.rssBytes)}`}
+            title={narrow ? `${resources.agentCount} ${resources.agentCount === 1 ? "agent" : "agents"} using ${formatBytes(resources.rssBytes)}` : undefined}
           >
             <span className="tabular-nums">{resources.agentCount} {resources.agentCount === 1 ? "agent" : "agents"}</span>
             {resources.orphanCount > 0 ? <span className="text-warning tabular-nums">({resources.orphanCount})</span> : null}
@@ -287,22 +287,22 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
 
             <div className="mb-2.5 grid grid-cols-3 divide-x divide-hairline overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
               <div className="px-2.5 py-2">
-                <div className="text-3xs uppercase tracking-wider text-faint">Agents</div>
+                <div className="text-3xs text-faint">Agents</div>
                 <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{resources.agentCount}</div>
               </div>
               <WithTooltip label="CPU can exceed 100% when work spans more than one core.">
                 <div className="px-2.5 py-2">
-                  <div className="text-3xs uppercase tracking-wider text-faint">CPU</div>
+                  <div className="text-3xs text-faint">CPU</div>
                   <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatCpu(resourceSample?.totalCpuPercent ?? null)}</div>
                 </div>
               </WithTooltip>
               <div className="px-2.5 py-2">
-                <div className="text-3xs uppercase tracking-wider text-faint">Σ RSS</div>
+                <div className="text-3xs text-faint">Σ RSS</div>
                 <div className="mt-0.5 text-xs font-medium tabular-nums text-foreground">{formatBytes(resourceSample?.totalRssBytes ?? null)}</div>
               </div>
             </div>
 
-            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-3xs uppercase tracking-wide text-faint">
+            <div className="grid grid-cols-[1fr_48px_62px_24px] gap-2 border-b border-hairline px-2 pb-1 text-3xs text-faint">
               <span>Process</span><span className="text-right">CPU</span><span className="text-right">RSS</span><span />
             </div>
             <div className="min-h-0 max-h-[420px] flex-1 overflow-y-auto py-1 scrollbar-thin">
@@ -377,7 +377,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
               </span>
               <span>{resourceSample?.host.cores ?? "—"} cores</span>
             </div>
-            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
+            {error ? <div className="mt-2 flex items-start gap-1.5 rounded-control px-2.5 py-1.5 text-2xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border"><TriangleAlert className="mt-px size-3 shrink-0" /> {error}</div> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
@@ -685,33 +685,13 @@ function formatCreditBalance(balance: string): string {
 
 interface UsageClusterProps {
   tier: StatusTier;
-  variant?: "status-bar" | "sidebar-icon";
   onOpenAgentSettings?: () => void;
   onOpenUsageDetails?: () => void;
 }
 
-/** Compact Usage icon button for the left sidebar footer strip, opening the full Usage popover. */
-export function SidebarUsageButton({
-  onOpenAgentSettings,
-  onOpenUsageDetails,
-}: {
-  onOpenAgentSettings?: () => void;
-  onOpenUsageDetails?: () => void;
-}) {
-  return (
-    <UsageCluster
-      tier="icon"
-      variant="sidebar-icon"
-      onOpenAgentSettings={onOpenAgentSettings}
-      onOpenUsageDetails={onOpenUsageDetails}
-    />
-  );
-}
-
-function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
+function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
   const { settings, usage, usageRefreshing, usageError } = useStatus();
   const showAntigravityClaudeGpt = useExperimentalSettings()?.antigravityClaudeGptLimits === true;
-  const keymap = useKeymap();
   const [open, setOpen] = useState(false);
   const [detailAgent, setDetailAgent] = useState<UsageAgent | null>(null);
   const [detailSide, setDetailSide] = useState<"left" | "right">("right");
@@ -767,8 +747,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [detailOpen]);
-  const isSidebarIcon = variant === "sidebar-icon";
-  if (!isSidebarIcon && (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent))))) return null;
+  if (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent)))) return null;
 
   const groups = AGENTS.flatMap((agent) => {
     const agentWindows = windows.filter((window) => window.agent === agent);
@@ -780,11 +759,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
       const reset = effectiveReset(window, now);
       return `${agentName(agent)} ${windowLabel(window)} ${Math.round(shownPercent(window, settings.percent))}% ${settings.percent}${usageExpired(window, now) ? ", window expired; awaiting update" : reset == null ? "" : `, resets ${formatResetCountdown(reset, now, "")}`}`;
     })).join("; ")
-    : isSidebarIcon ? "Usage & quota" : "Usage unavailable";
-  const primaryWindow = groups[0]?.tightest ?? null;
-  const isErrorTone = usageError != null || (primaryWindow != null && !usageStale(primaryWindow, now) && primaryWindow.usedPercent >= 80);
-  const isWarningTone = !isErrorTone && primaryWindow != null && !usageStale(primaryWindow, now) && primaryWindow.usedPercent >= 60;
-  const statsKeyShortcuts = keymap["app.stats"].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined;
+    : "Usage unavailable";
   const detailGroup = groups.find(({ agent }) => agent === detailAgent) ?? null;
   // Claude's notice also explains an empty popover; Codex's and Antigravity's only matter beside their windows.
   const notices: Array<RefreshNotice & { key: string }> = usageError
@@ -823,30 +798,6 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
         if (!nextOpen) setDetailAgent(null);
       }}
     >
-      {isSidebarIcon ? (
-        <WithTooltip label="Usage & quota" shortcut="app.stats" side="top">
-          <PopoverPrimitive.Trigger asChild>
-            <Button
-              variant="ghost"
-              aria-label={usageLabel}
-              aria-keyshortcuts={statsKeyShortcuts}
-              data-testid="sidebar-footer-usage"
-              data-usage-tone={isErrorTone ? "error" : isWarningTone ? "warning" : "normal"}
-              className={cn(
-                "h-7 shrink-0 gap-1 rounded-md px-2 text-xs font-medium tabular-nums focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5",
-                isErrorTone
-                  ? "bg-pill-error-bg text-pill-error-fg ring-1 ring-inset ring-pill-error-border hover:bg-pill-error-bg"
-                  : isWarningTone
-                    ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border hover:bg-pill-waiting-bg"
-                    : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-              )}
-            >
-              {usageError && !primaryWindow ? <TriangleAlert /> : <BarChart3 />}
-              <span>{primaryWindow ? `${Math.round(shownPercent(primaryWindow, settings.percent))}%` : "Usage"}</span>
-            </Button>
-          </PopoverPrimitive.Trigger>
-        </WithTooltip>
-      ) : (
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
@@ -903,7 +854,6 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
           )}
         </button>
       </PopoverPrimitive.Trigger>
-      )}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content onCloseAutoFocus={returnFocusAfterKeyboardOnly}
           side="top"
@@ -995,7 +945,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                         <AgentMark id={agent} className="size-3.5 shrink-0" decorative brand />
                         <span className="text-xs font-medium text-foreground">{agentName(agent)}</span>
                         {lastKnown ? (
-                          <span className="tx-status-pill tx-pill-neutral text-2xs" title="These numbers are from the last successful refresh">
+                          <span className="text-xs text-faint" title="These numbers are from the last successful refresh">
                             Last known
                           </span>
                         ) : null}
@@ -1053,7 +1003,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
             >
               <History className="size-3.5" />
-              <span>Open Stats &amp; Usage</span>
+              <span>Open usage</span>
             </button>
             <span className="ml-auto text-2xs text-faint">Status bar</span>
             <Segmented
@@ -1097,7 +1047,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
             This uses one rate-limit reset and immediately resets every eligible Codex usage window.
           </DialogDescription>
         </DialogHeader>
-        {resetError ? <div role="alert" className="rounded-control bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
+        {resetError ? <div role="alert" className="rounded-control px-3 py-2 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{resetError}</div> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setResetConfirmOpen(false)} disabled={resetting}>Cancel</Button>
           <Button onClick={() => void confirmReset()} disabled={resetting}>
@@ -1175,8 +1125,8 @@ function AgentUsageDetail({
           return (
             <div key={window.key}>
               <div className="mb-1.5 text-xs font-medium">{detailWindowLabel(window)}</div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-hairline-strong">
-                <div className={cn("h-full rounded-full", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
+              <div className="h-1.5 overflow-hidden rounded-[8px] bg-hairline-strong">
+                <div className={cn("h-full rounded-[8px]", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
               </div>
               <div className="mt-1 flex items-center justify-between gap-3 text-2xs tabular-nums text-muted-foreground">
                 <span>{shown}% {percent}{usageStale(window, now) ? " (last known)" : ""}</span>

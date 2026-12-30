@@ -56,6 +56,8 @@ const STOP_SIGNAL_EXIT = /^provider exited \((?:129|130|143)\)(?::|$)/;
 
 /** How the cloud runtime's "this turn ended with the restart" notice begins (src-tauri `cloud_agents`). */
 const RUNTIME_RESTARTED_NOTICE = "The workspace runtime restarted";
+/** How the line a stopped session ends with begins: `SESSION_CLOSED_MESSAGE` in src-tauri/src/recovery.rs. */
+const SESSION_CLOSED_NOTICE = "Session closed.";
 
 /**
  * How Claude Code begins a compaction's summary. Logs from before #524 hold
@@ -253,6 +255,15 @@ export function questionAnswers(questions: readonly Question[], chosen: Question
   return answers;
 }
 
+/**
+ * The message a late answer goes to the agent as: its tool call is over, so the answer has to name the question.
+ * `answers` is what {@link questionAnswers} makes of the card.
+ */
+export function lateAnswer(answers: Readonly<Record<string, string>>): string {
+  const given = Object.entries(answers).map(([question, answer]) => `“${question}”: ${answer}`);
+  return given.length === 1 ? `My answer to your earlier question ${given[0]}` : `My answers to your earlier questions:\n${given.map((line) => `- ${line}`).join("\n")}`;
+}
+
 /** A question card's label. */
 export function questionsLabel(count: number): string {
   return count > 1 ? `${count} questions` : "Question";
@@ -262,6 +273,11 @@ export interface Transcript {
   goal?: Goal;
   turns: Turn[];
   pendingAsks: PendingAsk[];
+  /**
+   * The last question the agent stopped waiting for: nobody answered in time, or a restart ended its wait. Nobody
+   * wrote since, so an answer still helps, as a message ({@link lateAnswer}). Never a permission: one that lapsed is a no.
+   */
+  lateQuestion?: PendingAsk;
   tasks: BackgroundTask[];
   contextUsed?: number;
   contextMax?: number;
@@ -301,6 +317,101 @@ export function withoutAuthorBrief(text: string): string {
     if (end < 0) return rest || text;
     rest = [rest.slice(0, start).trimEnd(), rest.slice(end + AUTHOR_BRIEF_END.length).trim()].filter(Boolean).join("\n\n");
   }
+}
+
+const STATUS_FENCE = "terminalx-status";
+
+function trimBlankBoundaryLines(lines: string[], trimStart: boolean, trimEnd: boolean): string[] {
+  let start = 0;
+  let end = lines.length;
+  if (trimStart) {
+    while (start < end && lines[start].trim() === "") start++;
+  }
+  if (trimEnd) {
+    while (end > start && lines[end - 1].trim() === "") end--;
+  }
+  return lines.slice(start, end);
+}
+
+/**
+ * Hide Autopilot's `terminalx-status` reply block from chat display, matching
+ * how `withoutAuthorBrief` hides its prompt instructions. A status block quoted
+ * inside another fenced block or indented code block is left alone. While
+ * `streaming`, a trailing fence line that could still become `terminalx-status`
+ * is withheld so the block never flickers into view.
+ */
+export function withoutStatusBlock(text: string, options?: { streaming?: boolean }): string {
+  if (!text.includes("```")) return text;
+  const streaming = options?.streaming === true;
+  if (!streaming && !/terminalx-status/i.test(text)) return text;
+
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split("\n");
+  const segments: string[][] = [];
+  let current: string[] = [];
+  let inOther: { char: string; len: number } | null = null;
+  let inStatusLen = 0;
+  let removed = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+
+    if (inStatusLen > 0) {
+      const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
+      if (close && close[1].length >= inStatusLen) inStatusLen = 0;
+      continue;
+    }
+
+    if (inOther) {
+      current.push(line);
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === inOther.char && close[1].length >= inOther.len) {
+        inOther = null;
+      }
+      continue;
+    }
+
+    const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+    if (open) {
+      const marker = open[1];
+      // CommonMark §4.5: a backtick code fence's info string cannot contain backticks,
+      // so a line starting with a triple-backtick inline code span is prose, not a fence.
+      if (marker[0] === "`" && open[2].includes("`")) {
+        current.push(line);
+        continue;
+      }
+      const info = open[2].trim();
+      if (marker[0] === "`") {
+        const lower = info.toLowerCase();
+        if (lower === STATUS_FENCE) {
+          inStatusLen = marker.length;
+          removed = true;
+          segments.push(current);
+          current = [];
+          continue;
+        }
+        if (streaming && i === lines.length - 1 && (lower === "" || STATUS_FENCE.startsWith(lower))) {
+          removed = true;
+          segments.push(current);
+          current = [];
+          break;
+        }
+      }
+      inOther = { char: marker[0], len: marker.length };
+    }
+    current.push(line);
+  }
+
+  if (!removed) return text;
+  segments.push(current);
+
+  const cleaned: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const trimmed = trimBlankBoundaryLines(segments[i], i > 0, i < segments.length - 1);
+    if (trimmed.length > 0) cleaned.push(trimmed.join(eol));
+  }
+  return cleaned.join(`${eol}${eol}`);
 }
 
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";
@@ -536,6 +647,7 @@ export class TranscriptReducer {
   private readonly versions = new Map<Turn, number>();
   private readonly shown = new Map<Turn, Shown>();
   private asksVersion = 0;
+  private lateQuestion: PendingAsk | undefined;
   private pendingAsks: { version: number; asks: PendingAsk[] } | null = null;
   private last: { version: number; live: boolean; transcript: Transcript } | null = null;
 
@@ -671,6 +783,7 @@ export class TranscriptReducer {
         // Queued card that nothing clears, after the agent has answered it.
         if (this.messageSeqs.has(event.seq)) break;
         this.messageSeqs.add(event.seq);
+        this.lateQuestion = undefined;
         // Only Claude Code's own record of a `!` command, which names nobody:
         // a message someone sent is drawn as theirs, whatever it holds.
         const shell = event.harness === "claude" && !author ? shellRecord(visibleUserText(payload.text)) : null;
@@ -808,7 +921,8 @@ export class TranscriptReducer {
       case "assistant_text": {
         const turn = this.ensureTurn(event);
         if (!event.subagent && this.workingSince === undefined && Number.isFinite(eventAt)) this.workingSince = eventAt;
-        if (payload.text.trim()) turn.work.push({ kind: "text", text: payload.text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+        const text = withoutStatusBlock(payload.text);
+        if (text.trim()) turn.work.push({ kind: "text", text, key: `a${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         this.modelRequestOpen = false;
         break;
       }
@@ -956,11 +1070,12 @@ export class TranscriptReducer {
         // The exit wrote its error just before the turn's end; earlier errors in the turn are its own.
         if (stopped && turn.work.at(-1)?.kind === "error") turn.work = turn.work.slice(0, -1);
         turn.completed = { seq: event.seq, status: done.status, durationMs: done.durationMs, ts: event.ts, head: done.head };
+        const finalText = done.finalText ? withoutStatusBlock(done.finalText) : undefined;
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
-        if (done.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== done.finalText.trim()))) {
+        if (finalText && finalText.trim() && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== finalText.trim()))) {
           // A stopped turn's last words are its answer so far, shown like any reply; only an error keeps them apart.
-          if (done.status !== "ok" && done.status !== "aborted") turn.finalText = done.finalText;
-          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: done.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+          if (done.status !== "ok" && done.status !== "aborted") turn.finalText = finalText;
+          else if (done.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         }
         if (done.status !== "ok" && done.detail) turn.detail = done.detail;
         if (done.usage) {
@@ -1001,6 +1116,7 @@ export class TranscriptReducer {
       case "questions_asked":
         if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
+        this.lateQuestion = undefined;
         this.asksVersion++;
         break;
       case "permission_decided": {
@@ -1009,6 +1125,8 @@ export class TranscriptReducer {
         const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
         const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
+        // A secret goes into the field that asked for it, never into a message.
+        if (lapsed && prev?.kind === "questions" && prev.questions?.length && !prev.questions.some((question) => question.secret)) this.lateQuestion = prev;
         if (this.current && (!payload.automatic || lapsed)) {
           const prevInput = prev?.input && typeof prev.input === "object" ? (prev.input as Record<string, unknown>) : null;
           const detail = prev?.kind === "permission"
@@ -1203,12 +1321,14 @@ export class TranscriptReducer {
             // Ignore malformed optional usage metadata.
           }
         } else if (!payload.text.startsWith("tool_pending:")) {
-          // A cloud runtime that restarted several times says so each time;
-          // back to back, that notice is shown once. Every other notice,
-          // local sessions' included, is shown as often as it was said.
+          // A cloud runtime that restarted several times says so each time,
+          // and older apps wrote a session's closing again for every stop
+          // asked for since: back to back, either is shown once. Every other
+          // notice is shown as often as it was said.
           const turn = this.ensureTurn(event);
           const last = turn.work[turn.work.length - 1];
-          if (payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) && last?.kind === "status" && last.text === payload.text) break;
+          const saidOnce = payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) || payload.text.startsWith(SESSION_CLOSED_NOTICE);
+          if (saidOnce && last?.kind === "status" && last.text === payload.text) break;
           turn.work.push({ kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
         }
         break;
@@ -1328,6 +1448,7 @@ export class TranscriptReducer {
       goal: this.goal,
       turns,
       pendingAsks: this.pendingAsks.asks,
+      ...(this.lateQuestion ? { lateQuestion: this.lateQuestion } : {}),
       tasks: this.tasks,
       contextUsed: this.contextUsed,
       contextMax: this.contextMax,
@@ -1400,8 +1521,17 @@ export class ConversationView {
   private talkedView: ReadonlySet<string | null> = new Set();
   private reducer: TranscriptReducer;
 
-  /** `whole`: every event of the log is this conversation's, markers or not (a cloud tab's log, as `buildTranscript` reads it). */
-  constructor(readonly conversation: string | null, readonly compactionContinuityKnown: boolean, readonly whole = false) {
+  /**
+   * `whole`: every event of the log is this conversation's, markers or not (a cloud tab's log, as `buildTranscript` reads it).
+   * `initialConversation`: conversation active immediately before `events[0]` on a tail-loaded slice whose `Payload::Conversation` marker predates the loaded window.
+   */
+  constructor(
+    readonly conversation: string | null,
+    readonly compactionContinuityKnown: boolean,
+    readonly whole = false,
+    readonly initialConversation: string | null = null,
+  ) {
+    this.under = initialConversation;
     this.reducer = this.fresh();
   }
 
@@ -1456,7 +1586,7 @@ export class ConversationView {
       this.source = events;
       this.consumed = 0;
       this.usageReplacementVersion = meta?.version ?? 0;
-      this.under = null;
+      this.under = this.initialConversation;
       this.own = [];
       this.ownView = [];
       this.talked = new Set();

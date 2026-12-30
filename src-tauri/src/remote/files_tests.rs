@@ -357,6 +357,42 @@ async fn a_change_in_the_workspace_is_notified_without_staging_temporaries() {
     assert!(seen.iter().all(|path| !is_staging_name(path)), "{seen:?}");
 }
 
+/// A paired computer answers a change by looking again: at the folder, at the
+/// file it has open, at what git says. Were its looking announced as a change,
+/// the two would go on for as long as the file tree is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_at_the_workspace_is_not_announced_as_a_change() {
+    let f = fixture();
+    std::fs::create_dir(f.root.join("src")).unwrap();
+    std::fs::write(f.root.join("src/main.rs"), "fn main() {}").unwrap();
+    crate::git::run(&f.root, &["init", "-q"]).unwrap();
+    let (manager, mut events) = peer(&f.rpc, "device-a", Authority::Manage).await;
+    call(&f.rpc, &manager, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["fs/1", "git/1"] })).await.unwrap();
+    call(&f.rpc, &manager, "fs.watch", json!({})).await.unwrap();
+    let questions = [("fs.list", json!({ "path": "src" })), ("fs.stat", json!({ "path": "src/main.rs" })), ("fs.read", json!({ "path": "src/main.rs" })), ("git.status", json!({}))];
+    // What was written before the watch began may still arrive: late on macOS,
+    // and on Windows with the first opening of the folder it was written in.
+    for (method, params) in &questions {
+        call(&f.rpc, &manager, method, params.clone()).await.unwrap();
+    }
+    let mut late = 0;
+    while tokio::time::timeout(std::time::Duration::from_secs(1), events.recv()).await.is_ok() {
+        late += 1;
+        assert!(late < 30, "it does not become quiet, though nobody asks");
+    }
+    // Whatever looking brings now, it brings each time: twenty more, all silent.
+    for _ in 0..20 {
+        for (method, params) in &questions {
+            call(&f.rpc, &manager, method, params.clone()).await.unwrap();
+        }
+    }
+    let said = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv()).await;
+    assert!(said.is_err(), "looking was announced: {said:?}");
+    std::fs::write(f.root.join("src/main.rs"), "fn main() { }").unwrap();
+    let said = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await.expect("a change is announced").unwrap();
+    assert_eq!(said["event"], "fs.changed");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_to_an_ancestor_lists_under_the_path_asked_for() {
@@ -412,4 +448,35 @@ async fn stat_hashes_a_large_file_only_when_asked() {
     assert!(call(&f.rpc, &peer, "fs.stat", json!({ "path": "large.bin" })).await.unwrap().get("etag").is_none());
     let asked = call(&f.rpc, &peer, "fs.stat", json!({ "path": "large.bin", "etag": true })).await.unwrap();
     assert_eq!(asked["etag"], etag(&content));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_ranges_allow_large_seekable_files_without_hashing_or_changing_editor_limits() {
+    let f = fixture();
+    let (viewer, _events) = peer(&f.rpc, "media-viewer", Authority::Participate).await;
+    let path = f.root.join("long.mp4");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.set_len(MAX_FILE_BYTES + 1024).unwrap();
+    file.seek(SeekFrom::End(-4)).unwrap();
+    file.write_all(b"tail").unwrap();
+    let first = call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "length": 256 * 1024 })).await.unwrap();
+    assert_eq!(first["size"], MAX_FILE_BYTES + 1024);
+    assert_eq!(STANDARD.decode(first["dataB64"].as_str().unwrap()).unwrap().len(), 256 * 1024);
+    assert!(first.get("etag").is_none(), "streaming reads never hash the complete file");
+    assert_eq!(first["eof"], false);
+    let tail = call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "offset": MAX_FILE_BYTES + 1020, "version": first["version"], "length": 4 })).await.unwrap();
+    assert_eq!(STANDARD.decode(tail["dataB64"].as_str().unwrap()).unwrap(), b"tail");
+    assert_eq!(tail["eof"], true);
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4" })).await.unwrap_err(), "too_large");
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "../long.mp4", "mediaRange": true })).await.unwrap_err(), "path_forbidden");
+    std::fs::write(f.root.join("notes.txt"), "notes").unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "notes.txt", "mediaRange": true })).await.unwrap_err(), "invalid_params");
+    file.set_len(MAX_FILE_BYTES + 2048).unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true, "version": first["version"] })).await.unwrap_err(), "conflict");
+    file.set_len(MAX_MEDIA_BYTES + 1).unwrap();
+    assert_eq!(call(&f.rpc, &viewer, "fs.read", json!({ "path": "long.mp4", "mediaRange": true })).await.unwrap_err(), "too_large");
+    std::fs::write(f.root.join("sound.mp3"), b"ID3audio").unwrap();
+    let audio = call(&f.rpc, &viewer, "fs.read", json!({ "path": "sound.mp3", "mediaRange": true })).await.unwrap();
+    assert_eq!(audio["mediaType"], "audio/mpeg");
+    assert!(audio.get("etag").is_none());
 }

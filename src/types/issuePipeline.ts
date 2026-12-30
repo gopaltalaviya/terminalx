@@ -82,6 +82,8 @@ export interface CiFixStop {
   commit?: string | null;
   /** What a person can do about it, the main thing first. */
   actions?: string[];
+  /** What the checks themselves blame where it is nothing in the code: billing, an outage, a rate limit. */
+  cause?: string | null;
 }
 
 /** One fix of a failed check: what it was for, and what came of it. */
@@ -136,6 +138,10 @@ export interface IssuePipeline {
   fixChecks?: boolean;
   ciFix?: CiFix | null;
   resolutions?: number;
+  /** Conflict resolver tab for this pipeline, when one was opened. */
+  resolver?: PipelineSessionRef | null;
+  /** Active conflict-resolution reservation holding this checkout until the resolver finishes. */
+  resolution?: { head: string; base: string; baseCommit: string; waitingSince?: string | null } | null;
   /** Carried by a cloud workspace's runtime, which stops at Ready to merge: the merge is made here, with the reader's own `gh`. */
   cloud?: boolean;
   /** Where a cloud workspace's pipeline is, as this desktop placed it; absent for one on this computer. */
@@ -160,6 +166,12 @@ export interface IssuePipeline {
   movedReviews?: number;
   /** The branch moved during a review and is waited on to hold still before the reviewer reads it again (#1018). */
   headWait?: { reviewed: string; head: string; stillSince: string; since: string } | null;
+  /** The passed review whose small findings went to the author before the merge. */
+  mendedRound?: number;
+  /** Somebody wrote to the author meanwhile: its silence no longer sends the reviewed commit on. */
+  personSpoke?: boolean;
+  /** The issue opened for the small findings the merge left open. */
+  followUp?: { identifier: string; url: string; findings: number } | null;
   verdict?: PipelineVerdict | null;
   /** Author-reported local failures, pinned to commits until explicitly passed. */
   failedLocalChecks?: string[];
@@ -171,11 +183,25 @@ export interface IssuePipeline {
   /** The checks the merge waits on or stopped on, as last read; absent when it is neither or they could not be read (#881). */
   checks?: PipelineChecks | null;
   merged?: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" } | null;
+  /** The pull requests of this branch merged before `pr`, the oldest first: the run went on with another one. Everything else here is about `pr`. */
+  earlier?: EarlierPullRequest[];
   /** Conversations told the pipeline ended while in a turn; each one's agent is stopped when that turn ends. */
   releasing?: PipelineSessionRef[];
   events: PipelineEvent[];
   created: string;
   modified: string;
+}
+
+/** A pull request the run carried to its merge before its branch went on with another one. */
+export interface EarlierPullRequest {
+  pr: NonNullable<IssuePipeline["pr"]>;
+  merged: NonNullable<IssuePipeline["merged"]>;
+  rounds: number;
+  verdict?: PipelineVerdict | null;
+  summary?: string | null;
+  followUp?: IssuePipeline["followUp"];
+  /** What Auto would have done with it, for a run in Trial. */
+  trialDecisions?: PipelineTrialDecision[];
 }
 
 /** The checks on a pull request's head while its merge waits on them, or after one failed or they ran out of time. */
@@ -229,6 +255,9 @@ export interface StartedIssuePipeline {
   authorBrief: string | null;
 }
 
+/** Fixed once before the merge, written into an issue after it, or left in the review. */
+export type SmallFindings = "mend" | "ticket" | "leave";
+
 /** A project's issue pipeline; stored with the project by the Rust side. */
 export interface IssuePipelineSettings {
   enabled: boolean;
@@ -246,6 +275,8 @@ export interface IssuePipelineSettings {
   resolveConflicts?: boolean;
   /** Sending failed checks to the author without being asked. Absent where the engine cannot (`canFixChecks`). */
   fixChecks?: { enabled: boolean; maxRounds: number; rerunFirst: boolean };
+  /** What becomes of findings too small to hold a merge. Absent where the engine cannot (`canChooseSmallFindings`). */
+  smallFindings?: SmallFindings;
   maxResolutions?: number;
   /** A person merges whatever the switch says. */
   requirePerson: boolean;

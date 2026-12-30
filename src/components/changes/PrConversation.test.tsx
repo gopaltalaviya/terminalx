@@ -57,7 +57,7 @@ it("requests, re-requests and removes reviewers by refreshing only the conversat
   fireEvent.click(await screen.findByRole("button", { name: "Request ben" }));
   await screen.findByRole("button", { name: "Remove reviewer ben" });
   expect(screen.queryByRole("button", { name: "Request author" })).toBeNull();
-  expect(screen.getByText("0 approved · 1 waiting · 2 unresolved")).toBeTruthy();
+  expect(screen.getByText("1 waiting · 2 unresolved")).toBeTruthy();
 });
 
 it("shows reviewers with avatars, names, states and ages, and the review summary", async () => {
@@ -288,5 +288,12 @@ describe("visibility and late responses", () => {
     await screen.findByRole("button", { name: "Request ben" });
     await act(async () => finish(["alice"]));
     expect(within(screen.getByRole("list", { name: "Reviewer search results" })).queryByText("alice")).toBeNull();
+  });
+
+  it("D6: keeps PR Approve explicitly disabled on cloud PRs even when writable and viewer is not the author", async () => {
+    source = { ...source, cloud: true, canWrite: true };
+    render(view());
+    await screen.findByText(/2 unresolved/);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 });

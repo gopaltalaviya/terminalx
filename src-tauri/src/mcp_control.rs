@@ -12,6 +12,10 @@ use crate::control::{ControlError, ControlService};
 use crate::store::index;
 use crate::store::review_comments::{self, Action};
 
+/// Said to an agent that is in no swarm on this computer. It may still work for one: the worker of a swarm led from
+/// another computer is known only there, and starting a swarm here would leave its own without an answer.
+const NOT_IN_A_SWARM_HERE: &str = "This tab is in no swarm led from this computer. If your task came from a swarm on another computer, its messages reach you in this chat by themselves and your answer goes back: just answer here. Only to lead a swarm of your own, call manage_swarm(action='status').";
+
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 const MAX_TERMINAL_LINES: usize = 2000;
 const DEFAULT_TERMINAL_LINES: usize = 100;
@@ -37,14 +41,19 @@ fn question_outcome_reply(
         .get(question)
         .cloned()
         .or_else(|| answers.values().next().cloned());
-    json!({
+    let mut reply = json!({
         "question": question,
         "header": header,
         "status": status,
         "answer": answer,
         "answers": answers,
         "answered": status == "answered",
-    })
+    });
+    // The card stays there to be answered (`Transcript.lateQuestion`), so silence is no answer and no permission.
+    if status == "timed_out" {
+        reply["note"] = json!("Nobody has answered yet, and that is not a yes. The question stays open in the chat, and an answer will come as a message. Go on only with what does not depend on it, or say what you wait for and end your turn.");
+    }
+    reply
 }
 
 fn caller_field<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -1215,14 +1224,26 @@ impl ControlService {
                         let kept = killed.kept_worktree.as_ref().map(|path| {
                             format!("@{} may still be running, so its worktree was kept: {path}", killed.member.name)
                         });
+                        let kept = kept.or_else(|| {
+                            killed.still_running.as_ref().filter(|_| !killed.member.machine_target.kind.is_local()).map(|why| {
+                                let name = &killed.member.name;
+                                if killed.member.stop_pending {
+                                    format!("@{name} was taken off the swarm, but its agent may still be running on its device ({why}). It is stopped when that device connects again. If the device will not come back, kill @{name} again to forget it and free its name.")
+                                } else {
+                                    format!("@{name} is forgotten and its name is free, but its agent may still be running on its device ({why}). TerminalX will not stop it any more: stop it on that device.")
+                                }
+                            })
+                        });
                         let _ = mgr.record_host_tool_event(&swarm_id, kept.is_some(), kept.as_deref());
                         let mut answer = json!({
                             "swarmId": swarm_id,
                             "member": killed.member,
                             "swarmUrl": url,
                         });
-                        if let (Some(path), Some(note)) = (killed.kept_worktree, kept) {
+                        if let Some(path) = killed.kept_worktree {
                             answer["keptWorktree"] = json!(path);
+                        }
+                        if let Some(note) = kept {
                             answer["note"] = json!(note);
                         }
                         Ok(answer)
@@ -1379,9 +1400,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
         let text = params
             .get("text")
@@ -1446,9 +1465,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
         let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
         let limit = params
@@ -1492,9 +1509,7 @@ impl ControlService {
         let (swarm_id, member_name) = mgr
             .lookup_member_by_tab(session_id, tab_id)
             .ok_or_else(|| {
-                ControlError::not_found(
-                    "This tab is not a live member of any swarm. Call manage_swarm(action='status') first as coordinator.",
-                )
+                ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
         let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;
@@ -1664,6 +1679,8 @@ mod question_outcome_tests {
             let reply = question_outcome_reply("Ship it?", "Release", outcome);
             assert_eq!(reply["status"], status);
             assert_eq!(reply["answered"], false);
+            // Only a question that can still be answered says so.
+            assert_eq!(reply["note"].as_str().is_some_and(|note| note.contains("not a yes")), status == "timed_out");
         }
     }
 }

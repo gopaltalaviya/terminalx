@@ -5,7 +5,7 @@ import { ProjectRail, type SidebarVisibilityConfig } from "./ProjectRail";
 /** How narrow and how wide the sidebar can be dragged. */
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 560;
-export const SIDEBAR_DEFAULT = 268;
+export const SIDEBAR_DEFAULT = 280;
 export const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
 const KEY_STEP_LARGE = 40;

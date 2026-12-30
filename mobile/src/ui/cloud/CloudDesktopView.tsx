@@ -38,6 +38,7 @@ import {
 import type { CloudWorkspaceSession, CloudWorkspaceSnapshot } from "@mobile/cloud/workspace";
 import { keyboardAvoidingBehavior, useKeyboardShown } from "@mobile/ui/keyboard";
 import { Button, StatusDot } from "@mobile/ui/primitives";
+import { useTabBarInset } from "@mobile/ui/tab-bar-inset";
 import { useTheme } from "@mobile/ui/theme";
 import {
   buildCloudDesktopHtml,
@@ -196,8 +197,8 @@ const NAV_KEYS: ReadonlyArray<{ key: DesktopSpecialKey; label: string; a11y: str
   { key: "delete", label: "Del", a11y: "Delete" },
   { key: "home", label: "Home", a11y: "Home" },
   { key: "end", label: "End", a11y: "End" },
-  { key: "page-up", label: "PgUp", a11y: "Page Up" },
-  { key: "page-down", label: "PgDn", a11y: "Page Down" },
+  { key: "page-up", label: "PgUp", a11y: "Page up" },
+  { key: "page-down", label: "PgDn", a11y: "Page down" },
 ];
 
 const FUNCTION_KEYS: ReadonlyArray<{ key: DesktopSpecialKey; label: string }> = [
@@ -238,6 +239,7 @@ export function CloudDesktopView({
 }: CloudDesktopViewProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const tabBarInset = useTabBarInset();
   const keyboardShown = useKeyboardShown();
   const WebViewComponent = useMemo(() => resolveDomWebView(), []);
 
@@ -710,17 +712,17 @@ export function CloudDesktopView({
                 : "Connecting to cloud desktop…";
 
   const overlayDetail = failure === "setup"
-    ? "This workspace is installing the desktop environment. It will open automatically when ready."
+    ? "This VM is installing the desktop environment. It will open automatically when ready."
     : failure === "image"
-      ? "Switch to a workspace image with desktop support to view the live desktop."
+      ? "Switch to a VM image with desktop support to view the live desktop."
       : failure === "chrome"
-        ? "Chrome failed to start inside the workspace. Reconnect to restart the desktop."
+        ? "Chrome failed to start inside the VM. Reconnect to restart the desktop."
         : failure === "start"
           ? "The desktop session failed to start. Reconnect to try again."
           : failure === "access"
-            ? "Ask a workspace manager for access to view or control the cloud desktop."
+            ? "Ask a VM manager for access to view or control the cloud desktop."
             : !available
-              ? "This workspace runtime does not advertise cloud desktop support."
+              ? "This VM runtime does not advertise cloud desktop support."
               : canAutoReconnect
                 ? `Reconnecting automatically (${autoRetryIndex + 1}/${AUTO_RECONNECT_DELAYS_MS.length})…`
                 : lastError ?? (workspaceName ? `Waiting for ${workspaceName} desktop stream…` : "Waiting for desktop stream…");
@@ -729,7 +731,7 @@ export function CloudDesktopView({
   const showReconnectButton = available && state === "disconnected" && failure !== "image" && failure !== "setup";
   const showBusySpinner = (state === "connecting" && available && !failure) || failure === "setup";
 
-  const bottomPad = (keyboardShown ? 0 : insets.bottom) + 6;
+  const bottomPad = (keyboardShown ? 0 : Math.max(insets.bottom, tabBarInset)) + 6;
 
   return (
     <KeyboardAvoidingView
@@ -739,8 +741,8 @@ export function CloudDesktopView({
     >
       {/* Compact top control bar */}
       <View style={[styles.topBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.topBarScroll}>
-          <View testID="cloud-desktop-status" style={[styles.statusPill, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.topBarScroll}>
+          <View testID="cloud-desktop-status" style={[styles.statusPill]}>
             <StatusDot color={statusColor} />
             <Text style={[styles.pillText, { color: palette.ink }]}>{statusText}</Text>
             {state === "connected" && rttMs !== null ? (
@@ -856,7 +858,7 @@ export function CloudDesktopView({
           testID="cloud-desktop-quality-menu"
           style={[styles.subBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}
         >
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.subBarScroll}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.subBarScroll}>
             {QUALITY_OPTIONS.map((opt) => {
               const selected = qualityMode === opt.mode;
               return (
@@ -981,11 +983,11 @@ export function CloudDesktopView({
             style={[styles.overlay, { backgroundColor: "rgba(15, 17, 23, 0.9)" }]}
           >
             {showBusySpinner ? (
-              <ActivityIndicator size="small" color={palette.ink} />
+              <ActivityIndicator size="small" color="#f5f5f7" />
             ) : failure === "access" ? (
-              <Lock size={28} color={palette.muted} strokeWidth={1.7} />
+              <Lock size={28} color="#a1a1aa" strokeWidth={1.7} />
             ) : (
-              <Monitor size={28} color={palette.muted} strokeWidth={1.7} />
+              <Monitor size={28} color="#a1a1aa" strokeWidth={1.7} />
             )}
             <Text style={[styles.overlayTitle, { color: "#f5f5f7" }]}>{overlayTitle}</Text>
             <Text style={[styles.overlayDetail, { color: "#a1a1aa" }]}>{overlayDetail}</Text>
@@ -1026,7 +1028,7 @@ export function CloudDesktopView({
                     { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
                   ]}
                 />
-                <Pressable
+                <Pressable hitSlop={5}
                   testID="cloud-desktop-send-text"
                   accessibilityRole="button"
                   accessibilityLabel="Send text"
@@ -1042,9 +1044,9 @@ export function CloudDesktopView({
               </View>
 
               {/* Common desktop chords */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keyRow}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.keyRow}>
                 {CHORD_KEYS.map((item) => (
-                  <Pressable
+                  <Pressable hitSlop={7}
                     key={item.key}
                     testID={`cloud-desktop-key-${item.key}`}
                     accessibilityRole="button"
@@ -1058,9 +1060,9 @@ export function CloudDesktopView({
               </ScrollView>
 
               {/* Arrow & navigation keys + F1-F12 toggle */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keyRow}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.keyRow}>
                 {NAV_KEYS.map((item) => (
-                  <Pressable
+                  <Pressable hitSlop={7}
                     key={item.key}
                     testID={`cloud-desktop-key-${item.key}`}
                     accessibilityRole="button"
@@ -1071,7 +1073,7 @@ export function CloudDesktopView({
                     <Text style={[styles.keyText, { color: palette.ink }]}>{item.label}</Text>
                   </Pressable>
                 ))}
-                <Pressable
+                <Pressable hitSlop={7}
                   testID="cloud-desktop-fn-toggle"
                   accessibilityRole="button"
                   accessibilityLabel="Toggle function keys"
@@ -1091,10 +1093,11 @@ export function CloudDesktopView({
                   testID="cloud-desktop-fn-row"
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="always"
                   contentContainerStyle={styles.keyRow}
                 >
                   {FUNCTION_KEYS.map((item) => (
-                    <Pressable
+                    <Pressable hitSlop={7}
                       key={item.key}
                       testID={`cloud-desktop-key-${item.key}`}
                       accessibilityRole="button"
@@ -1111,8 +1114,8 @@ export function CloudDesktopView({
           ) : null}
 
           {/* Primary always-accessible 1-row quick hotkeys strip */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-            <Pressable
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.quickRow}>
+            <Pressable hitSlop={7}
               testID="cloud-desktop-drawer-toggle"
               accessibilityRole="button"
               accessibilityLabel={drawerOpen ? "Hide keyboard and hotkeys" : "Show keyboard and hotkeys"}
@@ -1132,7 +1135,7 @@ export function CloudDesktopView({
               )}
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-key-escape"
               accessibilityRole="button"
               accessibilityLabel="Escape"
@@ -1142,7 +1145,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: palette.ink }]}>Esc</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-key-super"
               accessibilityRole="button"
               accessibilityLabel="Windows or Command key"
@@ -1152,7 +1155,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: palette.ink }]}>⌘/Win</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-mod-ctrl"
               accessibilityRole="button"
               accessibilityLabel="Control modifier"
@@ -1166,7 +1169,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: modifiers.ctrl ? palette.page : palette.ink }]}>Ctrl</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-mod-alt"
               accessibilityRole="button"
               accessibilityLabel="Alt modifier"
@@ -1180,7 +1183,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: modifiers.alt ? palette.page : palette.ink }]}>Alt</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-mod-shift"
               accessibilityRole="button"
               accessibilityLabel="Shift modifier"
@@ -1194,10 +1197,10 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: modifiers.shift ? palette.page : palette.ink }]}>Shift</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-mod-super"
               accessibilityRole="button"
-              accessibilityLabel="Hold Command or Windows modifier"
+              accessibilityLabel="Hold command or Windows modifier"
               accessibilityState={{ selected: modifiers.super }}
               onPress={() => toggleModifier("super")}
               style={[
@@ -1208,7 +1211,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: modifiers.super ? palette.page : palette.ink }]}>Hold ⌘</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-key-tab"
               accessibilityRole="button"
               accessibilityLabel="Tab"
@@ -1218,7 +1221,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: palette.ink }]}>Tab</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-key-enter"
               accessibilityRole="button"
               accessibilityLabel="Enter"
@@ -1228,7 +1231,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: palette.ink }]}>↵</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-key-backspace"
               accessibilityRole="button"
               accessibilityLabel="Backspace"
@@ -1238,7 +1241,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: palette.ink }]}>⌫</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-right-click"
               accessibilityRole="button"
               accessibilityLabel="Right click on next tap"
@@ -1252,7 +1255,7 @@ export function CloudDesktopView({
               <Text style={[styles.keyText, { color: rightClickArmed ? palette.page : palette.ink }]}>R-Click</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={7}
               testID="cloud-desktop-paste"
               accessibilityRole="button"
               accessibilityLabel="Paste clipboard"
@@ -1264,12 +1267,12 @@ export function CloudDesktopView({
             </Pressable>
 
             {hasHeldModifier ? (
-              <Pressable
+              <Pressable hitSlop={7}
                 testID="cloud-desktop-release-mods"
                 accessibilityRole="button"
                 accessibilityLabel="Release modifiers"
                 onPress={releaseAllModifiers}
-                style={[styles.keyPill, { backgroundColor: `${palette.warning}22`, borderColor: palette.warning }]}
+                style={[styles.keyPill, { backgroundColor: "transparent", borderColor: palette.warning }]}
               >
                 <Text style={[styles.keyText, { color: palette.warning }]}>Release</Text>
               </Pressable>
@@ -1295,15 +1298,9 @@ const styles = StyleSheet.create({
     gap: 6,
     alignItems: "center",
   },
-  statusPill: {
-    flexDirection: "row",
+  statusPill: { flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 6 },
   zoomGroup: {
     flexDirection: "row",
     alignItems: "center",
@@ -1312,25 +1309,28 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   zoomBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    minHeight: 34,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
     alignItems: "center",
     justifyContent: "center",
   },
   zoomValueBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 5,
-    minWidth: 38,
+    minHeight: 34,
+    paddingHorizontal: 7,
+    paddingVertical: 6,
+    minWidth: 40,
     alignItems: "center",
     justifyContent: "center",
   },
   controlPill: {
+    minHeight: 34,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   pillText: {
@@ -1338,7 +1338,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   metaText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "500",
   },
   disabled: {
@@ -1363,13 +1363,10 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   qualityHint: {
-    fontSize: 11,
+    fontSize: 12,
     opacity: 0.78,
   },
-  resBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
+  resBadge: {  },
   noticeBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1399,7 +1396,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   agentSub: {
-    fontSize: 11,
+    fontSize: 12,
   },
   stage: {
     flex: 1,
@@ -1455,16 +1452,16 @@ const styles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 38,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
     fontSize: 13,
   },
   sendBtn: {
-    width: 34,
-    height: 34,
+    width: 38,
+    height: 38,
     borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
@@ -1480,8 +1477,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   keyPill: {
-    minHeight: 30,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 11,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",

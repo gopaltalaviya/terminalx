@@ -1,17 +1,19 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { Check, CheckCheck } from "lucide-react-native";
-import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
-import type { PendingAsk, QuestionChoices, Turn, WorkItem } from "@terminalx/portable/transcript";
+import { Check, CheckCheck, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
+import { COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
+import type { PendingAsk, QuestionChoices, ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import type { TurnCheckpointSummary } from "../data/host-api";
 import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
+import { agentNoteOf, askWords, isPlainTool } from "./asks";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
+import { textChunks } from "./markdown-blocks";
 import { LinkedText, linkedText } from "./LinkedText";
-import { deliveryNote, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
+import { deliveryNote, isArtifactPublishCall, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
 import { WorkGroup } from "./WorkGroup";
 import { TurnActivityFold } from "./TurnActivityFold";
 import { ShellBlock } from "./ShellBlock";
@@ -24,10 +26,14 @@ export interface TranscriptToolsContextValue {
   highlightQuery?: string;
   /** Row key currently focused by ChatFind prev/next navigation. */
   activeHitRowKey?: string | null;
+  /** Row key highlighted temporarily after a "Go to message" jump from the Artifacts tab. */
+  highlightedRowKey?: string | null;
   /** Map of prompt event `seq` -> turn checkpoint summary (PRO-631). */
   checkpointsBySeq?: ReadonlyMap<number, TurnCheckpointSummary>;
   /** Invoked when the user taps a turn's checkpoint badge. */
   onOpenCheckpoint?(checkpoint: TurnCheckpointSummary): void;
+  /** Invoked when the user taps Open on an in-chat `ArtifactPublishedCard`. */
+  onOpenArtifact?(ref: { slug: string; title?: string; version?: number }): void;
   /** Lazy worktree-confined host media preview loader (PRO-631). */
   mediaLoader?: MediaPreviewLoader | null;
 }
@@ -46,6 +52,11 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
   if (!needle) return false;
   if (row.kind === "prompt") return row.text.toLowerCase().includes(needle);
   if (row.kind === "markdown") return ("raw" in row.token && typeof row.token.raw === "string" ? row.token.raw : "").toLowerCase().includes(needle);
+  if (row.kind === "artifact_published") {
+    const input = (row.call.input && typeof row.call.input === "object" ? row.call.input : {}) as { title?: unknown; slug?: unknown };
+    const text = [typeof input.title === "string" ? input.title : "", typeof input.slug === "string" ? input.slug : ""].join(" ").toLowerCase();
+    return text.includes(needle);
+  }
   if (row.kind === "work" && "text" in row.item && typeof row.item.text === "string") return row.item.text.toLowerCase().includes(needle);
   return false;
 }
@@ -53,19 +64,45 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
 // How a conversation is drawn: the same cards for a session on a paired Mac
 // and for a tab of a cloud workspace.
 
+/** The most of a call that is drawn before the person asks for all of it: a whole file can be very long. */
+const SENT_AT_ONCE = 2_000;
+
+/**
+ * An agent waiting for approval, as a question: what it wants to do, the command or file it is about, and the
+ * answers in one row a thumb reaches, Allow last. What else the call carries is never left out: beside a command or
+ * something to read it is one tap away; for a change, or a tool only the agent knows, it is what is being approved
+ * and shows at once. A long one says how much of it is still to be read.
+ */
 export function PermissionCard({ ask, connected, answering, error, onRespond }: { ask: PendingAsk; connected: boolean; answering: boolean; error?: string; onRespond(optionId: string): void }) {
   const { palette } = useTheme();
+  const [all, setAll] = useState(false);
   const options = ask.kind === "permission" ? ask.options ?? [] : [];
-  const agentNote = askAgentNote(ask);
+  const agentNote = agentNoteOf(ask);
+  const words = askWords(ask);
+  const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
+  const open = all || !words.subject || !isPlainTool(ask.toolName);
+  const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
+  const allow = options.find((option) => option.kind === "allow_once") ?? null;
+  const deny = options.find((option) => option.kind === "deny") ?? null;
+  const others = options.filter((option) => option !== allow && option !== deny);
+  const off = !connected || answering;
   return <Card style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
-    <Text style={[styles.permissionLabel, { color: palette.warning }]}>Permission waiting</Text>
-    <LinkedText style={[styles.cardTitle, { color: palette.ink }]}>{ask.title ?? ask.toolName ?? "Permission request"}</LinkedText>
+    <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>Needs your approval</Text></View>
+    <Text accessibilityRole="header" style={[styles.cardTitle, { color: palette.ink }]}>{linkedText(words.question)}</Text>
+    {words.subject ? <View testID="permission-subject" style={[styles.askSubject, { borderColor: palette.border }]}><LinkedText style={[styles.monoSmall, { color: palette.ink }]}>{words.subject}</LinkedText></View> : null}
     {/* Why the card is up, in the desktop card's words (#775), apart from what the agent says of the call. */}
-    {ask.reason ? <Text testID="permission-reason" style={[styles.body, { color: palette.ink }]}>{ask.reason}</Text> : null}
-    {agentNote ? <Text testID="permission-agent-note" selectable style={[styles.body, { color: palette.muted }]}><Text style={styles.agentLabel}>Agent: </Text>{linkedText(agentNote)}</Text>
-      : ask.description ? <LinkedText style={[styles.body, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
-    {ask.input !== undefined ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{safeJson(ask.input)}</LinkedText> : null}
-    {options.length ? <View style={styles.permissionActions}>{options.map((option) => <Button key={option.id} label={option.label} kind={option.kind === "deny" ? "danger" : option.kind === "allow_once" ? "primary" : "secondary"} disabled={!connected || answering} onPress={() => onRespond(option.id)} style={styles.permissionAction} />)}</View> : <Text style={[styles.body, { color: palette.muted }]}>Answer this request from your computer.</Text>}
+    {ask.reason ? <Text testID="permission-reason" style={[styles.askNote, { color: palette.ink }]}>{ask.reason}</Text> : null}
+    {agentNote ? <Text testID="permission-agent-note" selectable style={[styles.askNote, { color: palette.muted }]}><Text style={styles.agentLabel}>Agent: </Text>{linkedText(agentNote)}</Text>
+      : ask.description ? <LinkedText style={[styles.askNote, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
+    {sent && open ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{left ? `${sent.slice(0, SENT_AT_ONCE)}…` : sent}</LinkedText> : null}
+    {sent && (!open || left) ? <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>{open ? `Show the rest, ${left.toLocaleString("en-US")} more characters` : "Show everything it sends"}</Text></Pressable> : null}
+    {options.length ? <View style={styles.answers}>
+      {allow || deny ? <View style={styles.permissionActions}>
+        {deny ? <Button label={deny.label} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.permissionAction} /> : null}
+        {allow ? <Button label={allow.label} disabled={off} onPress={() => onRespond(allow.id)} style={styles.permissionAction} /> : null}
+      </View> : null}
+      {others.map((option) => <Button key={option.id} label={option.label} kind={allow ? "plain" : "secondary"} disabled={off} onPress={() => onRespond(option.id)} />)}
+    </View> : <Text style={[styles.askNote, { color: palette.muted }]}>Answer this request from your computer.</Text>}
     {!connected ? <Text style={[styles.permissionHint, { color: palette.warning }]}>Reconnect before answering.</Text> : null}
     {error ? <LinkedText style={[styles.permissionHint, { color: palette.danger }]}>{`${error} The request may have lapsed; check your computer.`}</LinkedText> : null}
   </Card>;
@@ -99,16 +136,18 @@ export function refusalSentence(message: string): string {
  * - `readOnly` says why this reader may not answer at all (a viewer, or a Mac
  *   too old to take an answer): the question and its options are shown, with
  *   that reason and nothing to press.
+ * - `note` says what is different about this one: that the agent no longer waits for it.
  * - Not `connected`, the options can still be chosen, and Answer and Skip wait
  *   for the connection.
  */
-export function QuestionCard({ ask, stateKey, connected, answering, readOnly = null, error, onAnswer }: { ask: PendingAsk; stateKey: string; connected: boolean; answering: boolean; readOnly?: string | null; error?: string; onAnswer(answers: Record<string, string>): void }) {
+export function QuestionCard({ ask, stateKey, connected, answering, readOnly = null, note, error, onAnswer }: { ask: PendingAsk; stateKey: string; connected: boolean; answering: boolean; readOnly?: string | null; note?: string; error?: string; onAnswer(answers: Record<string, string>): void }) {
   const { palette } = useTheme();
   const [draft, setDraft] = useConversationState<QuestionDraft>(`${stateKey}:question:${ask.requestId}`, NO_ANSWERS);
   const questions = ask.questions ?? [];
   const blocked = !connected || answering;
-  return <Card testID="question-card" style={[styles.permission, { borderColor: `${palette.info}66` }]}>
-    <Text style={[styles.permissionLabel, { color: palette.info }]}>{questionsLabel(questions.length)}</Text>
+  return <Card testID="question-card" style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
+    <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>{questionsLabel(questions.length)}</Text></View>
+    {note ? <Text style={[styles.permissionHint, { color: palette.muted }]}>{note}</Text> : null}
     {questions.map((question, qi) => {
       const picked = draft.chosen[qi] ?? [];
       return <View key={qi} style={styles.question}>
@@ -119,7 +158,7 @@ export function QuestionCard({ ask, stateKey, connected, answering, readOnly = n
           // The row is the choice. A link in its text takes its own tap, so opening one chooses nothing.
           return <Pressable key={oi} testID={`question-${qi}-option-${oi}`} accessibilityRole={question.multiSelect ? "checkbox" : "radio"} accessibilityLabel={option.description ? `${option.label}. ${option.description}` : option.label} accessibilityState={{ checked: on, disabled: !!readOnly }} disabled={!!readOnly}
             onPress={() => setDraft((current) => ({ ...current, chosen: toggleQuestionChoice(current.chosen, qi, oi, question.multiSelect) }))}
-            style={[styles.choice, { borderColor: on ? palette.accent : palette.border, backgroundColor: on ? `${palette.accent}1c` : "transparent" }]}>
+            style={[styles.choice, { borderColor: on ? palette.accent : "transparent", backgroundColor: on ? palette.selected : palette.raised }]}>
             <View style={[styles.choiceMark, question.multiSelect ? styles.choiceBox : styles.choiceRound, { borderColor: on ? palette.accent : palette.muted, backgroundColor: on ? palette.accent : "transparent" }]}>
               {on ? question.multiSelect ? <Check size={13} color={palette.accentInk} strokeWidth={3} /> : <View style={[styles.choiceDot, { backgroundColor: palette.accentInk }]} /> : null}
             </View>
@@ -176,13 +215,21 @@ export function CompactingLine() {
 /**
  * The reader's own words: a turn's prompt, a message the agent took while the
  * turn ran, or one still queued for it. Under it, its time and where it is
- * (design 22.03): a small tick once the Mac has it, "Queued" while it waits.
+ * (design 22.03): a small tick once the Mac has it, and what it waits for until then.
  */
-export function ReaderBubble({ text, ts, note, images, delivery }: { text: string; ts?: string; note?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
+export function ReaderBubble({ text, ts, note, steered, images, delivery }: { text: string; ts?: string; note?: string; steered?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
+  const chunks = useMemo(() => (text ? textChunks(text) : [""]), [text]);
   return <View style={styles.reader}>
+    {steered ? <Text style={[styles.deliveryNote, { color: palette.muted }]}>{steered}</Text> : null}
     {images?.length ? <PromptImages images={images} /> : null}
-    {text.trim() || !images?.length ? <View style={[styles.promptBubble, { backgroundColor: palette.selected }]}><LinkedText style={[styles.body, { color: palette.ink }]}>{text}</LinkedText></View> : null}
+    {text.trim() || !images?.length ? (
+      <View testID="reader-prompt-bubble" style={[styles.promptBubble, { backgroundColor: palette.selected }]}>
+        {chunks.map((chunk, index) => (
+          <LinkedText key={index} style={[styles.body, { color: palette.ink }]}>{chunk}</LinkedText>
+        ))}
+      </View>
+    ) : null}
     {note ? <Text style={[styles.deliveryNote, { color: palette.warning }]}>{note}</Text> : null}
     <View style={styles.readerFoot}>
       <MessageTime ts={ts} align="right" />
@@ -196,11 +243,13 @@ export type MessagePlace = "mac" | "workspace";
 const DELIVERED: Record<MessagePlace, string> = { mac: "Delivered to your computer", workspace: "Delivered to the workspace" };
 const DeliveredTo = createContext<MessagePlace>("mac");
 
-/** Where the reader's message is, in a word or a tick, beside its time. */
+const WAITS: Record<Exclude<MessageDelivery, "delivered">, string> = { queued: "Queued", afterTurn: "Waits for this turn to end", afterAnswer: "Waits for your answer" };
+
+/** Where the reader's message is, in a few words or a tick, beside its time. */
 function DeliveryMark({ delivery }: { delivery: MessageDelivery }) {
   const { palette } = useTheme();
   const place = useContext(DeliveredTo);
-  if (delivery === "queued") return <Text testID="message-queued" accessibilityLiveRegion="polite" style={[styles.deliveryMark, { color: palette.muted }]}>Queued</Text>;
+  if (delivery !== "delivered") return <Text testID="message-queued" accessibilityLiveRegion="polite" style={[styles.deliveryMark, { color: palette.muted }]}>{WAITS[delivery]}</Text>;
   return <View testID="message-delivered" accessible accessibilityLabel={DELIVERED[place]} style={styles.tick}><CheckCheck size={14} color={palette.muted} /></View>;
 }
 
@@ -218,20 +267,22 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
   const tools = useContext(TranscriptToolsContext);
   const promptSeq = row.kind === "prompt" && row.startsTurn ? parsePromptSeq(row.key) : null;
   const checkpoint = promptSeq !== null ? tools?.checkpointsBySeq?.get(promptSeq) ?? null : null;
+  const isJumpHighlighted = Boolean(tools?.highlightedRowKey && tools.highlightedRowKey === row.key);
   const isActiveHit = Boolean(tools?.activeHitRowKey && tools.activeHitRowKey === row.key);
-  const isMatchedHit = !isActiveHit && Boolean(tools?.highlightQuery && rowContainsQuery(row, tools.highlightQuery));
+  const isMatchedHit = !isActiveHit && !isJumpHighlighted && Boolean(tools?.highlightQuery && rowContainsQuery(row, tools.highlightQuery));
 
   return <View
-    testID={isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
+    testID={isJumpHighlighted ? "transcript-highlighted-row" : isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
     style={[
       row.startsTurn ? styles.turnStart : styles.row,
-      isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: `${palette.accent}18` }],
-      isMatchedHit && [styles.matchedHitRow, { backgroundColor: `${palette.accent}0c` }],
+      isJumpHighlighted && [styles.jumpHighlightedRow, { borderColor: palette.accent }],
+      !isJumpHighlighted && isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: palette.selected }],
+      isMatchedHit && [styles.matchedHitRow, { backgroundColor: palette.selected }],
     ]}
   >
     {row.kind === "prompt" ? (
       <>
-        <ReaderBubble text={row.text} ts={row.ts} note={row.note} images={row.images} delivery={row.delivery} />
+        <ReaderBubble text={row.text} ts={row.ts} note={row.note} steered={row.steered} images={row.images} delivery={row.delivery} />
         {checkpoint && tools?.onOpenCheckpoint ? (
           <View style={styles.checkpointWrap}>
             <CheckpointBadge checkpoint={checkpoint} onPress={tools.onOpenCheckpoint} />
@@ -246,11 +297,64 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
             ? <WorkGroup calls={row.calls} />
             : row.kind === "activity_fold"
               ? <TurnActivityFold turn={row.turn} items={row.items} steps={row.steps} focus={row.focus} />
-              : <WorkRow item={row.item} />}
+              : row.kind === "artifact_published"
+                ? <ArtifactPublishedCard call={row.call} />
+                : <WorkRow item={row.item} />}
       </View>
     )}
   </View>;
 });
+
+function formatArtifactCardBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const ARTIFACT_KIND_WORDS = { markdown: "Markdown", image: "Image", video: "Video", pdf: "PDF", html: "Web page", text: "Text", excalidraw: "Drawing" } as const;
+
+/** In-chat card for `terminalx.artifact.publish` calls (never displays raw host paths). */
+export function ArtifactPublishedCard({ call }: { call: ToolCall }) {
+  const { palette } = useTheme();
+  const tools = useContext(TranscriptToolsContext);
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as {
+    slug?: unknown;
+    title?: unknown;
+    version?: unknown;
+    kind?: unknown;
+    sizeBytes?: unknown;
+  };
+  const slug = typeof input.slug === "string" ? input.slug.trim() : "";
+  const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : (slug || "Artifact");
+  const version = typeof input.version === "number" && Number.isFinite(input.version) ? input.version : 1;
+  const kind = typeof input.kind === "string" && input.kind.trim() ? input.kind.trim().toLowerCase() : "";
+  const sizeLabel = typeof input.sizeBytes === "number" ? formatArtifactCardBytes(input.sizeBytes) : "";
+  const kindLabel = kind && kind in ARTIFACT_KIND_WORDS ? ARTIFACT_KIND_WORDS[kind as keyof typeof ARTIFACT_KIND_WORDS] : "";
+  const metaText = [kindLabel, sizeLabel].filter(Boolean).map((part) => ` · ${part}`).join("");
+  const Icon = kind === "video" ? Film : kind === "image" ? ImageIcon : kind === "pdf" || kind === "markdown" || kind === "text" ? FileText : FileCode2;
+  const canOpen = Boolean(slug && tools?.onOpenArtifact);
+
+  return (
+    <Card testID="artifact-published-card" style={styles.artifactCard}>
+      <Icon size={20} color={palette.muted} />
+      <View style={styles.artifactWords}>
+        <Text numberOfLines={2} testID="artifact-card-title" style={[styles.artifactTitle, { color: palette.ink }]}>{title}</Text>
+        <Text style={[styles.artifactMeta, { color: palette.muted }]}>Published <Text testID="artifact-card-version">{`v${version}`}</Text>{metaText}</Text>
+      </View>
+      {canOpen ? (
+        <Button
+          testID="artifact-card-open"
+          kind="secondary"
+          size="small"
+          label="Open"
+          accessibilityLabel={`Open artifact ${title}`}
+          onPress={() => tools?.onOpenArtifact?.({ slug, title, version })}
+        />
+      ) : null}
+    </Card>
+  );
+}
 
 function WorkRow({ item }: { item: WorkItem }) {
   const { palette } = useTheme();
@@ -258,7 +362,7 @@ function WorkRow({ item }: { item: WorkItem }) {
   if (item.kind === "text") return <View><Markdown text={item.text} /><MessageTime ts={item.messageTs} /></View>;
   if (item.kind === "reasoning") return <View style={[styles.thought, { borderLeftColor: palette.border }]}><LinkedText style={[styles.thoughtText, { color: palette.muted }]}>{item.text}</LinkedText></View>;
   // `turnRows` folds calls into runs before they get here; a call drawn on its own is a run of one.
-  if (item.kind === "tool") return <WorkGroup calls={[item.call]} />;
+  if (item.kind === "tool") return isArtifactPublishCall(item.call) ? <ArtifactPublishedCard call={item.call} /> : <WorkGroup calls={[item.call]} />;
   if (item.kind === "tool_group") return <WorkGroup calls={item.calls} />;
   if (item.kind === "error") {
     const detail = item.detail?.trim();
@@ -308,16 +412,15 @@ const MessageTime = memo(function MessageTime({ ts, align = "left" }: { ts?: str
   </View>;
 });
 
-function safeJson(value: unknown) { try { return JSON.stringify(value, null, 2).slice(0, 2_000); } catch { return "Input unavailable"; } }
 
 const styles = StyleSheet.create({
   row: { paddingTop: 8 },
   turnStart: { paddingTop: 22 },
   reader: { alignSelf: "flex-end", maxWidth: "85%", alignItems: "flex-end", gap: 4 },
-  promptBubble: { borderRadius: 22, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 11 },
+  promptBubble: { borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 16, paddingVertical: 11 },
   deliveryNote: { fontSize: 13, lineHeight: 18, textAlign: "right" },
   readerFoot: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 5 },
-  deliveryMark: { fontSize: 13, lineHeight: 17, paddingTop: 2 },
+  deliveryMark: { fontSize: 13, lineHeight: 18, paddingTop: 2 },
   tick: { paddingTop: 2 },
   work: { gap: 8, paddingHorizontal: 2 },
   errorBlock: { gap: 4 },
@@ -327,28 +430,40 @@ const styles = StyleSheet.create({
   thoughtText: { fontSize: 13, lineHeight: 19 },
   compacting: { fontSize: 13, lineHeight: 19, paddingHorizontal: 3, paddingTop: 12 },
   time: { paddingTop: 2 },
-  timeText: { fontSize: 11 },
+  timeText: { fontSize: 12 },
   agentLabel: { fontWeight: "600" },
-  permission: { padding: 15, gap: 7, marginTop: 10 },
-  permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
-  permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
-  permissionAction: { minHeight: 40, flexGrow: 1 },
+  permission: { padding: 16, gap: 10, marginTop: 12 },
+  askLabel: { flexDirection: "row", alignItems: "center", gap: 6 },
+  askDot: { width: 6, height: 6, borderRadius: 3 },
+  askNote: { fontSize: 15, lineHeight: 21 },
+  askSubject: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  askMore: { alignSelf: "flex-start" },
+  answers: { gap: 6, marginTop: 4 },
+  permissionLabel: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  // Deny, then Allow, side by side: the answer most often given is under the thumb.
+  permissionActions: { flexDirection: "row", gap: 8 },
+  permissionAction: { flex: 1 },
   permissionHint: { fontSize: 12, lineHeight: 17 },
-  cardTitle: { fontSize: 16, fontWeight: "700" },
+  cardTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
   question: { gap: 8, marginTop: 4 },
   // A row is the whole touch target: 44 pt at least, taller with a description.
   choice: { minHeight: 44, flexDirection: "row", alignItems: "flex-start", gap: 11, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11 },
   choiceMark: { width: 20, height: 20, borderWidth: 1.5, alignItems: "center", justifyContent: "center", marginTop: 1 },
   choiceRound: { borderRadius: 10 },
-  choiceBox: { borderRadius: 5 },
+  choiceBox: { borderRadius: 8 },
   choiceDot: { width: 8, height: 8, borderRadius: 4 },
   choiceText: { flex: 1, gap: 2 },
   choiceLabel: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
   choiceDescription: { fontSize: 13, lineHeight: 18 },
   answerField: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   questionAction: { minHeight: 44, flexGrow: 1 },
-  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
+  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
+  jumpHighlightedRow: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 },
   matchedHitRow: { borderRadius: 8, paddingHorizontal: 4, paddingBottom: 2 },
   checkpointWrap: { alignItems: "flex-end" },
+  artifactCard: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  artifactMeta: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
+  artifactWords: { flex: 1, gap: 2 },
+  artifactTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
 });

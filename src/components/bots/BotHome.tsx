@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
 import type { BotItem } from "@/types/botItems";
-import { AgentQuestionCard, ItemQuestionCard, UndeliveredNotes } from "./NeedsYou";
+import { AgentQuestionCard, ItemQuestionCard, PermissionCard, UndeliveredNotes } from "./NeedsYou";
 import { BotHomeAside } from "./BotSuggestions";
 
 /**
@@ -50,6 +50,8 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
                 {asking.map((entry) =>
                   entry.kind === "item" ? (
                     <ItemQuestionCard key={`item-${entry.item.number}`} bot={bot} item={entry.item} onOpen={() => onOpenItem(entry.item.number)} />
+                  ) : entry.kind === "permission" ? (
+                    <PermissionCard key={entry.requestId} bot={bot} entry={entry} />
                   ) : (
                     <AgentQuestionCard key={entry.requestId} bot={bot} entry={entry} />
                   ),
@@ -101,7 +103,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
   return (
     <section aria-label={label} data-testid={testId} className="flex min-w-0 flex-col gap-2">
       <div className="flex h-6 items-center justify-between gap-2">
-        <h2 className={cn("text-2xs font-medium uppercase tracking-[.08em]", accent ? "text-warning" : "text-faint")}>
+        <h2 className={cn("text-xs font-medium", accent ? "text-warning" : "text-faint")}>
           {label} <span className="ml-1">{count}</span>
         </h2>
         {action}

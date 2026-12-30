@@ -311,7 +311,7 @@ describe("cloud agent tabs store", () => {
     other();
   });
 
-  it.each([["signing out", () => resetCloudAgents()], ["deleting the workspace", () => dropCloudAgents(scope)]])("%s clears a closed tab's conversation that is still on screen", (_, leave) => {
+  it.each([["signing out", () => resetCloudAgents()], ["deleting the VM", () => dropCloudAgents(scope)]])("%s clears a closed tab's conversation that is still on screen", (_, leave) => {
     applyLiveTabs(scope, [tabInfo({ lastSeq: 1 }), tabInfo({ tabId: "t-2", lastSeq: 1 })]);
     mergeTabEvents("s-1", "t-1", [ev(1, { type: "user_message", text: "hi", queued: false })]);
     const stop = subscribeTabLog("s-1", "t-1", () => {});
@@ -703,6 +703,20 @@ describe("cloud agent tabs store", () => {
     expect(tab.info.reset).toEqual({ turn: 1, filesRestored: 3, undoable: true });
   });
 
+  it("takes from a checkpoint whether the held follow-ups are paused, and that they no longer are", async () => {
+    backend.metas = [{ tabId: "t-1", epoch: 1, version: 1 }];
+    const followUps = [{ clientCommandId: "cmd-a", text: "then run the tests" }];
+    const at = (version: number, more: Partial<Checkpoint["projection"]>): Checkpoint => ({ epoch: 1, version, projection: { ...tabInfo(), v: 1, events: [ev(version, { type: "assistant_text", text: `turn ${version}` })], truncated: false, followUps, updatedAt: version, ...more } });
+    backend.checkpoints["t-1"] = at(1, { followUpsPaused: true });
+    await loadCloudAgents(scope);
+    await refreshFromCheckpoint(scope, "t-1");
+    expect(getCloudAgents(scope).tabs[0]!.info.followUpsPaused).toBe(true);
+    // A runtime that does not hold them back leaves the field out.
+    backend.checkpoints["t-1"] = at(2, {});
+    await refreshFromCheckpoint(scope, "t-1");
+    expect(getCloudAgents(scope).tabs[0]!.info.followUpsPaused).toBe(false);
+  });
+
   it("treats the runtime's tab list as authoritative and marks a finished tab unread", () => {
     applyLiveTabs(scope, [tabInfo(), tabInfo({ tabId: "t-2", sessionId: "s-2", created: "2026-09-29T00:00:01Z" })]);
     expect(getCloudAgents(scope).tabs.map((t) => t.tabId)).toEqual(["t-1", "t-2"]);
@@ -812,7 +826,7 @@ describe("cloud agent tabs store", () => {
     await expect(sendAgain(scope, afterRestart, client)).rejects.toThrow(SEND_AGAIN_IMAGES_GONE);
     // Nor when the images cannot be uploaded now.
     const third = await sendToCloudAgent(scope, "t-1", "look", client, [image]);
-    await expect(sendAgain(scope, { ...third, state: "outcome-unknown" }, null)).rejects.toThrow("Not connected to the workspace");
+    await expect(sendAgain(scope, { ...third, state: "outcome-unknown" }, null)).rejects.toThrow("Not connected to the VM");
     expect(payloads()).toHaveLength(4);
     // A message without images goes again as before.
     await sendAgain(scope, { ...afterRestart, images: undefined }, null);
@@ -833,10 +847,10 @@ describe("cloud agent tabs store", () => {
   it("PRO-22: sends nothing when the images cannot reach the runtime", async () => {
     applyLiveTabs(scope, [tabInfo()]);
     const image = [{ mediaType: "image/png", data: "YWJj" }];
-    await expect(sendToCloudAgent(scope, "t-1", "look", null, image)).rejects.toThrow("Not connected to the workspace");
-    await expect(sendToCloudAgent(scope, "t-1", "look", fakeClient(false), image)).rejects.toThrow("Not connected to the workspace");
+    await expect(sendToCloudAgent(scope, "t-1", "look", null, image)).rejects.toThrow("Not connected to the VM");
+    await expect(sendToCloudAgent(scope, "t-1", "look", fakeClient(false), image)).rejects.toThrow("Not connected to the VM");
     const old = Object.assign(fakeClient(), { hasCapability: () => false });
-    await expect(sendToCloudAgent(scope, "t-1", "look", old, image)).rejects.toThrow("newer workspace runtime");
+    await expect(sendToCloudAgent(scope, "t-1", "look", old, image)).rejects.toThrow("newer VM runtime");
     // The upload was refused: the message does not go without its image.
     const mutate = vi.fn(async () => {
       throw new WorkspaceRpcError("forbidden", "attaching an image needs driver access to the workspace", "session.attach");
@@ -1740,7 +1754,8 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     n = 0;
     reads = 0;
     drops = 0;
-    limit = 4 * 1024 * 1024;
+    // Hosted relay WebSocket payload limit (1 MiB, after E2EE + base64).
+    limit = 1024 * 1024;
     autoReconnect = true;
     supportsPagination = true;
     transport = {
@@ -1871,6 +1886,28 @@ describe("S4 & S5: paginated long chats, older-VM fallback, and late events", ()
     const current = getCloudAgents(scope).tabs[0];
     expect(current.live).toBe(false);
     expect(current.historyError).toBeTruthy();
+    stop();
+    vm.client.close();
+  });
+
+  it("S4 fallback: paired machine oversized drop sets a machine-specific historyError without reading checkpoints", async () => {
+    const { WorkspaceRpcClient: RealClient } = await import("@terminalx/portable/workspace");
+    const machineScope = { organizationId: "", workspaceId: "m-1" };
+    const vm = new SimulatedVm();
+    vm.supportsPagination = false;
+    vm.client = new RealClient(vm.transport as never);
+    for (let i = 1; i <= 400; i++) vm.log.push(ev(i, { type: "assistant_text", text: "x".repeat(8_300) }));
+    applyLiveTabs(machineScope, [tabInfo({ lastSeq: 400 })]);
+    vm.connect();
+    const stop = await followCloudAgentTab(machineScope, "t-1", vm.client);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vm.drops).toBe(2);
+    expect(vm.reads).toBe(2);
+    const current = getCloudAgents(machineScope).tabs[0];
+    expect(current.live).toBe(false);
+    expect(current.historyError).toMatch(/machine/i);
+    expect(current.historyError).not.toMatch(/saved copy/i);
+    expect(backend.calls.filter((c) => c.cmd === "cloud_agent_checkpoint")).toHaveLength(0);
     stop();
     vm.client.close();
   });

@@ -40,9 +40,9 @@ function shortCommit(commit: string): string {
   return commit.slice(0, 10);
 }
 
-/** The runtime's pipeline, without what this desktop never shows: the issue's text is the reviewer's. */
+/** The runtime's pipeline, without what this desktop never shows: the issue's text and the automation's instruction are the reviewer's. */
 function kept(raw: RuntimeIssuePipeline): RuntimeIssuePipeline {
-  const { issueBody: _issueBody, ...rest } = raw;
+  const { issueBody: _issueBody, task: _task, ...rest } = raw;
   return rest;
 }
 
@@ -62,6 +62,7 @@ export function cloudPipelineView(raw: RuntimeIssuePipeline, place: { orgId: str
     projectPath: cloudProjectKey(orgId, identity),
     author: { ...pipeline.author, sessionId: session(pipeline.author.sessionId) },
     reviewer: pipeline.reviewer ? { ...pipeline.reviewer, sessionId: session(pipeline.reviewer.sessionId) } : null,
+    resolver: pipeline.resolver ? { ...pipeline.resolver, sessionId: session(pipeline.resolver.sessionId) } : null,
     events: (pipeline.events ?? []).map((event: PipelineEvent) => (event.sessionId ? { ...event, sessionId: session(event.sessionId) } : event)),
     place: { orgId, workspaceId, projectKey: cloudProjectKey(orgId, identity), repository, readAt },
   };
@@ -244,7 +245,7 @@ export function resetCloudPipelines() {
 }
 
 function targetOf(pipeline: IssuePipeline): CloudTarget {
-  if (!pipeline.place) throw new Error(`${(pipeline.issue?.identifier ?? pipeline.branch)} is not carried by a cloud workspace.`);
+  if (!pipeline.place) throw new Error(`${(pipeline.issue?.identifier ?? pipeline.branch)} is not carried by a cloud VM.`);
   return { orgId: pipeline.place.orgId, workspaceId: pipeline.place.workspaceId };
 }
 
@@ -263,8 +264,8 @@ export async function setCloudPipelineResolveConflicts(pipeline: IssuePipeline, 
 }
 
 export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclude<PipelineAction, "merge">): Promise<void> {
-  if (action === "leaveTrial") throw new Error("A cloud workspace never merges by itself, so its runs are not in Trial.");
-  if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud workspaces yet.");
+  if (action === "leaveTrial") throw new Error("A cloud VM never merges by itself, so its runs are not in Trial.");
+  if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud VMs yet.");
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
   try {

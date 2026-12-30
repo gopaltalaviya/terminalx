@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import type {
 } from "@/lib/automationReviews";
 
 const { openExternalWebUrl } = vi.hoisted(() => ({ openExternalWebUrl: vi.fn(async () => undefined) }));
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/lib/externalUrl", async (original) => ({ ...(await original<typeof import("@/lib/externalUrl")>()), openExternalWebUrl }));
 vi.mock("@/icons", () =>
   new Proxy(
@@ -148,7 +150,7 @@ describe("AutomationPendingReviewsPanel", () => {
     const card = within(screen.getByTestId("pending-review-card"));
     expect(card.getByRole("heading").textContent).toBe("#12 Add due dates to tasks");
     expect(card.queryByText(/ghissue/)).toBeNull();
-    expect(card.getByText("octo-guest").previousSibling?.textContent).toBe("Opened by:");
+    expect(card.getByText("by octo-guest")).toBeTruthy();
     expect(card.getByRole("button", { name: "Approve and run #12 Add due dates to tasks" })).toBeTruthy();
     expect(screen.getByText(/nothing starts until you approve it/)).toBeTruthy();
     expect(screen.queryByText(/ReviewBeforeSend/)).toBeNull();
@@ -156,7 +158,24 @@ describe("AutomationPendingReviewsPanel", () => {
     expect(openExternalWebUrl).toHaveBeenCalledWith("https://github.com/acme/widgets/issues/12");
   });
 
-  it("renders amber approval queue metadata, taint tags, collapsible sanitized payload, and toggle controls", () => {
+  it("says before the approval that an agent keeps its tools, unless it can be held to its own", () => {
+    const panel = (id: string, name: string) => (
+      <AutomationPendingReviewsPanel items={[makeItem()]} agentOf={(automationId) => (automationId === "auto-1" ? { id, name } : null)} onApprove={vi.fn()} onReject={vi.fn()} />
+    );
+    const line = "OpenCode keeps all its tools and connections in this run.";
+    const { rerender } = render(panel("opencode", "OpenCode"));
+    expect(screen.getByText(line)).toBeTruthy();
+    // Heard with the button itself, not only seen above it.
+    const approve = screen.getByRole("button", { name: /^Approve and run/ });
+    expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toBe(line);
+    for (const [id, name] of [["claude", "Claude Code"], ["codex", "Codex"], ["gemini", "Gemini"], ["antigravity", "Antigravity"]]) {
+      rerender(panel(id!, name!));
+      expect(screen.queryByTestId("pending-review-keeps-tools")).toBeNull();
+      expect(screen.getByRole("button", { name: /^Approve and run/ }).hasAttribute("aria-describedby")).toBe(false);
+    }
+  });
+
+  it("says what waits, whose it is and why, and shows the sanitized payload on request", () => {
     const onSelectAutomation = vi.fn();
     render(
       <AutomationPendingReviewsPanel
@@ -167,20 +186,17 @@ describe("AutomationPendingReviewsPanel", () => {
       />,
     );
 
-    const panel = screen.getByTestId("automation-pending-reviews-panel");
-    expect(panel.className).toContain("border-warning");
-    expect(screen.getByTestId("pending-reviews-count").textContent).toContain("1 event awaiting review");
+    expect(screen.getByRole("region", { name: "Waiting for your approval" })).toBeTruthy();
+    expect(screen.getByTestId("pending-reviews-count").textContent).toBe("1");
 
     const card = screen.getByTestId("pending-review-card");
     expect(within(card).getByText("PR Security Triage")).toBeTruthy();
     expect(within(card).getByText("PR #108: External webhook parser tweak")).toBeTruthy();
     expect(within(card).getByText("GitHub PR")).toBeTruthy();
-    expect(within(card).getByText("Waiting for you")).toBeTruthy();
-    expect(within(card).getByText("fork-author")).toBeTruthy();
+    expect(within(card).getByText("by fork-author")).toBeTruthy();
     expect(within(card).getByText("acme/terminalx#108")).toBeTruthy();
     expect(within(card).getByText("Fork PR")).toBeTruthy();
     expect(within(card).getByText(/Fork pull request originates outside/)).toBeTruthy();
-    expect(within(card).getByText(/Queued/)).toBeTruthy();
 
     // Payload preview starts collapsed and sanitizes ANSI + bidi overrides when opened.
     expect(screen.queryByTestId("pending-review-payload-preview")).toBeNull();
@@ -194,12 +210,15 @@ describe("AutomationPendingReviewsPanel", () => {
     // Clicking automation name routes selection callback.
     fireEvent.click(within(card).getByRole("button", { name: "PR Security Triage" }));
     expect(onSelectAutomation).toHaveBeenCalledWith("auto-1");
+  });
 
-    // Collapse & re-expand the review queue list.
-    fireEvent.click(screen.getByTestId("pending-reviews-toggle"));
-    expect(screen.queryByTestId("pending-reviews-list")).toBeNull();
-    fireEvent.click(screen.getByTestId("pending-reviews-toggle"));
-    expect(screen.getByTestId("pending-reviews-list")).toBeTruthy();
+  it("shows the first few of a long queue and the rest on request", () => {
+    const items = Array.from({ length: 7 }, (_, index) => makeItem({ review: makeReview({ reviewId: `pr:${index}`, subject: `PR #${index}`, version: "v1" }) }));
+    render(<AutomationPendingReviewsPanel items={items} onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(screen.getByTestId("pending-reviews-count").textContent).toBe("7");
+    expect(screen.getAllByTestId("pending-review-card")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
+    expect(screen.getAllByTestId("pending-review-card")).toHaveLength(7);
   });
 
   it("disables sibling reviews of the SAME automation while a decision is in flight, without disabling unrelated automations", () => {
@@ -234,7 +253,7 @@ describe("AutomationPendingReviewsPanel", () => {
     const firstReject = within(cards[0]!).getByRole("button", { name: /Reject PR #1/i });
     expect((firstApprove as HTMLButtonElement).disabled).toBe(true);
     expect((firstReject as HTMLButtonElement).disabled).toBe(true);
-    expect(firstApprove.textContent).toContain("Approving…");
+    expect(firstApprove.getAttribute("aria-busy")).toBe("true");
 
     // Sibling pending review on the SAME automation MUST also be disabled while auto-1 mutates.
     const siblingApprove = within(cards[1]!).getByRole("button", { name: /Approve and run PR #2/i });
@@ -327,7 +346,7 @@ describe("useAutomationPendingReviews integration", () => {
     });
 
     // In-flight loading state shown while waiting on backend.
-    expect(screen.getByRole("button", { name: /Approve and run PR #108/i }).textContent).toContain("Approving…");
+    expect(screen.getByRole("button", { name: /Approve and run PR #108/i }).getAttribute("aria-busy")).toBe("true");
 
     deferred.resolve?.(makeReview({ reviewId: "pr:108", version: "sha-108-v1", approved: true }));
 
@@ -564,7 +583,7 @@ describe("useAutomationPendingReviews integration", () => {
 
     // Clicking Retry recovers the queue and clears the load error.
     shouldFail = false;
-    fireEvent.click(within(loadErrorBanner).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(loadErrorBanner).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("PR #500 recovered")).toBeTruthy();
     expect(screen.queryByTestId("pending-reviews-load-error")).toBeNull();
   });

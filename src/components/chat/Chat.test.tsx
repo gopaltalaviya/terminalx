@@ -39,6 +39,7 @@ const observers: ResizeObserverCallback[] = [];
 const heightOf = (el: Element) => {
   // A spacer standing for turns that are not drawn is as tall as its style says.
   if (el.hasAttribute("data-spacer")) return parseFloat((el as HTMLElement).style.height) || 0;
+  if (el.hasAttribute("data-before-turns")) return heights.get("__before_turns__") ?? 0;
   const key = el.getAttribute("data-turn");
   return key ? heights.get(key) ?? TURN : OTHER;
 };
@@ -392,6 +393,19 @@ describe("chat scroll follow", () => {
     output();
     expect(distFromBottom()).toBe(0);
     expect(latestShown()).toBe(false);
+  });
+
+  it("offers no way down when a jump leaves the end of the chat on screen", () => {
+    // One short turn: the whole chat fits, so nothing the reader does can scroll back to its end.
+    const { output } = setup(1);
+    expect(maxTop()).toBe(0);
+    act(() => { scroller.dispatchEvent(new Event(READER_SCROLL_EVENT)); });
+    frame();
+    expect(latestShown()).toBe(false);
+    // Once the answer outgrows the view there is something below, and the view still stays where the reader went.
+    output(900);
+    expect(top).toBe(0);
+    expect(latestShown()).toBe(true);
   });
 
   it("jump to latest restores following", () => {
@@ -807,6 +821,59 @@ describe("chat scroll follow", () => {
     expect(top).toBe(kept);
     expect(latestShown()).toBe(true);
   });
+
+  it("anchors scrollTop across beforeTurns mount, async growth taller than scrollTop, and unmount", () => {
+    const transcript = buildTranscript(syntheticLog(40, false), false);
+    const props = {
+      sessionId: "s",
+      transcript,
+      cwd: "/tmp/repo",
+      stream: [] as StreamBlock[],
+      live: false,
+      answering: false,
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      beforeTurns: <div data-testid="anchored-earlier">Earlier</div>,
+      footer: null,
+    };
+    heights.set("__before_turns__", 2500);
+    const view = render(<Chat {...props} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+
+    // Pinned at the bottom of a 40-turn chat: beforeTurns is deferred (start > 0).
+    expect(screen.queryByTestId("anchored-earlier")).toBeNull();
+
+    // Unpin and scroll up into the top overscan window so start transitions to 0
+    // and beforeTurns mounts with height 2500 (taller than remaining scrollTop).
+    const anchorTurn = transcript.turns[4]!;
+    wheel(-50);
+    setTop(1100);
+    frame();
+    expect(screen.getByTestId("anchored-earlier")).toBeTruthy();
+    const anchoredRectAfterMount = content.querySelector<HTMLElement>(`[data-turn="${anchorTurn.key}"]`)!.getBoundingClientRect();
+    // Anchor turn stays on screen rather than teleporting +2500px offscreen into beforeTurns.
+    expect(anchoredRectAfterMount.bottom).toBeGreaterThan(0);
+    expect(anchoredRectAfterMount.top).toBeLessThan(VIEWPORT);
+
+    // Async growth of beforeTurns taller than current scrollTop keeps the anchor turn fixed.
+    heights.set("__before_turns__", 6500);
+    frame();
+    const anchoredTopAfterGrow = content.querySelector<HTMLElement>(`[data-turn="${anchorTurn.key}"]`)!.getBoundingClientRect().top;
+    expect(anchoredTopAfterGrow).toBe(anchoredRectAfterMount.top);
+
+    // Scrolling back down past OVERSCAN_PX unmounts beforeTurns and subtracts its removed
+    // height from scrollTop so the turn in view moves by the wheel delta, not delta + 6500px.
+    const downAnchor = transcript.turns[6]!;
+    expect(screen.getByTestId("anchored-earlier")).toBeTruthy();
+    const downTopBeforeUnmount = content.querySelector<HTMLElement>(`[data-turn="${downAnchor.key}"]`)!.getBoundingClientRect().top;
+    wheel(700);
+    expect(screen.queryByTestId("anchored-earlier")).toBeNull();
+    const downTopAfterUnmount = content.querySelector<HTMLElement>(`[data-turn="${downAnchor.key}"]`)!.getBoundingClientRect().top;
+    expect(downTopBeforeUnmount - downTopAfterUnmount).toBe(700);
+    view.unmount();
+  });
 });
 
 // #771: the band of turns drawn runs through the turn holding its lower
@@ -1049,6 +1116,100 @@ describe("an empty chat", () => {
       expect(onRetryLoad).toHaveBeenCalledOnce();
     });
 
+    it("offers Load earlier messages, loading status, error retry, and loads full history when Find opens", () => {
+      const onLoadOlder = vi.fn();
+      const onEnsureAllLoaded = vi.fn();
+      const transcript = buildTranscript([
+        { id: "u1", sessionId: "s", tabId: "t", harness: "claude", seq: 10, ts: "2026-12-25T00:00:00Z", payload: { type: "user_message", text: "Latest question", queued: false } },
+      ], false);
+      const { rerender } = render(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      const control = screen.getByTestId("chat-load-earlier");
+      fireEvent.click(within(control).getByRole("button", { name: "Load earlier messages" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          loadingOlder
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      expect(screen.getByTestId("chat-load-earlier-loading").textContent).toContain("Loading earlier messages…");
+
+      rerender(
+        <Chat
+          sessionId="s"
+          transcript={transcript}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          hasMoreOlder
+          olderLoadError="disk busy"
+          onLoadOlder={onLoadOlder}
+          onEnsureAllLoaded={onEnsureAllLoaded}
+        />,
+      );
+      const olderError = screen.getByTestId("chat-load-earlier-error");
+      expect(olderError.textContent).toContain("Couldn't load earlier messages. Try again.");
+      fireEvent.click(within(olderError).getByRole("button", { name: "Retry" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+
+      // Opening Find in chat while older turns remain triggers loading full history on demand.
+      const chatRegion = screen.getByTestId("chat-load-earlier-error").closest("[data-find-scope='chat']") as HTMLElement;
+      chatRegion.focus();
+      fireEvent.keyDown(chatRegion, { key: "f", ctrlKey: true });
+      expect(screen.getByTestId("chat-find")).toBeTruthy();
+      expect(onEnsureAllLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps Load earlier messages reachable and hides the empty state when turns is empty but hasMoreOlder is true", () => {
+      const onLoadOlder = vi.fn();
+      render(
+        <Chat
+          sessionId="s"
+          transcript={buildTranscript([], false)}
+          stream={[]}
+          live={false}
+          answering={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          footer={null}
+          loading={false}
+          hasMoreOlder
+          onLoadOlder={onLoadOlder}
+        />,
+      );
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+      fireEvent.click(within(screen.getByTestId("chat-load-earlier")).getByRole("button", { name: "Load earlier messages" }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    });
+
     it("shows Loading the conversation… while a remote/cloud conversation is loading, and keeps loadError + Retry intact (S2)", () => {
       vi.useFakeTimers();
       const onRetryLoad = vi.fn();
@@ -1074,7 +1235,7 @@ describe("an empty chat", () => {
       act(() => { vi.advanceTimersByTime(8_100); });
       const slowStatus = screen.getByTestId("chat-load-slow");
       expect(slowStatus.textContent).toContain("Still loading the conversation…");
-      expect(slowStatus.textContent).toContain("Reconnecting to the cloud workspace and loading history…");
+      expect(slowStatus.textContent).toContain("Reconnecting to the cloud VM and loading history…");
       fireEvent.click(within(slowStatus).getByRole("button", { name: "Retry" }));
       expect(onRetryLoad).toHaveBeenCalledTimes(1);
 
@@ -1540,5 +1701,41 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     const backdrop = screen.getByTestId("chat-footer-backdrop");
     expect(backdrop.className).toContain("var(--color-chat)_1.5rem");
     expect(backdrop.className).not.toContain("var(--color-chat)_70%");
+  });
+
+  it("defers beforeTurns when the chat is pinned below the first turn and mounts it when turn 0 is in view", () => {
+    const many = buildTranscript(syntheticLog(40, false), false);
+    const view = render(
+      <Chat
+        sessionId="s"
+        transcript={many}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    // With 40 turns pinned at the tail, turn 0 is outside the virtualized band so beforeTurns stays unmounted.
+    expect(screen.queryByTestId("deferred-earlier")).toBeNull();
+
+    // With a short conversation (turn 0 in view), beforeTurns mounts immediately.
+    const few = buildTranscript(syntheticLog(2, false), false);
+    view.rerender(
+      <Chat
+        sessionId="s"
+        transcript={few}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        beforeTurns={<div data-testid="deferred-earlier">Earlier</div>}
+        footer={null}
+      />,
+    );
+    expect(screen.getByTestId("deferred-earlier")).toBeTruthy();
   });
 });

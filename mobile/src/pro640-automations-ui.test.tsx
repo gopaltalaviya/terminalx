@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudOrgSchedule, CloudOrgScheduleRun } from "@mobile/cloud/api";
+import { CloudApiError, type CloudOrgSchedule, type CloudOrgScheduleRun } from "@mobile/cloud/api";
 import type {
   AutomationRun,
   DeviceScope,
@@ -77,10 +77,9 @@ vi.mock("expo-router", async () => {
       replace: mocks.replace,
       back: mocks.back,
     }),
-    useFocusEffect: (cb: () => void) => {
-      useEffect(() => {
-        cb();
-      }, []);
+    // As the real one on a screen in front: again for each new callback, after the last one's clean-up.
+    useFocusEffect: (cb: () => void | (() => void)) => {
+      useEffect(() => cb(), [cb]);
     },
   };
 });
@@ -131,10 +130,11 @@ vi.mock("@mobile/ui/primitives", () => ({
     </button>
   ),
   Card: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
-  EmptyState: ({ title, detail, busy }: any) => (
+  EmptyState: ({ title, detail, busy, action }: any) => (
     <div data-busy={busy ? "true" : undefined}>
       <span>{title}</span>
       <span>{detail}</span>
+      {action}
     </div>
   ),
   Screen: ({ children }: any) => <div>{children}</div>,
@@ -206,7 +206,7 @@ import SettingsScreen from "../app/(tabs)/settings";
 
 const sampleLocal = (overrides: Partial<SanitizedAutomation> = {}): SanitizedAutomation => ({
   id: "loc-linear",
-  name: "Linear Triage & Fix",
+  name: "Linear triage and fix",
   enabled: true,
   projectId: "proj-1",
   projectName: "raccoon",
@@ -285,7 +285,7 @@ const sampleOrg = (overrides: Partial<CloudOrgSchedule> = {}): CloudOrgSchedule 
 
 const sampleResident = (overrides: Partial<ResidentPersonaView> = {}): ResidentPersonaView => ({
   id: "res-shepherd",
-  name: "Release Shepherd",
+  name: "Release shepherd",
   role: "Tracks release branches and CI health",
   model: "claude-sonnet-4-6",
   enabled: true,
@@ -586,7 +586,7 @@ describe("PRO-640 automation formatting helpers", () => {
         },
       }),
     );
-    expect(triggerBadgeMeta(ghIssueAuto)).toMatchObject({ label: "GitHub Issue", detail: "label:repro", icon: "githubIssue" });
+    expect(triggerBadgeMeta(ghIssueAuto)).toMatchObject({ label: "GitHub issue", detail: "label:repro", icon: "githubIssue" });
 
     const ghPrAuto = normalizeLocalAutomation(
       sampleLocal({
@@ -597,10 +597,10 @@ describe("PRO-640 automation formatting helpers", () => {
         },
       }),
     );
-    expect(triggerBadgeMeta(ghPrAuto)).toMatchObject({ label: "GitHub PR", detail: "opened · checkFailed", icon: "githubPr" });
+    expect(triggerBadgeMeta(ghPrAuto)).toMatchObject({ label: "GitHub PR", detail: "Opened · Check failed", icon: "githubPr" });
 
     const linearAuto = normalizeLocalAutomation(sampleLocal());
-    expect(triggerBadgeMeta(linearAuto)).toMatchObject({ label: "Linear Issue", detail: "Procyonlabs · bug", icon: "linearIssue" });
+    expect(triggerBadgeMeta(linearAuto)).toMatchObject({ label: "Linear issue", detail: "Procyonlabs · bug", icon: "linearIssue" });
 
     const orgAuto = normalizeOrgSchedule(sampleOrg(), "org-1");
     expect(triggerBadgeMeta(orgAuto)).toMatchObject({ icon: "schedule", tone: "accent" });
@@ -609,7 +609,7 @@ describe("PRO-640 automation formatting helpers", () => {
     expect(runStatusMeta("failed")).toMatchObject({ label: "Failed", bucket: "failed" });
     expect(runStatusMeta("skippedPrecheck")).toMatchObject({ label: "Nothing new", bucket: "skipped" });
     expect(runStatusMeta("running")).toMatchObject({ label: "Running", bucket: "running" });
-    expect(runStatusMeta("timedOut")).toMatchObject({ label: "Timed Out", bucket: "failed" });
+    expect(runStatusMeta("timedOut")).toMatchObject({ label: "Timed out", bucket: "failed" });
 
     expect(formatDuration("2026-12-12T01:00:00Z", "2026-12-12T01:04:18Z")).toBe("4m 18s");
     expect(formatRelativeTime("2026-12-12T02:00:00Z", Date.parse("2026-12-12T03:00:00Z"))).toBe("1h ago");
@@ -625,6 +625,13 @@ describe("PRO-640 automation formatting helpers", () => {
 
 describe("PRO-640 Automations & Resident Personas UI", () => {
   let container: HTMLDivElement;
+
+  /** An item of the list's menu, the "…" in its header. */
+  const pick = async (id: string) => {
+    for (const testID of ["automations-menu", id]) {
+      await act(async () => { (container.querySelector(`[data-testid='${testID}']`) as HTMLButtonElement).click(); });
+    }
+  };
   let root: Root;
 
   const render = async (node: ReactNode) => {
@@ -727,28 +734,29 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
 
     // Verify all trigger badge kinds render
-    expect(container.textContent).toContain("Linear Issue");
+    expect(container.textContent).toContain("Linear issue");
     expect(container.textContent).toContain("Cron · 0 9 * * 1-5");
-    expect(container.textContent).toContain("GitHub Issue");
+    expect(container.textContent).toContain("GitHub issue");
     expect(container.textContent).toContain("GitHub PR");
     expect(container.textContent).toContain("Schedule · Daily at 02:00");
 
+    // What failed last time is first, whichever runs next.
+    const order = () => [...container.querySelectorAll("[data-testid^='automation-row-']")].map((item) => item.getAttribute("data-testid"));
+    expect(order()[0]).toBe("automation-row-loc-gh-issue");
+    expect(container.textContent).toContain("Failed last time");
+
     // Scope filter: Organization only hides local rows & Resident Personas
-    await act(async () => {
-      (container.querySelector("[data-testid='scope-filter-organization']") as HTMLButtonElement).click();
-    });
+    await pick("scope-filter-organization");
     expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).not.toBeNull();
     expect(container.querySelector("[data-testid='automation-row-loc-linear']")).toBeNull();
     expect(container.querySelector("[data-testid='resident-personas-section']")).toBeNull();
 
     // Scope filter: Local shows local rows & Resident Personas
-    await act(async () => {
-      (container.querySelector("[data-testid='scope-filter-local']") as HTMLButtonElement).click();
-    });
+    await pick("scope-filter-local");
     expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
     expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).toBeNull();
     expect(container.querySelector("[data-testid='resident-personas-section']")).not.toBeNull();
-    expect(container.textContent).toContain("Release Shepherd");
+    expect(container.textContent).toContain("Release shepherd");
     expect(container.textContent).toContain("1 active session");
 
     // Toggle local automation switch
@@ -782,9 +790,9 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       expect.objectContaining({ id: "res-shepherd", name: "Release Captain" }),
     );
 
-    // + New Automation CTA navigates to /automations/edit
+    // New automation CTA navigates to /automations/edit
     await act(async () => {
-      (container.querySelector("[data-testid='cta-new-automation-button']") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid='new-automation-button']") as HTMLButtonElement).click();
     });
     expect(mocks.push).toHaveBeenCalledWith(
       expect.objectContaining({ pathname: "/automations/edit" }),
@@ -806,7 +814,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
 
     expect(container.textContent).toContain("Mac Studio is offline");
-    expect(container.textContent).toContain("TerminalX Cloud");
+    expect(container.textContent).toContain("What the organization runs is in the cloud and is still here.");
 
     const orgSwitch = container.querySelector("[data-testid='automation-switch-org-sched-1']") as HTMLInputElement;
     expect(orgSwitch.disabled).toBe(false);
@@ -846,7 +854,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(container.textContent).toContain("No automations yet");
   });
 
-  it("renders Detail screen with policy pills, prompt/precheck, Run Now, Delete confirmation, and tap-to-open Run History", async () => {
+  it("renders Detail screen with policy pills, prompt/precheck, Run now, Delete confirmation, and tap-to-open Run History", async () => {
     mocks.params = { automationId: "loc-linear", source: "local" };
     await render(<AutomationDetailScreen />);
 
@@ -855,15 +863,20 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       expect(container.querySelector("[data-testid='run-row-run-141']")).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Linear Triage & Fix");
+    expect(container.textContent).toContain("Linear triage and fix");
     expect(container.textContent).toContain("./scripts/check-new-triage.sh --quiet");
-    expect(container.textContent).toContain("Timeout: 20m");
-    expect(container.textContent).toContain("Grace: 15m");
+    expect(container.textContent).toContain("Stops after 20 min");
+    expect(container.textContent).toContain("Up to 15 min late");
     expect(container.textContent).toContain("Running");
     expect(container.textContent).toContain("Completed");
     expect(container.textContent).toContain("Nothing new");
     expect(container.textContent).toContain("Failed");
     expect(container.textContent).toContain("4m 18s");
+    expect(
+      [...container.querySelectorAll("[data-testid^='run-row-']")].map((row) =>
+        row.getAttribute("data-testid"),
+      ),
+    ).toEqual(["run-row-run-142", "run-row-run-141", "run-row-run-140", "run-row-run-139"]);
 
     // Tap run with sessionId -> navigates to /session/[sessionId]
     await act(async () => {
@@ -877,7 +890,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     // Run without sessionId (precheck skipped) is not a button
     expect(container.querySelector("[data-testid='run-row-run-140']")?.tagName).toBe("DIV");
 
-    // Driver Run Now button
+    // Driver Run now button
     await act(async () => {
       (container.querySelector("[data-testid='detail-run-now-button']") as HTMLButtonElement).click();
     });
@@ -902,7 +915,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
       (container.querySelector("[data-testid='detail-delete-button']") as HTMLButtonElement).click();
     });
     expect(mocks.alert).toHaveBeenCalledWith(
-      'Delete "Linear Triage & Fix"?',
+      'Delete "Linear triage and fix"?',
       expect.any(String),
       expect.any(Array),
     );
@@ -912,6 +925,26 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
     expect(mocks.app.api.automationsDelete).toHaveBeenCalledWith({ id: "loc-linear" });
     expect(mocks.back).toHaveBeenCalled();
+  });
+
+  it("orders automation run history newest first even when an older host sends ascending runs", async () => {
+    mocks.app.api = makeHostApiMocks({
+      automations: [sampleLocal()],
+      runs: [...sampleRuns].reverse(),
+    });
+    mocks.params = { automationId: "loc-linear", source: "local" };
+
+    await render(<AutomationDetailScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='run-row-run-142']")).not.toBeNull();
+    });
+
+    expect(
+      [...container.querySelectorAll("[data-testid^='run-row-']")].map((row) =>
+        row.getAttribute("data-testid"),
+      ),
+    ).toEqual(["run-row-run-142", "run-row-run-141", "run-row-run-140", "run-row-run-139"]);
   });
 
   it("creates Local (Cron/Event) and Organization automations and edits existing automations in Edit form", async () => {
@@ -994,7 +1027,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await render(<AutomationEditScreen />);
     await waitFor(() => {
       expect((container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement).value).toBe(
-        "Linear Triage & Fix",
+        "Linear triage and fix",
       );
     });
     await act(async () => {
@@ -1014,13 +1047,13 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     );
   });
 
-  it("shows Automations & Personas entry row in Settings when local or org automations are supported and hides it otherwise", async () => {
+  it("shows the Automations entry row in Settings when local or org automations are supported and hides it otherwise", async () => {
     // Supported via local host
     await render(<SettingsScreen />);
     await waitFor(() => {
       expect(container.querySelector("[data-testid='settings-automations-row']")).not.toBeNull();
     });
-    expect(container.textContent).toContain("Automations & Personas");
+    expect(container.textContent).toContain("What runs by itself");
     await act(async () => {
       (container.querySelector("[data-testid='settings-automations-row']") as HTMLButtonElement).click();
     });
@@ -1066,7 +1099,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
   it("filters automations by search query, status pill, and trigger pill with clear-filters recovery", async () => {
     mocks.app.api = makeHostApiMocks({
       automations: [
-        sampleLocal({ id: "loc-linear", name: "Linear Triage & Fix", enabled: true }),
+        sampleLocal({ id: "loc-linear", name: "Linear triage and fix", enabled: true }),
         sampleLocal({
           id: "loc-paused",
           name: "Paused Nightly Audit",
@@ -1084,16 +1117,12 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     });
 
     // Status filter: Paused
-    await act(async () => {
-      (container.querySelector("[data-testid='status-filter-paused']") as HTMLButtonElement).click();
-    });
+    await pick("status-filter-paused");
     expect(container.querySelector("[data-testid='automation-row-loc-linear']")).toBeNull();
     expect(container.querySelector("[data-testid='automation-row-loc-paused']")).not.toBeNull();
 
     // Trigger filter: Linear (none match paused + linear -> empty state with Clear filters)
-    await act(async () => {
-      (container.querySelector("[data-testid='trigger-filter-linear']") as HTMLButtonElement).click();
-    });
+    await pick("trigger-filter-linear");
     expect(container.querySelector("[data-testid='clear-automation-filters-button']")).not.toBeNull();
 
     await act(async () => {
@@ -1102,9 +1131,7 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
 
     // Search toggle + query
-    await act(async () => {
-      (container.querySelector("[data-testid='automations-search-button']") as HTMLButtonElement).click();
-    });
+    await pick("automations-search-button");
     await act(async () => {
       setInputValue(
         container.querySelector("[data-testid='automations-search-input']") as HTMLInputElement,
@@ -1115,8 +1142,8 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     expect(container.querySelector("[data-testid='automation-row-loc-paused']")).not.toBeNull();
   });
 
-  it("creates a Jira Issue automation with created/updated/deleted events and edits an Organization schedule via readOrgScheduleForEdit", async () => {
-    // 1. Create Jira Issue automation from mobile
+  it("creates a Jira issue automation with created/updated/deleted events and edits an Organization schedule via readOrgScheduleForEdit", async () => {
+    // 1. Create Jira issue automation from mobile
     mocks.params = { scope: "local" };
     await render(<AutomationEditScreen />);
     await waitFor(() => {
@@ -1192,5 +1219,185 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
         confirmProviderSpend: true,
       }),
     );
+  });
+
+  const ticketSchedule = (fields: Partial<CloudOrgSchedule> = {}) =>
+    sampleOrg({
+      id: "org-tickets", name: "Take ready tickets", schedule: null, workspaceMode: "fresh", nextRunAt: null,
+      githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [{ field: "label", operator: "is", value: "agent-ready" }], allowForkPullRequests: false },
+      tickets: { working: 1, asleep: 2, needsYou: 1, queued: 0 },
+      spend: { currency: "EUR", last24hMicros: 1_250_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 },
+      ...fields,
+    });
+  const ticketRunOf = (id: string, fields: Partial<CloudOrgScheduleRun> = {}): CloudOrgScheduleRun => ({
+    id, scheduledFor: Date.now(), trigger: "github", state: "working", issue: { number: 12, title: "Fix the build", url: "https://github.com/acme/app/issues/12" },
+    phase: "working", awakeSeconds: 2700, costMicros: 90_000, ...fields,
+  });
+  const byId = (id: string) => container.querySelector(`[data-testid='${id}']`) as HTMLButtonElement | null;
+
+  it("shows a ticket automation's tickets and spend in the list, and a row it can only partly read beside it", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule(), sampleOrg({ id: "org-odd", name: "Later", schedule: null, partlyRead: true, lastRun: undefined, lastRunAt: null, nextRunAt: null })] }) };
+    mocks.params = { scope: "organization" };
+    await render(<AutomationsListScreen />);
+    await waitFor(() => expect(byId("automation-status-org-tickets")).not.toBeNull());
+    expect(byId("automation-status-org-tickets")!.textContent).toBe("1 needs you · 1 working · 2 asleep");
+    expect(byId("automation-spend-org-tickets")!.textContent).toBe("€1.25 of €5.00 in the last 24 hours, computer time only");
+    expect(byId("automation-trigger-org-tickets")!.textContent).toContain("A ticket is ready");
+    expect(byId("automation-trigger-org-odd")!.textContent).toContain("Set up in a newer version");
+    expect(byId("automation-spend-org-odd")).toBeNull();
+  });
+
+  it("shows each ticket's phase, why it waits and its cost, and stops one after a question", async () => {
+    const runs = [
+      ticketRunOf("r-asleep", { phase: "asleep", needs: "checks", pr: { number: 40, url: "https://github.com/acme/app/pull/40" } }),
+      ticketRunOf("r-new", { phase: "rehearsing-merge", waitReason: "moon-phase" }),
+      ticketRunOf("r-asks", { phase: "needs-you", needs: "person", awake: false, note: "Which port should it use?" }),
+      ticketRunOf("r-over", { state: "completed", phase: "merged" }),
+    ];
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule()], runs }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r-asks", { state: "canceled", phase: "ended", category: "stopped-by-user" })) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r-asks")).not.toBeNull());
+
+    // What needs a person is first, what is over last.
+    expect([...container.querySelectorAll("[data-testid^='run-row-']")].map((row) => row.getAttribute("data-testid"))).toEqual(["run-row-r-asks", "run-row-r-asleep", "run-row-r-new", "run-row-r-over"]);
+    expect(byId("ticket-summary")!.textContent).toContain("Computer time only. Storage and model usage are not included.");
+    expect(byId("run-row-r-asks")!.textContent).toContain("Needs youVM asleepWhich port should it use?");
+    expect(byId("run-row-r-asleep")!.textContent).toContain("It goes on by itself when they finish. Its VM is asleep, no machine time is counted.");
+    expect(byId("run-row-r-asleep")!.textContent).toContain("Pull request #40 · Awake 45 min · €0.09");
+    expect(byId("run-row-r-new")!.textContent).toContain("Rehearsing merge");
+    expect(byId("run-row-r-new")!.textContent).toContain("Waiting: moon phase.");
+    // Nothing here that this app cannot do for tickets.
+    expect(byId("detail-run-now-button")).toBeNull();
+    expect(byId("detail-edit-button")).toBeNull();
+    expect(byId("detail-edit-elsewhere")!.textContent).toContain("on a computer");
+    expect(container.textContent).not.toContain("Edit to replace the prompt");
+    expect(byId("stop-ticket-r-over")).toBeNull();
+    expect(byId("stop-ticket-r-new")).not.toBeNull();
+
+    await act(async () => { byId("stop-ticket-r-asks")!.click(); });
+    expect(cloudApi.stopOrgScheduleRun).not.toHaveBeenCalled();
+    expect(mocks.alert).toHaveBeenCalledWith("Stop #12?", expect.stringContaining("free to be taken again"), expect.any(Array));
+    const buttons = mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+    await act(async () => { buttons.find((button) => button.text === "Stop")?.onPress?.(); });
+    expect(cloudApi.stopOrgScheduleRun).toHaveBeenCalledWith("org-1", "org-tickets", "r-asks");
+
+    await act(async () => { byId("detail-enabled-switch")!.click(); });
+    expect(cloudApi.setOrgScheduleEnabled).toHaveBeenCalledWith("org-1", "org-tickets", false);
+    await waitFor(() => expect(container.textContent).toContain("Paused. Running turns finish, for 30 minutes at most. Then the VMs sleep."));
+
+    await act(async () => { byId("detail-delete-button")!.click(); });
+    expect(mocks.alert).toHaveBeenLastCalledWith('Delete "Take ready tickets"?', expect.stringContaining("Its 4 tickets stop. VMs are switched off and archived."), expect.any(Array));
+  });
+
+  it("shows a VM that is on after its run ended, with Stop, and what the alarm is about", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "merged-outside", pausedDetail: { ref: "v1.2", kind: "tag", commit: "9c04be1aa77d0e55" } })], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "agent-exited", awake: true })] }), stopOrgScheduleRun: vi.fn(async () => ticketRunOf("r1", { state: "failed", phase: "ended", awake: true })) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("stop-ticket-r1")).not.toBeNull());
+    expect(byId("run-row-r1")!.textContent).toContain("EndedVM still onAgent exited.");
+    expect(container.textContent).toContain("Something reached the tag v1.2 (9c04be1aa7) that TerminalX did not decide.");
+    await act(async () => { byId("stop-ticket-r1")!.click(); });
+    expect(mocks.alert).toHaveBeenCalledWith("Switch off the VM of #12?", expect.stringContaining("Nothing else changes"), expect.any(Array));
+  });
+
+  it("shows the first ticket to whoever has looked since before it came", async () => {
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule({ tickets: { working: 0, asleep: 0, needsYou: 0, queued: 0 } })], runs: [] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("run-row-r1")).toBeNull();
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1")]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+      // A look that fails says nothing and takes nothing away.
+      cloudApi.listOrgScheduleRuns.mockRejectedValueOnce(new Error("The network was lost."));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(byId("run-row-r1")).not.toBeNull();
+      expect(container.textContent).not.toContain("The network was lost.");
+      // Nor does a slow one put an older state back.
+      let late: (runs: CloudOrgScheduleRun[]) => void = () => {};
+      cloudApi.listOrgScheduleRuns.mockImplementationOnce(() => new Promise<CloudOrgScheduleRun[]>((resolve) => { late = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      cloudApi.listOrgScheduleRuns.mockResolvedValue([ticketRunOf("r1", { state: "completed", phase: "merged" })]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await waitFor(() => expect(byId("run-row-r1")!.textContent).toContain("Merged"));
+      await act(async () => { late([ticketRunOf("r1")]); });
+      expect(byId("run-row-r1")!.textContent).toContain("Merged");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says why a run ended without a result", async () => {
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1", { state: "failed", phase: "ended", category: "github-cli-missing" })] }) };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")?.textContent).toContain("Its VM has no GitHub CLI that can open a pull request, so the agent was not started."));
+  });
+
+  it("says that a changed test waits for a person, where the others are merged without one", async () => {
+    for (const [merge, shown] of [["verified", true], ["person", false], ["queue", false]] as const) {
+      mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge } })], runs: [] }) };
+      mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+      await render(<AutomationDetailScreen />);
+      await waitFor(() => expect(byId("ticket-summary")).not.toBeNull());
+      expect(byId("ticket-summary")!.textContent!.includes("Merges when verified. A ticket that changes an existing test waits for you; one that only adds tests does not.")).toBe(shown);
+      await act(async () => { root.unmount(); });
+      root = createRoot(container);
+    }
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ schedules: [ticketSchedule({ autopilot: { merge: "verified", mergeChangedTests: true } })], runs: [] }) };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("ticket-summary")?.textContent).toContain("Merges when verified. A ticket that changes an existing test is merged too."));
+  });
+
+  it("says what is missing when a ticket automation cannot be resumed", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule({ state: "paused", pausedReason: "by-user" })], runs: [] }), setOrgScheduleEnabled: vi.fn(async () => { throw new CloudApiError("cloud_ticket_repository_not_connected", 422); }) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("detail-enabled-switch")).not.toBeNull());
+    await act(async () => { byId("detail-enabled-switch")!.click(); });
+    await waitFor(() => expect(container.textContent).toContain("Connect every private repository of this VM through the GitHub App first."));
+  });
+
+  it("offers a member no Stop, and tells an admin why one was refused", async () => {
+    const cloudApi = { ...makeCloudApiMocks({ schedules: [ticketSchedule()], runs: [ticketRunOf("r1")] }), stopOrgScheduleRun: vi.fn(async () => { throw new CloudApiError("cloud_ticket_moon_phase", 409); }) };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { automationId: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("stop-ticket-r1")).not.toBeNull());
+    await act(async () => { byId("stop-ticket-r1")!.click(); });
+    await act(async () => { (mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((button) => button.text === "Stop")?.onPress?.(); });
+    await waitFor(() => expect(container.textContent).toContain("The server refused this (cloud_ticket_moon_phase)."));
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    mocks.cloudSnapshot.organizations[0].organization.role = "member";
+    await render(<AutomationDetailScreen />);
+    await waitFor(() => expect(byId("run-row-r1")).not.toBeNull());
+    expect(byId("stop-ticket-r1")).toBeNull();
+  });
+
+  it("does not save an automation this form cannot hold, and keeps the filters of one it can", async () => {
+    const pullRequests = sampleOrg({ id: "org-pr", schedule: null, githubTrigger: { repositoryId: "row-1", event: "opened", filters: [{ field: "label", operator: "is", value: "review" }], allowForkPullRequests: false } });
+    const cloudApi = makeCloudApiMocks({ schedules: [ticketSchedule(), pullRequests] });
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.params = { id: "org-tickets", source: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => expect(container.textContent).toContain("Edit this one on a computer"));
+    expect(byId("edit-save-button")!.disabled).toBe(true);
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    mocks.params = { id: "org-pr", source: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => expect((byId("edit-name-input") as unknown as HTMLInputElement).value).toBe("Nightly Dependency Audit"));
+    await act(async () => { setInputValue(byId("edit-name-input") as unknown as HTMLInputElement, "Review requests"); });
+    await act(async () => { byId("edit-save-button")!.click(); });
+    expect(cloudApi.updateOrgSchedule).toHaveBeenCalledWith("org-1", "org-pr", expect.objectContaining({ name: "Review requests", githubTrigger: pullRequests.githubTrigger }));
   });
 });

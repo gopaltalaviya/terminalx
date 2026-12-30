@@ -22,7 +22,7 @@ use serde_json::Value;
 
 pub use dialect::{AcpDialect, AcpLaunchSpec, PermissionDisposition, SessionLossDisposition};
 pub use dialects::{dialect_for, launch_spec_for};
-pub use discovery::{cached_models, discover_acp_models, invalidate_cache};
+pub use discovery::{cached_models, discover_acp_models, invalidate_cache, read_for_pickers};
 pub use protocol::{AcpParseOutput, AcpProtocol, AcpProtocolSnapshot, TOOL_ASK_REQUEST_PREFIX};
 
 use crate::structured_chat::provider::{
@@ -119,16 +119,26 @@ pub fn build_acp_command(config: &StructuredSessionConfig) -> Command {
     // Dialect env scrubbing runs first so explicit config.env / routes can layer on top.
     dialect.configure_env(&mut cmd, config);
 
-    for arg in &config.extra_args {
-        cmd.arg(arg);
-    }
-
     if config.provider == ProviderKind::Pi {
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
         cmd.args(["--mode", "rpc"]);
         if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
             cmd.args(["--model", model]);
         }
+    } else if config.provider == ProviderKind::Antigravity {
+        // `agy` uses Go flag parsing where subcommand flags must follow `acp`.
+        for arg in dialect.build_args(config) {
+            cmd.arg(arg);
+        }
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
     } else {
+        for arg in &config.extra_args {
+            cmd.arg(arg);
+        }
         for arg in dialect.build_args(config) {
             cmd.arg(arg);
         }
@@ -767,6 +777,30 @@ mod tests {
         assert!(envs.get("GEMINI_HOME").and_then(|v| v.as_deref()).is_some());
         // Ambient GEMINI_API_KEY was scrubbed (removed -> Some(None)).
         assert_eq!(envs.get("GEMINI_API_KEY"), Some(&None));
+    }
+
+    #[test]
+    fn antigravity_command_places_extra_args_after_acp_subcommand() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.extra_args = vec![
+            "--gemini-dir".into(),
+            "/tmp/isolated-agy".into(),
+            "--include-default-customizations=false".into(),
+        ];
+        let cmd = build_acp_command(&cfg);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "acp",
+                "--gemini-dir",
+                "/tmp/isolated-agy",
+                "--include-default-customizations=false",
+            ]
+        );
     }
 
     #[test]
@@ -3555,5 +3589,48 @@ mod tests {
         // Clearing effort or selecting "default" updates config without sending a bogus wire value.
         assert!(proto.set_effort(None).is_none());
         assert!(proto.set_model("default").is_none());
+    }
+
+    /// The shape `agy acp` 1.6.1 answers `session/new` with: the levels of the
+    /// current model as an option, and every model with every level it takes as
+    /// ids of their own.
+    #[test]
+    fn each_antigravity_model_offers_the_levels_it_takes_itself() {
+        let pairs = [
+            "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+            "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-carbon-low",
+            "gemini-pro-orchestrator",
+        ];
+        let mut answer = json!({
+            "models": {
+                "availableModels": pairs.iter().map(|id| json!({ "modelId": id, "name": id })).collect::<Vec<_>>(),
+                "currentModelId": "gemini-4-neon-high"
+            },
+            "configOptions": [
+                { "id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini Neon" },
+                    { "value": "gemini-4-carbon", "name": "Gemini Carbon" },
+                    { "value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)" }
+                ] },
+                { "id": "thought_level", "category": "thought_level", "currentValue": "xhigh", "options": [
+                    { "value": "low", "name": "Low" }, { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" }, { "value": "xhigh", "name": "Extra" }
+                ] }
+            ]
+        });
+        let dialect = dialect_for(&ProviderKind::Antigravity);
+        let read = |answer: &serde_json::Value| -> Vec<(String, Vec<String>, Option<String>)> {
+            dialect.extract_models(answer).into_iter().map(|m| (m.id, m.efforts, m.default_effort)).collect()
+        };
+        let levels = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(read(&answer), vec![
+            ("gemini-4-neon".into(), levels(&["low", "medium", "high", "xhigh"]), Some("xhigh".into())),
+            // Not the current model's levels: it has no `xhigh`, so that is not its default either.
+            ("gemini-4-carbon".into(), levels(&["low", "medium", "high"]), Some("high".into())),
+            ("gemini-pro-orchestrator".into(), levels(&[]), None),
+        ]);
+        // Without the list of pairs, the session's own levels are all there is to go by.
+        answer.as_object_mut().unwrap().remove("models");
+        assert!(read(&answer).iter().all(|(_, efforts, default)| efforts.len() == 4 && default.as_deref() == Some("xhigh")));
     }
 }

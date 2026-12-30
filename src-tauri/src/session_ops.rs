@@ -403,10 +403,18 @@ pub(crate) fn create_session_blocking(sink: &dyn EventSink, req: NewSession) -> 
     create_session_blocking_on(sink, req, None)
 }
 
+/// [`create_session_blocking`] for work that began from text written outside
+/// the app: its tab says so from its first moment ([`crate::outside_work`]).
+pub(crate) fn create_session_from_outside(sink: &dyn EventSink, req: NewSession, source: &crate::outside_work::Source) -> Result<SessionEntry> {
+    let (entry, workspace_created) = create_session_workspace(req, None, None, |tab| crate::outside_work::mark(tab, source)).map_err(err)?;
+    emit_created(sink, &entry, workspace_created);
+    Ok(entry)
+}
+
 /// [`create_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_session_blocking_on(sink: &dyn EventSink, req: NewSession, account: Option<&str>) -> Result<SessionEntry> {
     let account = requested_account(account)?;
-    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref()).map_err(err)?;
+    let (entry, workspace_created) = create_session_workspace(req, None, account.as_deref(), |_| {}).map_err(err)?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -425,7 +433,7 @@ pub(crate) fn create_named_session_blocking(sink: &dyn EventSink, req: NewSessio
 /// [`create_named_session_blocking`], its first tab on `account` (#980).
 pub(crate) fn create_named_session_blocking_on(sink: &dyn EventSink, req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
     let account = requested_account(account).map_err(WorkspaceError::InvalidArguments)?;
-    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref())?;
+    let (entry, workspace_created) = create_session_workspace(req, name, account.as_deref(), |_| {})?;
     emit_created(sink, &entry, workspace_created);
     Ok(entry)
 }
@@ -437,10 +445,10 @@ fn emit_created(sink: &dyn EventSink, entry: &SessionEntry, workspace_created: b
 
 #[cfg(test)]
 fn create_session_entry_with_name(req: NewSession, name: Option<&str>) -> std::result::Result<SessionEntry, WorkspaceError> {
-    create_session_workspace(req, name, None).map(|(entry, _)| entry)
+    create_session_workspace(req, name, None, |_| {}).map(|(entry, _)| entry)
 }
 
-fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
+fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>, mark: impl FnOnce(&mut TabEntry)) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
     let _request = crate::github_process::scope();
     let project_is_repo = crate::git::is_repo(Path::new(&req.project_path));
     if project_is_repo {
@@ -455,13 +463,17 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     if req.checkout_pr.is_some() && !project_is_repo {
         return Err(WorkspaceError::InvalidArguments("Pull requests require a Git project.".into()));
     }
-    let starting_pr = req.checkout_pr.map(|number| crate::github::pr_details(project_path, number).map_err(err)).transpose()?;
+    let (starting_pr, mut outside) = match req.checkout_pr {
+        Some(number) => crate::github::starting_pr(project_path, number).map(|(pr, outside)| (Some(pr), outside)).map_err(err)?,
+        None => (None, None),
+    };
     let id = uuid::Uuid::now_v7().to_string();
     let now = index::now();
     let requested_title = req.title.clone().filter(|t| !t.trim().is_empty())
         .or_else(|| req.issue.as_ref().map(|issue| format!("{} {}", issue.identifier, issue.title)));
     let first_tab = req.tab.as_ref().map(new_tab_entry).map(|mut tab| {
         set_tab_account(&mut tab, account);
+        mark(&mut tab);
         tab
     });
     let has_agent = first_tab.is_some();
@@ -533,13 +545,18 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
             None => available_worktree_name(project_path, generated_name, None)?,
         };
         let wt = if let Some(number) = req.checkout_pr {
-            git::checkout_pr_worktree(project_path, &name, number).map_err(err)?
+            git::checkout_pr_worktree(project_path, &name, number, outside.as_deref()).map_err(err)?
         } else {
-            match req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty()) {
-                Some(branch) => git::checkout_worktree(project_path, &name, branch).map_err(err)?,
-                None => git::create_worktree(project_path, &name, req.base_ref.as_deref()).map_err(err)?,
+            let branch = req.checkout_branch.as_deref().filter(|branch| !branch.trim().is_empty());
+            if let Some(from) = branch.or(req.base_ref.as_deref()) {
+                outside = crate::outside_code::of_branch(project_path, from).map_err(err)?;
+            }
+            match branch {
+                Some(branch) => git::checkout_worktree_from(project_path, &name, branch, outside.as_deref()).map_err(err)?,
+                None => git::create_worktree_from(project_path, &name, req.base_ref.as_deref(), outside.as_deref()).map_err(err)?,
             }
         };
+        if let Some(from) = &wt.outside { crate::outside_code::mark(&mut entry, from, true); }
         entry.bind_checkout_root(&wt.path);
         entry.cwd = wt.path;
         entry.worktree_name = Some(wt.name);
@@ -547,6 +564,10 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         entry.base_ref = Some(wt.base_tree);
         entry.worktree_base = wt.worktree_base;
         workspace_created = true;
+    }
+    // Or in a folder that is on such a branch now: that is said of the folder, not kept with the session.
+    if crate::outside_code::from(&entry).is_some() || project_is_repo && crate::outside_code::waits_in(Path::new(&entry.cwd)) {
+        entry.tabs.iter_mut().for_each(crate::outside_code::ask_first);
     }
 
     entry.title = requested_title.unwrap_or_else(|| {
@@ -601,6 +622,18 @@ fn adopt_existing_workspace(entry: &mut SessionEntry, project: &Path, cwd: &str)
         {
             entry.base_ref = source.base_ref;
             entry.worktree_base = source.worktree_base;
+        }
+        // Whose code it is goes with the checkout, whichever session opens it.
+        let there = sessions_within(index::load().map_err(err)?, &top);
+        let said = there.iter().find_map(|session| crate::outside_code::from(session).map(str::to_owned));
+        let from = match (said, entry.branch.as_deref()) {
+            (Some(from), _) => Some(from),
+            (None, Some(branch)) => crate::outside_code::of_branch(project, branch).map_err(err)?,
+            (None, None) => None,
+        };
+        if let Some(from) = from {
+            let held = there.iter().any(crate::outside_code::held) || git::setup_waits(&top);
+            crate::outside_code::mark(entry, &from, held);
         }
     }
     Ok(true)
@@ -1071,11 +1104,32 @@ pub(crate) fn workspace_disposition(project: &Path, path: &Path, fetch: bool) ->
     let path = checkout_root(project, path);
     let path = path.as_path();
     require_resolved_pr_creation(path)?;
-    let mut disposition = crate::workspaces::disposition(project, path);
-    if fetch && !disposition.is_main {
-        disposition.landed = Some(crate::landed::check(project, path, crate::landed::Fetch::Fresh));
+    let root = crate::paths::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let resolved = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let run_landed = fetch && resolved != root;
+    // Overlap the GitHub PR query in `workspaces::disposition` with the git
+    // fetch and merge check in `landed::check` instead of waiting on them serially.
+    let (mut disposition, landed, sessions) = if run_landed {
+        let ticket = crate::github_process::ticket();
+        let lane = crate::git_limiter::current_lane();
+        std::thread::scope(|scope| {
+            let landed_handle = scope.spawn(|| {
+                crate::github_process::with_ticket(ticket, || {
+                    crate::git_limiter::with_lane(lane, || crate::landed::check(project, path, crate::landed::Fetch::Fresh))
+                })
+            });
+            let disposition = crate::workspaces::disposition(project, path);
+            let sessions = sessions_in_workspace(path);
+            let landed = landed_handle.join().expect("landed check panicked");
+            (disposition, Some(landed), sessions)
+        })
+    } else {
+        (crate::workspaces::disposition(project, path), None, sessions_in_workspace(path))
+    };
+    if let Some(landed) = landed.filter(|_| !disposition.is_main) {
+        disposition.landed = Some(landed);
     }
-    let sessions = sessions_in_workspace(path)?;
+    let sessions = sessions?;
     disposition.sessions = sessions.len();
     disposition.session_ids = sessions.iter().map(|session| session.id.clone()).collect();
     disposition.session_titles = sessions.into_iter().map(|session| session.title).collect();
@@ -1216,7 +1270,7 @@ fn checkout_root_path_in(project: &Path, path: &Path, registered: &mut Registere
     resolved.unwrap_or(normalized)
 }
 
-fn session_checkout_root(session: &SessionEntry) -> PathBuf {
+pub(crate) fn session_checkout_root(session: &SessionEntry) -> PathBuf {
     session_checkout_root_in(session, &mut Registered::default())
 }
 
@@ -1520,7 +1574,12 @@ pub(crate) fn remove_workspace_fallible(sink: &dyn EventSink, request: &Workspac
             return Err(format!("{SESSIONS_CHANGED}. Nothing was removed. It now holds:\n{list}"));
         }
     }
-    let before = crate::landed::check(&project, &target, request.fetch);
+    let mut before = crate::landed::check(&project, &target, request.fetch);
+    if before.reused_recent_fetch && !permitted(&before, &request.confirmation) {
+        // A recent fetch did not permit removal (for example, the PR merged
+        // moments after the dialog fetched); fetch fresh before refusing.
+        before = crate::landed::check(&project, &target, crate::landed::Fetch::Fresh);
+    }
     if !permitted(&before, &request.confirmation) {
         return Err(needs_confirmation(&before, &request.confirmation, "Nothing was removed."));
     }
@@ -1646,6 +1705,9 @@ pub(crate) fn remove_session_entries(doomed: &[SessionEntry]) -> Result<()> {
         // one that was pointed elsewhere or moved into a project is covered.
         if let Err(error) = store::quick::remove(&session.id) {
             log::warn!("remove the scratch directory of session {}: {error:#}", session.id);
+        }
+        for tab in &session.tabs {
+            crate::outside_work::remove_antigravity_isolated_dir(&session.id, &tab.id);
         }
     }
     // What the agent CLIs kept for these sessions goes with them. Without
@@ -1783,6 +1845,7 @@ pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
     title.is_empty()
         || title == "New session"
         || title == QUICK_CHAT_TITLE
+        || crate::names::is_worktree_name(title)
         || crate::bots::chat::is_default_chat_title(session)
 }
 
@@ -1802,13 +1865,32 @@ pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str
 }
 
 /// Whether `title` is one the app made up: the untitled default, the opening
-/// prompt's first line (cut short), or the name generated from that prompt.
+/// prompt's first line (cut short, with or without an attribution envelope,
+/// leading slash command, or stripped conversational/politeness leaders as in
+/// desktop `initialSessionTitle`), or the name generated from that prompt.
 fn automatic_title(title: &str, first_prompt: &str) -> bool {
     let title = title.trim();
+    let title_lower = title.to_lowercase();
+    let stripped = crate::store::conversation_titles::title_request(first_prompt);
+    let prompt_body = crate::session_names::body(first_prompt);
+    let desktop_60 = crate::session_names::initial_session_title(first_prompt, 60);
+    let desktop_80 = crate::session_names::initial_session_title(first_prompt, 80);
+    let matches_opening_line = |source: &str| {
+        source
+            .trim()
+            .lines()
+            .next()
+            .is_some_and(|line| line.trim().to_lowercase().starts_with(&title_lower))
+    };
     title.is_empty()
         || title == "New session"
         || title == QUICK_CHAT_TITLE
-        || first_prompt.trim().lines().next().is_some_and(|line| line.trim().starts_with(title))
+        || matches_opening_line(first_prompt)
+        || matches_opening_line(prompt_body)
+        || matches_opening_line(&stripped)
+        || (!desktop_60.is_empty() && desktop_60.eq_ignore_ascii_case(title))
+        || (!desktop_80.is_empty() && desktop_80.eq_ignore_ascii_case(title))
+        || crate::store::conversation_titles::initial_title(first_prompt).is_some_and(|name| name == title)
         || crate::store::conversation_titles::request_title(first_prompt).is_some_and(|name| name == title)
         || crate::session_names::generated_name(first_prompt).is_some_and(|name| name == title)
 }
@@ -1820,6 +1902,8 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
     } else {
         None
     };
+    // Read before the index is held: it asks Git.
+    let switched_on = patch.auto_pr.is_some_and(|choice| choice.on == Some(true)).then(|| crate::outside_code::switched_on_for(session_id));
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
             s.title = title.clone();
@@ -1832,6 +1916,7 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
         }
         if let Some(choice) = patch.auto_pr {
             s.auto_pr = s.auto_pr.with(choice);
+            if let Some(from) = switched_on.clone() { crate::outside_code::keep_switched_on(s, from); }
         }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {
@@ -1851,6 +1936,13 @@ pub(crate) fn add_tab_entry(session_id: &str, tab: &NewTab) -> Result<TabEntry> 
 /// account another tab of its agent in the session asked for.
 pub(crate) fn add_tab_entry_on(session_id: &str, tab: &NewTab, account: Option<&str>) -> Result<TabEntry> {
     insert_tab_entry(session_id, tab, account, new_tab_entry(tab), true)
+}
+
+/// [`add_tab_entry`] for a tab that goes on with `with`'s work, or looks at it.
+pub(crate) fn add_tab_entry_beside(session_id: &str, tab: &NewTab, with: &TabEntry) -> Result<TabEntry> {
+    let mut entry = new_tab_entry(tab);
+    crate::outside_work::carry(with, &mut entry);
+    insert_tab_entry(session_id, tab, None, entry, true)
 }
 
 /// The tab entry key that names the live Swarm Mode worker a tab was opened
@@ -1948,6 +2040,7 @@ pub(crate) fn close_tab_entry(session_id: &str, tab_id: &str) -> Result<()> {
         if let Ok(path) = store::log_path(&session_id, &tab_id) {
             let _ = std::fs::remove_file(path);
         }
+        crate::outside_work::remove_antigravity_isolated_dir(&session_id, &tab_id);
     }
     Ok(())
 }
@@ -3920,6 +4013,36 @@ mod tests {
         assert!(!git::worktree_branch_names(dir.path()).contains(&name));
     }
 
+    fn recent_fetch_removal_reuses_fresh_fetch_and_refetches_if_a_merge_just_landed() {
+        let _home = crate::store::temp_home();
+        let (dir, remote) = repo_with_remote();
+        let session = worktree_session(dir.path());
+        let cwd = Path::new(&session.cwd);
+        std::fs::write(cwd.join("feature.txt"), "done\n").unwrap();
+        git::run(cwd, &["add", "."]).unwrap();
+        git::run(cwd, &["commit", "-q", "-m", "feature"]).unwrap();
+        let branch = session.branch.clone().unwrap();
+        git::run(cwd, &["push", "-q", "origin", &branch]).unwrap();
+
+        // Opening the dialog fetches origin/main while the branch is not merged yet.
+        let disp = workspace_disposition(dir.path(), cwd, true).unwrap();
+        assert!(!disp.landed.as_ref().unwrap().safe);
+
+        // The PR merges on the remote moments later.
+        let other = tempfile::tempdir().unwrap();
+        git::run(other.path(), &["clone", "-q", remote.path().to_str().unwrap(), "."]).unwrap();
+        git::run(other.path(), &["config", "user.email", "t@example.com"]).unwrap();
+        git::run(other.path(), &["config", "user.name", "T"]).unwrap();
+        git::run(other.path(), &["merge", "-q", "--no-ff", "-m", "merge", &format!("origin/{branch}")]).unwrap();
+        git::run(other.path(), &["push", "-q", "origin", "main"]).unwrap();
+
+        // Removing with Fetch::Recent sees the recent fetch is not safe yet, falls back to Fetch::Fresh, and succeeds.
+        let mut req = request(&session, SessionsFate::Delete, Confirmation::Single, git::DirectDelete::Never);
+        req.fetch = crate::landed::Fetch::Recent(std::time::Duration::from_secs(30));
+        remove_workspace(&sink(), &req, &|_| {}).unwrap();
+        assert!(!cwd.exists());
+    }
+
     fn an_unmerged_branch_is_kept_even_after_the_second_confirmation() {
         let _home = crate::store::temp_home();
         let (dir, _remote) = repo_with_remote();
@@ -4175,6 +4298,7 @@ mod tests {
     #[test]
     fn session_ops_batch_7() {
         a_clean_merged_workspace_needs_no_second_confirmation_and_its_branch_goes();
+        recent_fetch_removal_reuses_fresh_fetch_and_refetches_if_a_merge_just_landed();
         an_unmerged_branch_is_kept_even_after_the_second_confirmation();
         a_workspace_with_an_initialised_submodule_can_be_removed_after_the_second_confirmation();
         a_folder_that_is_not_on_disk_cannot_be_checked_and_needs_the_second_confirmation();

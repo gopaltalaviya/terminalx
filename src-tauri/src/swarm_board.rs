@@ -367,6 +367,10 @@ pub struct SwarmMember {
     pub last_post_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// Killed while its device could not be reached: its agent may still run there, and is
+    /// stopped when the device answers again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_pending: bool,
 }
 
 impl SwarmMember {
@@ -554,6 +558,9 @@ pub struct MemberBoardRead {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }
+
+/// Tag of a report the host posted for a worker on another device.
+pub const REMOTE_RELAY_TAG: &str = "remote-relay";
 
 /// The most messages `swarm_wait` returns at once when it hands back unread messages
 /// instead of parking; the rest stay unread for the next call.
@@ -1036,8 +1043,42 @@ pub struct SwarmCheckpoint {
     pub active_channels: Vec<String>,
     #[serde(default)]
     pub archived_channels: Vec<String>,
+    /// By member id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_records: BTreeMap<String, RemoteWorkerRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+}
+
+/// What the host keeps about a worker on another device besides its place on the roster.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWorkerRecord {
+    /// The project it was started in, as the coordinator named it: a worktree's path does not
+    /// tell a device that shares several projects which one it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The tab and event seq of the last turn end taken from it, so that one sent again is
+    /// not posted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_turn: Option<(String, u64)>,
+    /// The messages being sent to it, until its device says that it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_wake: Option<OpenRemoteWake>,
+}
+
+/// Board messages sent to a worker on another device, whose answer has not come. The device may
+/// have them all the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRemoteWake {
+    pub tab_id: String,
+    pub since: u64,
+    pub through: u64,
+    /// A turn of the worker ended after they were first sent. When its device then says that it
+    /// has them, that may have been their turn, and no other end would come.
+    #[serde(default)]
+    pub turn_ended: bool,
 }
 
 /// Reconstructed runtime state returned by [`restore_checkpoint`].
@@ -1054,6 +1095,8 @@ pub struct RestoredState {
     pub subscriptions: BTreeMap<String, Vec<String>>,
     pub active_channels: HashSet<String>,
     pub archived_channels: HashSet<String>,
+    #[serde(default)]
+    pub remote_records: BTreeMap<String, RemoteWorkerRecord>,
 }
 
 /// Full swarm snapshot matching `SwarmBoardState` in `src/lib/swarmBoard.ts`.
@@ -1617,6 +1660,7 @@ pub fn restore_checkpoint(bytes: &[u8]) -> Result<(RestoredState, Vec<SwarmWake>
         subscriptions: checkpoint.subscriptions,
         active_channels,
         archived_channels,
+        remote_records: checkpoint.remote_records,
     };
 
     Ok((restored, uncertain_deliveries))
@@ -1642,6 +1686,8 @@ pub struct SwarmInstance {
     pub active_channels: HashSet<String>,
     pub archived_channels: HashSet<String>,
     pub uncertain_deliveries: Vec<SwarmWake>,
+    /// By member id, for workers on another device.
+    remote_records: BTreeMap<String, RemoteWorkerRecord>,
     /// Consecutive failed wake turns per member handle (in memory only).
     failed_turns: HashMap<String, u32>,
     /// Members whose current turn was started by a delivered (acknowledged) wake.
@@ -1689,6 +1735,7 @@ impl SwarmInstance {
             active_channels: HashSet::new(),
             archived_channels: HashSet::new(),
             uncertain_deliveries: Vec::new(),
+            remote_records: BTreeMap::new(),
             failed_turns: HashMap::new(),
             wake_turns: HashSet::new(),
             tx,
@@ -1772,6 +1819,7 @@ impl SwarmInstance {
             subscriptions: self.subscriptions_map(),
             active_channels: active,
             archived_channels: archived,
+            remote_records: self.remote_records.clone(),
             updated_at: Some(self.plan.updated_at.clone()),
         }
     }
@@ -2066,12 +2114,18 @@ impl SwarmInstance {
             }
         }
         let seq = message.seq;
+        // The host posts a remote worker's report for it. That worker cannot read this board,
+        // so its report must not count what arrived during the turn as read.
+        let relayed = message.tags.iter().any(|tag| tag == REMOTE_RELAY_TAG);
         for member in &mut self.plan.members {
             if member.name == message.sender {
                 member.last_post_seq = seq;
+                member.last_active_at = Some(message.created_at.clone());
+                if relayed {
+                    continue;
+                }
                 member.last_read_seq = member.last_read_seq.max(seq);
                 member.wait_since = member.wait_since.max(seq);
-                member.last_active_at = Some(message.created_at.clone());
                 if self.pending.get(&member.name).is_some_and(|&through| through <= member.wait_since) {
                     self.pending.remove(&member.name);
                 }
@@ -2384,6 +2438,7 @@ impl SwarmManager {
             active_thread_id: Some("goal".to_string()),
             last_post_seq: 0,
             brief: Some(goal.clone()),
+            stop_pending: false,
         };
         coordinator.sync_model();
 
@@ -2675,6 +2730,12 @@ impl SwarmManager {
         Ok(snapshot)
     }
 
+    /// A member joins the board before its chat exists, and an open window knows only what it was sent. It gets the
+    /// member again once the two are tied: what it says of the chat, such as that it waits for an answer, needs the tie.
+    fn tell_member_bound(&self, tx: &broadcast::Sender<SwarmBoardEvent>, swarm_id: &str, member: &SwarmMember) {
+        self.emit_event(Some(tx), SwarmBoardEvent::MemberAdded { swarm_id: swarm_id.to_string(), member: Box::new(member.clone()) });
+    }
+
     /// Bind a `(session_id, tab_id)` to a swarm member on the roster.
     pub fn bind_member_tab(
         &self,
@@ -2706,6 +2767,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2745,6 +2809,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2788,6 +2855,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -2836,6 +2906,9 @@ impl SwarmManager {
         let updated = member.clone();
         inst.plan.updated_at = now;
         inst.persist_state_files()?;
+        let tx = inst.tx.clone();
+        drop(swarms);
+        self.tell_member_bound(&tx, swarm_id, &updated);
         Ok(updated)
     }
 
@@ -3166,6 +3239,11 @@ impl SwarmManager {
             {
                 bail!("worker '@{handle}' already exists in swarm '{swarm_id}'");
             }
+            if inst.plan.members.iter().any(|m| m.name == handle && m.stop_pending) {
+                bail!(
+                    "an earlier worker '@{handle}' may still be running on a device that is away. It is stopped when the device connects again. Pick another name until then, or kill '@{handle}' again to forget it and free its name: its agent may then keep running on the device."
+                );
+            }
             // Early, before a worktree is made; checked again under the write lock below.
             inst.ensure_member_slot(max_members)?;
             let fallback_thread = inst.plan.threads.first().map(|t| t.id.clone());
@@ -3248,6 +3326,7 @@ impl SwarmManager {
             active_thread_id: effective_thread.clone(),
             last_post_seq: 0,
             brief: Some(brief.clone()),
+            stop_pending: false,
         };
         member.sync_model();
 
@@ -3757,6 +3836,135 @@ impl SwarmManager {
         Ok(())
     }
 
+    /// A remote worker gets its brief as its first prompt, so the board's copy counts as read.
+    pub fn mark_brief_delivered(&self, swarm_id: &str, name: &str) -> Result<()> {
+        let handle = normalize_handle(name);
+        let brief_seq = {
+            let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+            swarms
+                .get(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.tags.iter().any(|tag| tag == "brief") && m.mentions.contains(&handle))
+                .map(|m| m.seq)
+        };
+        match brief_seq {
+            Some(seq) => self.advance_read_cursor(swarm_id, &handle, seq),
+            None => Ok(()),
+        }
+    }
+
+    fn change_remote_record(
+        &self,
+        swarm_id: &str,
+        member_id: &str,
+        change: impl FnOnce(&mut RemoteWorkerRecord),
+    ) -> Result<()> {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        // A reused name gives its place on the roster to a new member: the old one's record goes.
+        let members = &inst.plan.members;
+        inst.remote_records.retain(|id, _| members.iter().any(|m| &m.id == id));
+        change(inst.remote_records.entry(member_id.to_string()).or_default());
+        inst.persist_checkpoint()
+    }
+
+    fn remote_record(&self, swarm_id: &str, member_id: &str) -> Option<RemoteWorkerRecord> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms.get(swarm_id)?.remote_records.get(member_id).cloned()
+    }
+
+    /// Remember the project a remote worker is started in, for when it has to be started again.
+    pub fn set_remote_project(&self, swarm_id: &str, member_id: &str, project: Option<String>) -> Result<()> {
+        self.change_remote_record(swarm_id, member_id, |record| record.project = project)
+    }
+
+    /// The project a remote worker was started in, when the coordinator named one.
+    pub fn remote_project(&self, swarm_id: &str, member_id: &str) -> Option<String> {
+        self.remote_record(swarm_id, member_id)?.project
+    }
+
+    /// Remember that the turn that ended at event `turn_seq` of `tab_id` was taken.
+    pub fn record_remote_turn(&self, swarm_id: &str, member_id: &str, tab_id: &str, turn_seq: u64) -> Result<()> {
+        self.change_remote_record(swarm_id, member_id, |record| {
+            record.reported_turn = Some((tab_id.to_string(), turn_seq));
+        })
+    }
+
+    /// Remember that the messages after `since` up to `through` go to a remote worker now.
+    /// Returns how far to send: messages that got no answer go out again by themselves, since the
+    /// device knows them by their range and would take them with a newer one as another task.
+    pub fn begin_remote_wake(&self, swarm_id: &str, member_id: &str, tab_id: &str, since: u64, through: u64) -> Result<u64> {
+        let mut send_through = through;
+        self.change_remote_record(swarm_id, member_id, |record| match &record.open_wake {
+            Some(open) if open.tab_id == tab_id && open.since == since => send_through = open.through,
+            _ => record.open_wake = Some(OpenRemoteWake { tab_id: tab_id.to_string(), since, through, turn_ended: false }),
+        })?;
+        Ok(send_through)
+    }
+
+    /// Whether the turn that ended at event `turn_seq` of `tab_id` was taken before. Another
+    /// tab, as after a provider switch, counts its events from the start again.
+    pub fn remote_turn_reported(&self, swarm_id: &str, member_id: &str, tab_id: &str, turn_seq: u64) -> bool {
+        self.remote_record(swarm_id, member_id)
+            .and_then(|record| record.reported_turn)
+            .is_some_and(|(tab, last)| tab == tab_id && turn_seq <= last)
+    }
+
+    /// A worker was killed while its device was still starting it, and the agent that came of it
+    /// could not be stopped: keep where it runs, so it is stopped when the device answers.
+    /// `false` when the worker is not a killed member of the swarm.
+    pub fn remember_unstopped_worker(
+        &self,
+        swarm_id: &str,
+        member_id: &str,
+        session_id: &str,
+        tab_id: &str,
+        machine_target: SwarmMachineTarget,
+    ) -> Result<bool> {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let Some(member) = inst.plan.members.iter_mut().find(|m| m.id == member_id && !m.is_live()) else {
+            return Ok(false);
+        };
+        member.session_id = Some(session_id.to_string());
+        member.tab_id = Some(tab_id.to_string());
+        member.machine_target = machine_target;
+        member.stop_pending = true;
+        inst.plan.updated_at = Utc::now().to_rfc3339();
+        inst.persist_state_files()?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_last_active_for_tests(&self, swarm_id: &str, name: &str, at: chrono::DateTime<Utc>) {
+        let mut swarms = self.swarms.write().unwrap();
+        let member = swarms.get_mut(swarm_id).unwrap().plan.members.iter_mut().find(|m| m.name == name).unwrap();
+        member.last_active_at = Some(at.to_rfc3339());
+    }
+
+    /// Remember (or forget) that a killed remote worker's agent still has to be stopped.
+    pub fn set_stop_pending(&self, swarm_id: &str, member_id: &str, pending: bool) -> Result<()> {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        if let Some(member) = inst.plan.members.iter_mut().find(|m| m.id == member_id) {
+            if member.stop_pending != pending {
+                member.stop_pending = pending;
+                inst.plan.updated_at = Utc::now().to_rfc3339();
+                inst.persist_state_files()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn read_for_member(
         &self,
         swarm_id: &str,
@@ -4055,6 +4263,7 @@ impl SwarmManager {
         inst.pending
             .keys()
             .filter_map(|name| inst.plan.members.iter().find(|m| &m.name == name))
+            .filter(|m| m.is_live())
             .filter_map(|m| {
                 Some((
                     m.name.clone(),
@@ -4173,7 +4382,9 @@ impl SwarmManager {
     ///
     /// - Verifies exact `wake.lease` match against the active lease.
     /// - On `accepted == true`: advances `last_nudged_seq = max(last_nudged_seq, wake.through)`
-    ///   and transitions member into `SwarmWakeMode::Working`.
+    ///   and transitions member into `SwarmWakeMode::Working`. A remote worker whose turn ended
+    ///   since these messages were first sent stays parked (see [`OpenRemoteWake`]): should they
+    ///   have started another turn, its end is reported from there too.
     /// - On `accepted == false`: releases the lease and re-queues `wake.through` without
     ///   advancing cursors.
     pub fn ack_wake(&self, swarm_id: &str, wake: &SwarmWake, accepted: bool) -> Result<()> {
@@ -4202,8 +4413,17 @@ impl SwarmManager {
             inst.leased.remove(&handle);
 
             if accepted {
+                let member_id = inst.plan.members.iter().find(|m| m.name == handle).map(|m| m.id.clone()).unwrap_or_default();
+                let turn_ended = inst.remote_records.get_mut(&member_id).and_then(|record| record.open_wake.take()).is_some_and(|open| open.turn_ended);
                 if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
-                    if member.is_live() {
+                    if member.is_live() && turn_ended {
+                        member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
+                        member.last_read_seq = member.last_read_seq.max(wake.through);
+                        member.wait_since = member.wait_since.max(wake.through);
+                        member.last_active_at = Some(now.clone());
+                        // What was posted since is still to be sent.
+                        inst.rescan_pending_for_member(&handle);
+                    } else if member.is_live() {
                         member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
                         member.wake_mode = SwarmWakeMode::Working;
                         member.state = SwarmMemberState::Working;
@@ -4323,6 +4543,10 @@ impl SwarmManager {
             let mut state_changed = false;
             let mut stats_updated = false;
             let mut parked_quietly = false;
+            let member_id = inst.plan.members[member_idx].id.clone();
+            if let Some(open) = inst.remote_records.get_mut(&member_id).and_then(|record| record.open_wake.as_mut()) {
+                open.turn_ended = true;
+            }
             // The coordinator owns the user's tab. Killing it unbinds the tab, so the
             // next `manage_swarm` call would create a brand-new swarm. Park it instead,
             // unless the turns its wakes start keep failing.
@@ -4962,7 +5186,7 @@ impl SwarmManager {
             bail!("cannot kill the swarm coordinator");
         }
         let now = Utc::now().to_rfc3339();
-        let (member, root_dir, worktrees_dir, tx) = {
+        let (mut member, root_dir, worktrees_dir, tx) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -4977,6 +5201,8 @@ impl SwarmManager {
             }
             member.mark_killed();
             member.last_active_at = Some(now.clone());
+            // Written down before the stop is tried: it can take long, or be cut off by a restart.
+            member.stop_pending = !member.machine_target.kind.is_local() && member.session_id.is_some();
             let updated = member.clone();
             inst.pending.remove(&handle);
             inst.leased.remove(&handle);
@@ -4986,6 +5212,7 @@ impl SwarmManager {
             inst.persist_host_stats()?;
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
+        let mut still_running = None;
         let kept_worktree = match stop(&member) {
             Ok(()) => {
                 remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
@@ -4996,9 +5223,14 @@ impl SwarmManager {
                 if let Some(path) = &kept {
                     log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
                 }
+                still_running = Some(why);
                 kept
             }
         };
+        if still_running.is_none() && member.stop_pending {
+            self.set_stop_pending(swarm_id, &member.id, false)?;
+            member.stop_pending = false;
+        }
         self.emit_event(
             Some(&tx),
             SwarmBoardEvent::MemberKilled {
@@ -5009,6 +5241,7 @@ impl SwarmManager {
         Ok(Some(KilledWorker {
             member,
             kept_worktree,
+            still_running,
         }))
     }
 
@@ -5061,6 +5294,9 @@ impl SwarmManager {
     /// reaches it) and before its worktree is checked: whatever `stop` ends cannot write there
     /// after the check. `stop` answers why the worker may still run when it could not end
     /// it; its worktree is then kept, never removed.
+    ///
+    /// Killing a worker again whose device never answered tries the stop once more and then
+    /// forgets it: a device that was unpaired never answers, and would hold the name for good.
     pub fn kill_worker_then(
         &self,
         swarm_id: &str,
@@ -5072,7 +5308,7 @@ impl SwarmManager {
             bail!("cannot kill the swarm coordinator");
         }
         let now = Utc::now().to_rfc3339();
-        let (member, root_dir, worktrees_dir, tx) = {
+        let (mut member, killed_before, root_dir, worktrees_dir, tx) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -5085,8 +5321,11 @@ impl SwarmManager {
                 .iter_mut()
                 .find(|m| m.name == handle)
                 .ok_or_else(|| anyhow!("worker '@{handle}' not found in swarm '{swarm_id}'"))?;
+            let killed_before = !member.is_live() && member.stop_pending;
             member.mark_killed();
             member.last_active_at = Some(now.clone());
+            // Written down before the stop is tried: it can take long, or be cut off by a restart.
+            member.stop_pending = !member.machine_target.kind.is_local() && member.session_id.is_some();
             let updated = member.clone();
             inst.pending.remove(&handle);
             inst.leased.remove(&handle);
@@ -5094,8 +5333,9 @@ impl SwarmManager {
             inst.plan.updated_at = now;
             inst.persist_state_files()?;
             inst.persist_host_stats()?;
-            (updated, root_dir, worktrees_dir, inst.tx.clone())
+            (updated, killed_before, root_dir, worktrees_dir, inst.tx.clone())
         };
+        let mut still_running = None;
         let kept_worktree = match stop(&member) {
             Ok(()) => {
                 remove_own_workspace(swarm_id, &member, &root_dir, &worktrees_dir);
@@ -5106,9 +5346,14 @@ impl SwarmManager {
                 if let Some(path) = &kept {
                     log::warn!("worker '@{handle}' of swarm '{swarm_id}' may still run ({why}): its worktree {path} was kept");
                 }
+                still_running = Some(why);
                 kept
             }
         };
+        if member.stop_pending && (still_running.is_none() || killed_before) {
+            self.set_stop_pending(swarm_id, &member.id, false)?;
+            member.stop_pending = false;
+        }
 
         self.emit_event(
             Some(&tx),
@@ -5118,7 +5363,7 @@ impl SwarmManager {
             },
         );
 
-        Ok(KilledWorker { member, kept_worktree })
+        Ok(KilledWorker { member, kept_worktree, still_running })
     }
 
     /// List all known swarms sorted newest-updated first.
@@ -5395,6 +5640,7 @@ fn load_swarm_locked(dir: &Path) -> Result<SwarmInstance> {
         inst.next_lease = restored.next_lease;
         inst.active_channels = restored.active_channels;
         inst.archived_channels = restored.archived_channels;
+        inst.remote_records = restored.remote_records;
         inst.uncertain_deliveries = uncertain;
         // Replay only posts durable before a crash but absent from the checkpoint.
         // Replaying older records could re-enqueue already delivered wakes.
@@ -5494,7 +5740,7 @@ fn git_in_dir(dir: &Path) -> Command {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git_in_dir(dir).args(args).output().ok()?;
+    let out = git_in_dir(dir).args(crate::git::hooks_for(dir, args)).args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -5574,7 +5820,7 @@ fn resolve_branch_base(repo: &Path, requested: Option<&str>) -> Result<String> {
         .ok_or_else(|| anyhow!("'{}' has no commit to branch from", repo.display()))
 }
 
-fn prepare_worker_workspace(
+pub(crate) fn prepare_worker_workspace(
     swarm_id: &str,
     handle: &str,
     root_dir: &str,
@@ -5624,8 +5870,14 @@ fn prepare_worker_workspace(
             }
             if let Some(base) = base {
                 let branch = swarm_branch_name(swarm_id, handle);
+                // From a workspace whose hooks wait for a person, or from a branch with another
+                // repository's code: they are off in the worker's worktree too.
+                let hooks_off = crate::git::setup_waits(repo)
+                    || request.base_ref.as_deref().is_some_and(|base| !matches!(crate::outside_code::of_branch(repo, base.trim()), Ok(None)));
+                let hooks: &[&str] = if hooks_off { &["-c", "core.hooksPath=/dev/null"] } else { &[] };
                 // `-b` refuses an existing branch, so a branch made here is always the swarm's own.
                 let branch_attempt = git_in_dir(repo)
+                    .args(hooks)
                     .args(["worktree", "add", "-b", &branch])
                     .arg(&target)
                     .arg(&base)
@@ -5634,6 +5886,7 @@ fn prepare_worker_workspace(
                 let created = match branch_attempt {
                     Ok(out) if out.status.success() => true,
                     _ => git_in_dir(repo)
+                        .args(hooks)
                         .args(["worktree", "add", "--detach"])
                         .arg(&target)
                         .arg(&base)
@@ -5643,6 +5896,7 @@ fn prepare_worker_workspace(
                 };
 
                 if created {
+                    if hooks_off { crate::git::hooks_off(&target).context("Git hooks could not be turned off in the worker's worktree")?; }
                     return Ok(Some(target.to_string_lossy().into_owned()));
                 }
             }
@@ -5682,6 +5936,8 @@ fn own_workspace<'a>(member: &'a SwarmMember, worktrees_dir: &Path) -> Option<&'
 pub struct KilledWorker {
     pub member: SwarmMember,
     pub kept_worktree: Option<String>,
+    /// Why its agent may still run, when it could not be stopped.
+    pub still_running: Option<String>,
 }
 
 /// A swarm's root as given: an existing directory that is either the top of a git work
@@ -5808,6 +6064,7 @@ fn cleanup_worker_workspace(root_dir: &str, worktrees_dir: &Path, target: &Path,
     }
     // No `--force`: git checks once more and refuses a worktree it finds changed.
     let removed = git_in_dir(&owner_repo)
+        .args(crate::git::HOOKS_OFF)
         .args(["worktree", "remove"])
         .arg(target)
         .output()
@@ -5945,6 +6202,7 @@ pub mod commands {
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub async fn swarm_remote_turn_completed(
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
@@ -5953,6 +6211,7 @@ pub mod commands {
         summary: Option<String>,
         failed: Option<bool>,
         error: Option<String>,
+        turn_seq: Option<u64>,
     ) -> Result<serde_json::Value, String> {
         let params = json!({
             "sessionId": session_id,
@@ -5960,9 +6219,23 @@ pub mod commands {
             "summary": summary,
             "failed": failed.unwrap_or(false),
             "error": error,
+            "turnSeq": turn_seq,
         });
         run_or_fallback(app_state, manager, "remoteTurnCompleted", params, move |_mgr| {
             Ok(json!({ "relayed": false }))
+        })
+        .await
+    }
+
+    /// A device answers again: stop the workers killed while it was away, then send what waits
+    /// for the ones on it.
+    #[tauri::command]
+    pub async fn swarm_resume_remote_workers(
+        app_state: tauri::State<'_, crate::AppState>,
+        manager: tauri::State<'_, Arc<SwarmManager>>,
+    ) -> Result<serde_json::Value, String> {
+        run_or_fallback(app_state, manager, "resumeRemoteWorkers", json!({}), move |_mgr| {
+            Ok(json!({ "delivered": 0 }))
         })
         .await
     }
@@ -6378,6 +6651,7 @@ mod tests {
             active_thread_id: None,
             last_post_seq: 0,
             brief: None,
+            stop_pending: false,
         }
     }
 
@@ -6610,6 +6884,33 @@ mod tests {
         assert_eq!(wake.member, "worker-1");
         assert_eq!(wake.through, 2);
         assert_eq!(wake.lease, 1);
+    }
+
+    #[test]
+    fn an_open_board_is_sent_a_worker_again_once_its_chat_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Coupons", "Ship coupons", "").unwrap();
+        let mut board = mgr.subscribe_all();
+        let mut chats = move || {
+            let mut seen = Vec::new();
+            while let Ok(event) = board.try_recv() {
+                if let SwarmBoardEvent::MemberAdded { member, .. } = event {
+                    seen.push((member.name.clone(), member.tab_id.clone(), member.machine_target.kind.is_local()));
+                }
+            }
+            seen
+        };
+        let near = mgr.add_worker(&swarm.swarm_id, "near", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Do it", None).unwrap();
+        let far = mgr.add_worker(&swarm.swarm_id, "far", "Worker", "m1", SwarmWorkspaceMode::Inherit, "Do it", None).unwrap();
+        assert_eq!(chats(), [("near".to_string(), None, true), ("far".to_string(), None, true)]);
+        mgr.bind_member_tab_if_member_id(&swarm.swarm_id, "near", &near.id, "s1", "t1").unwrap();
+        let studio = SwarmMachineTarget { kind: SwarmMachineKind::Machine, host_id: "machine:studio".into(), label: None };
+        mgr.bind_remote_worker_if_member_id(&swarm.swarm_id, "far", &far.id, "s2", "t2", studio, None).unwrap();
+        assert_eq!(chats(), [("near".to_string(), Some("t1".to_string()), true), ("far".to_string(), Some("t2".to_string()), false)]);
+        // One that was taken off meanwhile is not brought back.
+        assert!(mgr.bind_member_tab_if_member_id(&swarm.swarm_id, "near", "another", "s3", "t3").is_err());
+        assert!(chats().is_empty());
     }
 
     #[test]
@@ -7806,6 +8107,7 @@ mod tests {
                 active_thread_id: Some("goal".into()),
                 last_post_seq: 3,
                 brief: Some("Build RPC".into()),
+                stop_pending: false,
             }),
         };
 

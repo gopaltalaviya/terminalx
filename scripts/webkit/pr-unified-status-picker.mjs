@@ -304,7 +304,7 @@ export function mount(root) {
   root.render(<TooltipProvider><div className="h-dvh bg-background p-10 text-foreground"><Menu /></div></TooltipProvider>);
 }
 `,
-  // 08: Settings › General, where the Writing group is. The tab is long, so it scrolls in a box of the window's height.
+  // 08: Settings → General, where the Writing group is. The tab is long, so it scrolls in a box of the window's height.
   writing: String.raw`
 import { GeneralTab } from '/src/components/settings/SettingsSections.tsx';
 import { Frame } from '/proof-shared.tsx';
@@ -1002,10 +1002,10 @@ try {
         await settings.waitForTimeout(300);
         await shot(settings, "08", "settings-writing", theme);
         check(await group.getByRole("switch", { name: "Spell check while typing" }).count() === 1, "spell check switch in Writing");
-        check(await group.getByRole("switch", { name: "AI Editor" }).count() === 1, "AI Editor switch in Writing");
-        check(await group.getByRole("combobox", { name: "AI Editor model" }).count() === 1, "AI Editor model in Writing");
+        check(await group.getByRole("switch", { name: "AI editor" }).count() === 1, "AI editor switch in Writing");
+        check(await group.getByRole("combobox", { name: "AI editor model" }).count() === 1, "AI editor model in Writing");
         check(await group.getByRole("radiogroup", { name: "English variant" }).count() === 1, "English variant in Writing");
-        const ai = group.getByRole("switch", { name: "AI Editor" });
+        const ai = group.getByRole("switch", { name: "AI editor" });
         await ai.hover();
         await shot(settings, "08", "settings-writing-switch-hover", theme, { clip: await around(settings, ai, 160) });
         await settings.mouse.move(5, 5);
@@ -1019,7 +1019,7 @@ try {
     const page = await mountScene(browser, "aieditor", theme, { viewport: { width: 1000, height: 760 } });
     try {
       const panel = page.getByTestId("ai-editor-panel");
-      await need(panel, "AI Editor panel");
+      await need(panel, "AI editor panel");
       check(await page.getByTestId("ai-editor-diff").count() === 0, "nothing is checked on open");
       const run = page.getByTestId("ai-editor-run");
       await need(run, "Check my text");
@@ -1078,8 +1078,8 @@ try {
         await shot(page, "09", "permission-menu", theme);
         const text = await menu.innerText();
         check(/Ask every time/.test(text), `"Ask every time" in the menu: ${text.replace(/\s+/g, " ")}`);
-        check(/Bypass permissions/.test(text), `"Bypass permissions" in the menu: ${text.replace(/\s+/g, " ")}`);
-        const bypass = menu.getByText("Bypass permissions").first();
+        check(/Full access/.test(text), `"Full access" in the menu: ${text.replace(/\s+/g, " ")}`);
+        const bypass = menu.getByText("Full access").first();
         if (await bypass.count()) {
           await bypass.hover();
           await page.waitForTimeout(200);
@@ -1106,7 +1106,7 @@ try {
         await shot(busy, "09", "follow-up-send-now-hover", theme);
         await sendNow.click();
         await busy.waitForTimeout(300);
-        check(await track.getAttribute("aria-label") === "Follow-up mode: Send now" && (await track.innerText()).trim() === "Send now", `the track then reads Send now: ${await track.innerText()}`);
+        check(await track.getAttribute("aria-label") === "Follow-up mode: Send right away" && (await track.innerText()).trim() === "Send now", `the track then reads Send now: ${await track.innerText()}`);
         check(await busy.getByText("Interrupt", { exact: true }).count() === 0, "no Interrupt wording once picked");
         await shot(busy, "09", "follow-up-send-now-picked", theme);
       }
@@ -1114,7 +1114,7 @@ try {
     } finally { await busy.close(); }
   });
 
-  // 10 (G21): error toasts stay above the composer in a short window.
+  // 10 (G21): error toasts rest in the bottom-right corner in a short window, inside it, and never jump over the composer.
   await scene("10", "toasts-short-window", async (theme) => {
     for (const height of [480, 380]) {
       const page = await mountScene(browser, "toasts", theme, { viewport: { width: 1100, height }, stub: MODEL_STUB });
@@ -1126,13 +1126,13 @@ try {
         await page.waitForTimeout(500);
         await shot(page, "10", `toasts-short-window-${height}`, theme);
         const facts = await page.evaluate(() => {
-          const box = document.querySelector("[data-composer-box]").getBoundingClientRect();
-          const toasts = [...document.querySelectorAll("[data-error-toast]")].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0);
-          return { composerTop: box.top, composerLeft: box.left, composerRight: box.right, toasts: toasts.map((r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })) };
+          // The front card: the ones behind it peek out above, smaller.
+          const toasts = [...document.querySelectorAll('[data-error-toast][data-notice-depth="0"]')].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0);
+          return { toasts: toasts.map((r) => ({ top: r.top, fromBottom: innerHeight - r.bottom, fromRight: innerWidth - r.right })) };
         });
-        const clear = (t) => t.bottom <= facts.composerTop + 0.5 || t.right <= facts.composerLeft + 0.5 || t.left >= facts.composerRight - 0.5;
+        const cornered = (t) => t.fromBottom >= 0 && t.fromBottom <= 40 && t.fromRight >= 0 && t.fromRight <= 24;
         check(facts.toasts.length >= 1, "a toast is drawn");
-        check(facts.toasts.every(clear), `toasts clear of the composer at ${height}px: ${JSON.stringify(facts)}`);
+        check(facts.toasts.every(cornered), `toasts in the bottom-right corner at ${height}px: ${JSON.stringify(facts)}`);
         check(facts.toasts.every((t) => t.top >= -0.5), `toasts inside the window at ${height}px: ${JSON.stringify(facts.toasts)}`);
         noErrors(page);
       } finally { await page.close(); }

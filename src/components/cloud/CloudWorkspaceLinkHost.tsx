@@ -12,9 +12,10 @@ import {
   type WorkspaceLink,
   type ResolvedWorkspaceLink,
 } from "@/lib/cloudWorkspaceLinks";
-import { getSessionStore, selectCloudWorkspace } from "@/lib/sessions";
+import { getSessionStore, selectCloudSession, selectCloudWorkspace } from "@/lib/sessions";
+import { activatePeer } from "@/lib/sessionTabs";
 import { registerShortcut } from "@/lib/hotkeys";
-import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
+import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
 
 type LinkFailure = {
   title: string;
@@ -25,29 +26,29 @@ function describeLinkFailure(error: unknown): LinkFailure {
   const code = errorCode(error);
   if (code === "cloud_workspace_access_denied") {
     return {
-      title: "This workspace hasn't been shared with you",
+      title: "This VM hasn't been shared with you",
       description:
-        "This workspace hasn't been shared with you yet. Ask the workspace owner or an organization admin for access.",
+        "This VM hasn't been shared with you yet. Ask the VM owner or an organization admin for access.",
     };
   }
   if (code === "cloud_workspace_wrong_organization") {
     return {
-      title: "You can't open this workspace",
+      title: "You can't open this VM",
       description:
-        "This workspace belongs to an organization your current account is not a member of.",
+        "This VM belongs to an organization your current account is not a member of.",
     };
   }
   if (code === "cloud_workspace_not_found") {
     return {
-      title: "Workspace not found",
+      title: "VM not found",
       description:
-        "This workspace may have been deleted or the link may be incorrect.",
+        "This VM may have been deleted or the link may be incorrect.",
     };
   }
   return {
-    title: "Could not open workspace",
+    title: "Could not open VM",
     description:
-      "This workspace could not be reached right now. Try opening the link again.",
+      "This VM could not be reached right now. Try opening the link again.",
   };
 }
 
@@ -124,7 +125,7 @@ export function CloudWorkspaceLinkHost() {
       void copyWorkspaceLink(item.workspace, orgSlug).catch(() =>
         setFailure({
           title: "Could not copy link",
-          description: "Could not copy the workspace link to your clipboard.",
+          description: "Could not copy the VM link to your clipboard.",
         }),
       );
     };
@@ -143,7 +144,16 @@ export function CloudWorkspaceLinkHost() {
       const result = await invoke<ResolvedWorkspaceLink>("cloud_workspace_link_resolve", { link });
       await refreshCloudWorkspaces(result.orgId);
       if (!active || getAccount().status.context?.account !== account) return;
-      selectCloudWorkspace(cloudWorkspaceKey(result.orgId, result.workspaceId));
+      if (link.session) {
+        const sessionKey = cloudSessionKey(result.orgId, result.workspaceId, link.session);
+        selectCloudSession(sessionKey);
+        if (link.tab) activatePeer(sessionKey, { kind: "agent", id: link.tab });
+        if (link.turn && typeof window !== "undefined") {
+          window.location.hash = `turn=${encodeURIComponent(link.turn)}`;
+        }
+      } else {
+        selectCloudWorkspace(cloudWorkspaceKey(result.orgId, result.workspaceId));
+      }
       await invoke("cloud_workspace_link_clear", { link });
       if (active) setLink(null);
     };
@@ -166,13 +176,13 @@ export function CloudWorkspaceLinkHost() {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent data-testid="cloud-workspace-link-dialog">
-        <DialogTitle>{failure ? failure.title : "Open cloud workspace"}</DialogTitle>
+        <DialogTitle>{failure ? failure.title : "Open cloud VM"}</DialogTitle>
         <DialogDescription>
           {failure
             ? failure.description
             : signedIn
-              ? "Checking workspace access…"
-              : "Sign in to open this workspace."}
+              ? "Checking VM access…"
+              : "Sign in to open this VM."}
         </DialogDescription>
         <div className="flex items-center justify-end gap-2">
           {!signedIn && !failure && (
@@ -181,7 +191,7 @@ export function CloudWorkspaceLinkHost() {
                 void signIn().catch(() =>
                   setFailure({
                     title: "Could not start sign-in",
-                    description: "Try signing in again to open this workspace.",
+                    description: "Try signing in again to open this VM.",
                   }),
                 )
               }

@@ -1,3 +1,4 @@
+import { CloudStartFailed } from "@/lib/cloudConnections";
 import { useEffect, useMemo, useState } from "react";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
 import { errorMessage, type CloudWorkspaceQuote } from "@/lib/api";
@@ -76,6 +77,7 @@ export function useCloudDraft(): { project: CloudProject | null; orgName: string
 }
 
 export function cloudStartError(error: unknown, orgId: string | null = null): string {
+  if (error instanceof CloudStartFailed) return error.refused ? createErrorMessage(error.refused) : error.message;
   // Refused for lack of role (the server's code, or the runtime's `forbidden`
   // for a session this connection may not start): the form was offered on a
   // role that has changed since.
@@ -91,11 +93,11 @@ export function cloudStartError(error: unknown, orgId: string | null = null): st
     return message ? message.slice(0, 300) : createErrorMessage(error.code);
   }
   const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : error instanceof Error ? error.message : null;
-  if (code === "cloud_workspace_unreachable") return "The cloud workspace did not come up in time. Try again.";
-  if (code === "cloud_workspace_still_starting") return "The cloud workspace is still starting. Try again when it is ready.";
-  if (code === "cloud_runtime_update_required") return "The cloud workspace's runtime needs an update before it can start sessions.";
-  if (code === "cloud_workspace_stopped") return "The cloud workspace is stopped.";
-  if (code === WORKSPACE_NOT_REACHABLE) return "The cloud workspace can't be reached: it needs attention. Open it to see why.";
+  if (code === "cloud_workspace_unreachable") return "The cloud VM did not come up in time. Try again.";
+  if (code === "cloud_workspace_still_starting") return "The cloud VM is still starting. Try again when it is ready.";
+  if (code === "cloud_runtime_update_required") return "The cloud VM's runtime needs an update before it can start sessions.";
+  if (code === "cloud_workspace_stopped") return "The cloud VM is stopped.";
+  if (code === WORKSPACE_NOT_REACHABLE) return "The cloud VM can't be reached: it needs attention. Open it to see why.";
   if (code && /^[a-z_]+$/.test(code)) return createErrorMessage(code);
   return errorMessage(error);
 }

@@ -58,7 +58,7 @@ vi.mock("@/lib/localRuntime", async (importOriginal) => {
   };
 });
 
-const { SidebarUsageButton, StatusBar } = await import("./StatusBar");
+const { StatusBar } = await import("./StatusBar");
 
 let statusBarWidth = 1_000;
 
@@ -332,7 +332,7 @@ describe("status bar usage", () => {
   it("opens the full stats view from the usage popover footer", () => {
     render(<StatusBar onOpenUsageDetails={openStats} />);
     fireEvent.click(screen.getByRole("button", { name: /Claude 5h 12% used/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open usage" }));
     expect(openStats).toHaveBeenCalledOnce();
   });
 
@@ -1245,8 +1245,8 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   expect(bar.className).toContain("text-xs");
 
   const awake = screen.getByTestId("status-keeping-awake");
-  expect(awake.className).toContain("tx-status-pill");
-  expect(awake.className).toContain("tx-pill-success");
+  // A state is a word with a dot, not a filled badge.
+  expect(awake.className).not.toContain("tx-status-pill");
   expect(awake.textContent).toContain("Keeping awake");
 
   openResources();
@@ -1255,7 +1255,7 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   expect(resourcePopover.className).toContain("shadow-elevated");
 });
 
-it("omits both the idle bottom status bar and SidebarUsageButton when no usage or runtime metrics are active", () => {
+it("omits the idle status bar when no usage or runtime metrics are active", () => {
   statusState.usage = { windows: [] };
   statusState.settings.resources = true;
   statusState.resources = { agentCount: 0, orphanCount: 0, rssBytes: null, pressure: null };
@@ -1266,52 +1266,8 @@ it("omits both the idle bottom status bar and SidebarUsageButton when no usage o
   const { container } = render(
     <TooltipProvider>
       <StatusBar />
-      <SidebarUsageButton onOpenUsageDetails={openStats} />
     </TooltipProvider>,
   );
   expect(container.querySelector("[data-status-bar]")).toBeNull();
-  expect(screen.queryByTestId("sidebar-footer-usage")).toBeNull();
 });
 
-it("renders a self-explanatory compact quota chip in SidebarUsageButton when live usage windows exist and opens the Usage popover", () => {
-  const { rerender } = render(
-    <TooltipProvider>
-      <SidebarUsageButton onOpenUsageDetails={openStats} />
-    </TooltipProvider>,
-  );
-  // Highest active window in beforeEach fixture is 82% -> error tone.
-  const chip = screen.getByTestId("sidebar-footer-usage");
-  expect(chip.textContent).toBe("82%");
-  expect(chip.getAttribute("data-usage-tone")).toBe("error");
-  expect(chip.className).toContain("shrink-0");
-  expect(chip.className).toContain("focus-visible:ring-inset");
-  expect(chip.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
-  fireEvent.click(chip);
-  expect(document.querySelector("[data-usage-popover]")).not.toBeNull();
-
-  // Normal usage (<= 59%) uses calm neutral tone.
-  statusState.usage = {
-    windows: [
-      { agent: "claude", key: "five_hour", label: "5h", usedPercent: 34, resetsAt: Date.now() + 3_600_000, windowMinutes: 300, updatedAt: Date.now(), stale: false },
-    ],
-  };
-  rerender(
-    <TooltipProvider>
-      <SidebarUsageButton onOpenUsageDetails={openStats} />
-    </TooltipProvider>,
-  );
-  expect(screen.getByTestId("sidebar-footer-usage").textContent).toBe("34%");
-  expect(screen.getByTestId("sidebar-footer-usage").getAttribute("data-usage-tone")).toBe("normal");
-});
-
-it("keeps the status bar usage chip while the sidebar is visible, whatever the sidebar mounts", () => {
-  // The sidebar footer carries no usage control; the status bar is the one place usage lives and never steps aside for it.
-  render(
-    <TooltipProvider>
-      <StatusBar />
-      <SidebarUsageButton onOpenUsageDetails={openStats} />
-    </TooltipProvider>,
-  );
-  expect(document.querySelector("[data-status-bar]")).not.toBeNull();
-  expect(document.querySelector('[data-status-bar] [data-usage-agent="claude"]')).not.toBeNull();
-});

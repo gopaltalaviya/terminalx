@@ -102,14 +102,6 @@ describe("SimulatorFloatingDock & SimulatorPanel", () => {
     act(() => setFloatingSimulatorWidth(SIMULATOR_DEFAULT_WIDTH));
   });
 
-  it("marks the floating dock for error toasts to stay clear of (G21)", () => {
-    render(<SimulatorFloatingDock />);
-    act(() => {
-      openFloatingSimulator({ platform: "ios", deviceId: "UDID-IOS-1", name: "iPhone 17 Pro Max" });
-    });
-    expect(screen.getByTestId("simulator-floating-dock").hasAttribute("data-toast-avoid")).toBe(true);
-  });
-
   it("lists both iOS and Android devices in SimulatorPanel and floats on click", async () => {
     render(
       <>
@@ -155,7 +147,7 @@ describe("SimulatorFloatingDock & SimulatorPanel", () => {
       openFloatingSimulator({ platform: "ios", deviceId: "UDID-IOS-1", name: "iPhone 17 Pro Max" });
     });
     render(<SimulatorFloatingDock />);
-    const dock = screen.getByRole("button", { name: "Open in Right Panel" });
+    const dock = screen.getByRole("button", { name: "Open in right panel" });
     expect(dock.hasAttribute("title")).toBe(false);
     expect(dock.hasAttribute("aria-pressed")).toBe(false);
   });

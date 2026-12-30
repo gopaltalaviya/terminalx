@@ -42,7 +42,7 @@ vi.mock("react-native", () => {
   const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) => <div data-testid={testID} data-bg={flat(style).backgroundColor as string | undefined}>{children}</div>;
   return {
     useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
-    View, Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>, ScrollView: View,
+    View, KeyboardAvoidingView: View, Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>, ScrollView: View,
     FlatList: ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent, ListFooterComponent }: any) => (
       <div>
         {ListHeaderComponent}
@@ -113,7 +113,7 @@ it("lists no machines and has no one-tap delete", async () => {
 it("puts the machine's own options under its name, with one line on what they do", async () => {
   await show(<SettingsScreen />);
   const headings = [...container.querySelectorAll("h2")].map((h) => h.textContent);
-  expect(headings).toEqual(["Notifications", "Appearance", "Data", "Studio MacBook", "Privacy and help"]);
+  expect(headings).toEqual(["Studio MacBook", "Appearance", "On this phone", "Privacy and help"]);
   expect(container.textContent).toContain("Native CodexExperimental. A more reliable chat for new Codex sessions.");
 });
 

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type FormEvent } from "react";
-import { CircleQuestionMark, MessageSquare, RotateCw, Send, Split, TriangleAlert } from "@/icons";
+import { CircleQuestionMark, MessageSquare, Play, RotateCw, Send, Split, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { agent, errorMessage } from "@/lib/api";
@@ -9,7 +9,8 @@ import { cn } from "@/lib/cn";
 import { openBot, selectSession } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
-import type { BotItem, NeedsYouEntry, NeedsYouUndelivered } from "@/types/botItems";
+import { suggestionsApi } from "@/lib/botSuggestions";
+import type { BotItem, NeedsYouEntry, NeedsYouPermission, NeedsYouSuggestion, NeedsYouUndelivered } from "@/types/botItems";
 import { BotAvatar } from "./BotAvatar";
 
 /**
@@ -34,7 +35,7 @@ const WHAT: Record<string, string> = { answer: "Your answer", comment: "Your com
 /** What a message that has not reached the home chat says: what the owner did is recorded, the bot was not told yet. */
 export function undeliveredNote(bot: Pick<Bot, "name">, entry: Pick<NeedsYouUndelivered, "number" | "kind" | "count" | "error">): string {
   const what = entry.count > 1 ? `${entry.count} of your messages` : WHAT[entry.kind] ?? "Your message";
-  return `${what} on item #${entry.number} ${entry.count > 1 ? "are" : "is"} recorded but not delivered yet${entry.error ? `: ${entry.error}` : ""}. ${bot.name} gets ${entry.count > 1 ? "them" : "it"} when its home chat next starts, or send again now.`;
+  return `${what} on item #${entry.number} ${entry.count > 1 ? "are" : "is"} recorded but not delivered yet${entry.error ? `: ${entry.error}` : ""}. TerminalX keeps trying to give ${entry.count > 1 ? "them" : "it"} to ${bot.name}, or send again now.`;
 }
 
 /**
@@ -65,8 +66,8 @@ function UndeliveredNote({ bot, entry }: { bot: Bot; entry: NeedsYouUndelivered 
     resendBotItem(bot.id, entry.number).catch((cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div role="alert" className="flex min-w-0 items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
-      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+    <div role="alert" data-tone="attention" className="tx-notice flex min-w-0 items-center gap-3 rounded-xl px-4 py-2.5 text-xs text-foreground">
+      <TriangleAlert className="size-4 shrink-0 text-warning" />
       <p className="min-w-0 flex-1 break-words">{undeliveredNote(bot, entry)}{error ? ` ${error}` : ""}</p>
       <Button size="xs" variant="outline" disabled={busy} onClick={again} className="shrink-0">{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Send again</Button>
     </div>
@@ -115,9 +116,9 @@ function Answers({ bot, item, compact }: { bot: Bot; item: BotItem; compact: boo
               className="h-auto max-w-full py-1 text-left whitespace-normal"
             >
               {/* Whole, wrapped: the owner clicks what they read, never a label cut short. */}
-              <span className="shrink-0 font-mono text-2xs opacity-70">{index + 1}</span>
+              <span className="shrink-0 font-mono text-xs opacity-70">{index + 1}</span>
               <span className="min-w-0 break-words">{question.answers[index]}</span>
-              {recommended && <span className="text-2xs font-normal opacity-75">recommended</span>}
+              {recommended && <span className="text-xs font-normal opacity-75">recommended</span>}
             </Button>
           );
         })}
@@ -211,7 +212,7 @@ function QuestionText({ text }: { text: string }) {
 }
 
 /** A question card open in one of the bot's sessions: answered here when it has one choice to make, else opened. */
-export function AgentQuestionCard({ bot, entry, compact = false, openLabel = "Open" }: { bot: Bot; entry: Extract<NeedsYouEntry, { kind: "agentQuestion" }>; compact?: boolean; openLabel?: string }) {
+export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; entry: Extract<NeedsYouEntry, { kind: "agentQuestion" }>; compact?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const first = entry.questions[0];
@@ -230,10 +231,10 @@ export function AgentQuestionCard({ bot, entry, compact = false, openLabel = "Op
   const more = entry.questions.length > 1 ? ` (+${entry.questions.length - 1} more)` : "";
   return (
     <article className={cn("flex min-w-0 gap-3", compact ? "items-center px-3 py-2" : "px-4 py-3")} data-testid="needs-you-agent-question" aria-label={`${bot.name} asks: ${title}`}>
-      {compact ? <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" /> : <MessageSquare className="mt-0.5 size-4 shrink-0 text-warning" />}
+      {compact ? <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} /> : <MessageSquare className="mt-0.5 size-4 shrink-0 text-warning" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline gap-2">
-          <p className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={title}>{title}{more}</p>
+          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={title}>{title}{more}</p>
           {!compact && <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>}
         </div>
         <p className="truncate text-xs text-faint">{compact ? `${bot.name} · ` : ""}asked in {entry.sessionTitle || "a session"}</p>
@@ -251,7 +252,7 @@ export function AgentQuestionCard({ bot, entry, compact = false, openLabel = "Op
       </div>
       {compact && (
         <div className="flex shrink-0 items-center gap-2">
-          <Button size="xs" variant="outline" onClick={open} data-testid="needs-you-open">{openLabel}</Button>
+          <Button size="xs" variant="ghost" onClick={open} data-testid="needs-you-open">Open</Button>
           <span className="w-8 text-right text-xs text-faint">{waited(entry.at)}</span>
         </div>
       )}
@@ -259,24 +260,90 @@ export function AgentQuestionCard({ bot, entry, compact = false, openLabel = "Op
   );
 }
 
-/** One row of the Bots page's Needs you queue (23.02): the question, whose it is, the recommended answer and Open. */
-export function NeedsYouRow({ bot, entry, openLabel = "Open" }: { bot: Bot; entry: NeedsYouEntry; openLabel?: string }) {
-  if (entry.kind === "agentQuestion") return <AgentQuestionCard bot={bot} entry={entry} compact openLabel={openLabel} />;
-  return <ItemRow bot={bot} item={entry.item} openLabel={openLabel} />;
+/**
+ * Whether a bot may do something, asked in one of its sessions. Allow is offered only while all of what it wants to do
+ * is on screen: a longer command is read, and answered, in its session.
+ */
+export function PermissionCard({ bot, entry, compact = false }: { bot: Bot; entry: NeedsYouPermission; compact?: boolean }) {
+  const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [detailRef, cutOff] = useCutOff<HTMLPreElement>(entry.detail);
+  const whole = !entry.cut && cutOff === false && entry.options.includes("allow") && entry.options.includes("deny");
+  const answer = (option: "allow" | "deny") => {
+    setBusy(option);
+    setError(null);
+    agent.respondPermission(entry.sessionId, entry.tabId, entry.requestId, option).then(
+      () => refreshNeedsYou(),
+      (cause) => setError(errorMessage(cause)),
+    ).finally(() => setBusy(null));
+  };
+  const asks = `${bot.name} asks to ${entry.tool === "Bash" ? "run a command" : `use ${entry.tool}`}`;
+  return (
+    <article className={cn("flex min-w-0 gap-3", compact ? "px-3 py-2" : "px-4 py-3")} data-testid="needs-you-permission" aria-label={asks}>
+      {compact ? <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} /> : <CircleQuestionMark className="mt-0.5 size-4 shrink-0 text-warning" />}
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <p className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{asks}</p>
+          <span className="shrink-0 text-xs text-faint" title={entry.at}>{waited(entry.at)}</span>
+        </div>
+        <pre ref={detailRef} className="line-clamp-6 min-w-0 font-mono text-xs break-words whitespace-pre-wrap text-foreground" data-testid="needs-you-permission-detail">{entry.detail}</pre>
+        <p className="truncate text-xs text-faint">in {entry.sessionTitle || "a session"}</p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {whole && <Button size="xs" variant="secondary" disabled={!!busy} busy={busy === "allow"} onClick={() => answer("allow")} data-testid="needs-you-allow">Allow once</Button>}
+          {whole && <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "deny"} onClick={() => answer("deny")} data-testid="needs-you-deny">Deny</Button>}
+          <Button size="xs" variant="ghost" onClick={() => selectSession(entry.sessionId)} data-testid="needs-you-open">{whole ? "Open the session" : "Read it in the session"}</Button>
+        </div>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+    </article>
+  );
 }
 
-function ItemRow({ bot, item, openLabel = "Open" }: { bot: Bot; item: BotItem; openLabel?: string }) {
+/** What a bot proposes, answered on its own line: Start makes it an item and tells the bot to begin. */
+export function SuggestionNote({ bot, suggestion }: { bot: Bot; suggestion: NeedsYouSuggestion }) {
+  const [busy, setBusy] = useState<"start" | "dismiss" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const act = (what: "start" | "dismiss") => {
+    setBusy(what);
+    setError(null);
+    const call = what === "start" ? suggestionsApi.start(bot.id, suggestion.number) : suggestionsApi.dismiss(bot.id, suggestion.number);
+    Promise.resolve<unknown>(call).then(() => refreshNeedsYou(), (cause) => setError(errorMessage(cause))).finally(() => setBusy(null));
+  };
+  return (
+    <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2" data-testid="needs-you-suggestion" aria-label={`${bot.name} suggests: ${suggestion.title}`}>
+      <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} />
+      <div className="min-w-[200px] flex-1">
+        <p className="text-sm break-words text-foreground">{suggestion.title}</p>
+        <p className="text-xs break-words text-muted-foreground">{bot.name} · {suggestion.why}</p>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button size="xs" variant="secondary" disabled={!!busy || !!bot.paused} busy={busy === "start"} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")}><Play /> Start</Button>
+        <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "dismiss"} onClick={() => act("dismiss")}>Dismiss</Button>
+      </div>
+    </article>
+  );
+}
+
+/** One row of the Bots page's Needs you queue (23.02): the question, whose it is, the recommended answer and Open. */
+export function NeedsYouRow({ bot, entry }: { bot: Bot; entry: NeedsYouEntry }) {
+  if (entry.kind === "agentQuestion") return <AgentQuestionCard bot={bot} entry={entry} compact />;
+  if (entry.kind === "permission") return <PermissionCard bot={bot} entry={entry} compact />;
+  return <ItemRow bot={bot} item={entry.item} />;
+}
+
+function ItemRow({ bot, item }: { bot: Bot; item: BotItem }) {
   const [questionRef, questionCut] = useCutOff<HTMLParagraphElement>(item.question?.text ?? "");
   return (
-    <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2" data-testid="needs-you-row" data-bot={bot.id}>
-      <BotAvatar roleTemplateId={bot.roleTemplateId} size="md" />
+    <article className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2" data-testid="needs-you-row" data-bot={bot.id}>
+      <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} />
       <div className="min-w-[200px] flex-1">
-        <p ref={questionRef} className="line-clamp-3 text-xs break-words whitespace-pre-wrap text-foreground" title={item.question?.text} data-testid="needs-you-question">{item.question?.text}</p>
+        <p ref={questionRef} className="line-clamp-3 text-sm font-medium break-words whitespace-pre-wrap text-foreground" title={item.question?.text} data-testid="needs-you-question">{item.question?.text}</p>
         <p className="truncate text-xs text-faint">{bot.name} · #{item.number} {item.title}</p>
       </div>
       <div className="flex min-w-0 max-w-full items-center gap-2">
         <RecommendedOnly bot={bot} item={item} questionCut={questionCut !== false} />
-        <Button size="xs" variant="outline" onClick={() => openBotItem(bot.id, item.number, openBot)} data-testid="needs-you-open">{openLabel}</Button>
+        <Button size="xs" variant="ghost" onClick={() => openBotItem(bot.id, item.number, openBot)} data-testid="needs-you-open">Open</Button>
         <span className="w-8 shrink-0 text-right text-xs text-faint" title={item.question?.asked}>{item.question ? waited(item.question.asked) : ""}</span>
       </div>
     </article>
@@ -315,7 +382,7 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
       <span className="inline-grid min-w-0 max-w-[260px] items-center" data-testid="needs-you-answer-cell">
         <Button
           size="xs"
-          variant="accent"
+          variant="secondary"
           disabled={busy || !whole}
           onClick={send}
           title={error ?? undefined}
@@ -325,10 +392,10 @@ function RecommendedOnly({ bot, item, questionCut }: { bot: Bot; item: BotItem; 
           data-testid={whole ? "needs-you-answer" : "needs-you-answer-measured"}
         >
           <span ref={labelRef} className="truncate">{label}</span>
-          <span className="text-2xs font-normal opacity-75">recommended</span>
+          <span className="font-normal text-muted-foreground">recommended</span>
         </Button>
         {!whole && (
-          <Button size="xs" variant="accent" onClick={() => openBotItem(bot.id, item.number, openBot)} className="col-start-1 row-start-1 justify-self-start" data-testid="needs-you-read">
+          <Button size="xs" variant="secondary" onClick={() => openBotItem(bot.id, item.number, openBot)} className="col-start-1 row-start-1 justify-self-start" data-testid="needs-you-read">
             Read and answer
           </Button>
         )}

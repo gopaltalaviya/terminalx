@@ -169,7 +169,7 @@ const measure = (page) =>
       first: rect(header.firstElementChild),
       breadcrumbParts: [...header.querySelector('[data-testid="session-breadcrumb"]').children].filter(visible).map(rect),
       content: Math.round(header.clientWidth - parseFloat(getComputedStyle(header).paddingLeft) - parseFloat(getComputedStyle(header).paddingRight)),
-      share: header.querySelector('[aria-label="Share session…"]')?.textContent.trim() && visible(header.querySelector('[aria-label="Share session…"] span')),
+      share: header.querySelector('[aria-label="Share…"]')?.textContent.trim() && visible(header.querySelector('[aria-label="Share…"] span')),
       actions: rect(actions),
       actionButtons: [...actions.querySelectorAll("button")].filter(visible).map((button) => {
         const box = button.getBoundingClientRect();
@@ -185,17 +185,29 @@ const measure = (page) =>
       paddingRight: Math.round(parseFloat(getComputedStyle(header).paddingRight)),
       issue: visible([...header.querySelectorAll("button")].find((button) => button.textContent.trim() === "#438")),
       automation: visible(header.querySelector('[data-testid="session-automation"]')),
+      chatMenu: rect(header.querySelector('[data-testid="session-chat-tab-menu-trigger"]')),
       pipeline: (() => {
         const chip = header.querySelector('[data-testid="session-pipeline"]');
         if (!visible(chip)) return null;
         const box = chip.getBoundingClientRect();
+        const center = (part) => (part.top + part.bottom) / 2;
         const shown = (part) => !!part && part.width > 0 && part.top < box.bottom - 1 && part.right <= box.right + 1;
+        const centered = (part) => !!part && part.top >= box.top - 1 && part.bottom <= box.bottom + 1 && Math.abs(center(part) - center(box)) <= 1.5;
         // The chip is "Reviewer ·", then the pipeline's dot and its words (`PipelineStatus`).
         const dotNode = chip.querySelector("span.rounded-full, svg, [role='img']");
         const dot = dotNode?.getBoundingClientRect() ?? null;
         const label = dotNode?.nextElementSibling?.getBoundingClientRect() ?? null;
         // Its words are a label that is in view (whole, or cut with an ellipsis) or out of it; `slack` is what is left empty at the chip's end.
-        return { ...rect(chip), text: chip.textContent.replace(/\s*·\s*/, " · ").trim(), dot: shown(dot), label: shown(label) ? Math.round(label.width) : 0, slack: Math.round(box.right - (shown(label) ? label.right : (dot?.right ?? box.left))) };
+        return {
+          ...rect(chip),
+          height: Math.round(box.height),
+          text: chip.textContent.replace(/\s*·\s*/, " · ").trim(),
+          dot: shown(dot),
+          dotCentered: centered(dot),
+          label: shown(label) ? Math.round(label.width) : 0,
+          labelCentered: !shown(label) || centered(label),
+          slack: Math.round(box.right - (shown(label) ? label.right : (dot?.right ?? box.left))),
+        };
       })(),
     };
   });
@@ -203,11 +215,13 @@ const measure = (page) =>
 /** The title bar is in one piece: nothing over the window controls, nothing off the edge. */
 function fits(layout, { sidebarHidden = false } = {}) {
   const sessionActions = layout.actionButtons.find((button) => button.name === "Session actions");
-  // With the side panel open its toggle is in the panel's own header, and the chat's maximize ends this one.
-  const togglePanel = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name)) ?? layout.actionButtons.find((button) => button.name === "Zen mode");
+  // With the side panel open its toggle is in the panel's own header, and the terminal's ends this one. A title bar at or
+  // under 350 px leaves that to ⋮ → View, which then is all there is.
+  const narrowest = layout.header.width <= 350;
+  const last = layout.actionButtons.find((button) => /^(Show|Hide) panel$/.test(button.name)) ?? layout.actionButtons.find((button) => /^(Show|Hide) terminal drawer$/.test(button.name)) ?? (narrowest ? sessionActions : undefined);
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
-    "every action is inside the header": layout.actionButtons.length >= 2 && layout.actionButtons.every((button) => button.left >= layout.header.left - SLACK && button.right <= layout.header.right + SLACK),
+    "every action is inside the header": layout.actionButtons.length >= (narrowest ? 1 : 2) && layout.actionButtons.every((button) => button.left >= layout.header.left - SLACK && button.right <= layout.header.right + SLACK),
     ...(sidebarHidden ? {
       "the hidden sidebar has released its layout space": !layout.sidebarVisible,
       "the window controls' inset is left clear": layout.first.left >= 78 - SLACK,
@@ -217,6 +231,8 @@ function fits(layout, { sidebarHidden = false } = {}) {
       ? {
           "the issue and automation chips are still there": layout.issue && layout.automation,
           "the pipeline chip is still there, with the dot that says where it stands": !!layout.pipeline && layout.pipeline.dot,
+          "the pipeline chip's mark and label sit vertically centered inside the chip": !!layout.pipeline && layout.pipeline.dotCentered && layout.pipeline.labelCentered,
+          ...(layout.chatMenu ? { "the pipeline chip matches the chat switcher's height and vertical center": !!layout.pipeline && Math.abs(layout.pipeline.height - (layout.chatMenu.bottom - layout.chatMenu.top)) <= SLACK && Math.abs((layout.pipeline.top + layout.pipeline.bottom) / 2 - (layout.chatMenu.top + layout.chatMenu.bottom) / 2) <= SLACK } : {}),
           "it is that dot alone, or the dot and its words up to the chip's edge": !!layout.pipeline && (layout.pipeline.label ? layout.pipeline.slack <= 7 : layout.pipeline.width <= 38),
         }
       : { "a title bar at or under 430 px leaves the issue, automation and pipeline chips out": !layout.issue && !layout.automation && !layout.pipeline }),
@@ -224,7 +240,7 @@ function fits(layout, { sidebarHidden = false } = {}) {
     ...(layout.content >= 600 ? { "with room, the title bar names the workspace, by its branch or the conversation's title": layout.named } : {}),
     // One of the others is not enough: the title says which session this is.
     "the session's title is whole, or at least 50 px of it is left": !!layout.title && layout.title.width >= Math.min(TITLE_MIN, layout.title.needs) - SLACK && layout.title.left >= layout.header.left - SLACK && layout.title.right <= layout.actions.left + SLACK,
-    "calm header actions sit at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && !!sessionActions && !!togglePanel && sessionActions.visible && sessionActions.reachable && togglePanel.visible && togglePanel.reachable,
+    "calm header actions sit at the right edge": !!sessionActions && !!last && last.right >= layout.header.right - layout.paddingRight - SLACK && last === layout.actionButtons.at(-1) && sessionActions.visible && sessionActions.reachable && last.visible && last.reachable,
     "the actions do not overlap each other": layout.actionButtons.every((button, index, buttons) => index === 0 || button.left >= buttons[index - 1].right - SLACK),
     ...(sidebarHidden ? { "the header actions leave the window controls' inset clear": !!sessionActions && sessionActions.left >= 78 - SLACK } : {}),
   };
@@ -346,14 +362,14 @@ for (const group of narrowGroups) {
       const box = button.getBoundingClientRect();
       return {
         first: actions[0] === button,
-        share: !!header.querySelector('[aria-label="Share session…"]'),
+        share: !!header.querySelector('[aria-label="Share…"]'),
         visible: box.width >= 28 && box.left >= 78 && box.right <= innerWidth,
         reachable: button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)),
         fits: header.scrollWidth <= header.clientWidth + 1 && boxes.every((box, index) => box.right <= innerWidth && (index === 0 || box.left >= boxes[index - 1].right)),
       };
     });
     failed += report(`floating window at ${width}px`, {
-      "Continue in New Session is first, without Share": layout.first && !layout.share,
+      "Continue in a new session is first, without Share": layout.first && !layout.share,
       "the button is visible, reachable, and clear of the window controls": layout.visible && layout.reachable,
       "the actions fit without overlapping": layout.fits,
     }, layout);

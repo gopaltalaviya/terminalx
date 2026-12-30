@@ -10,7 +10,6 @@ import {
   FolderPlus,
   Link2,
   RefreshCw,
-  Rocket,
   Server,
   SquareTerminal,
   Unplug,
@@ -20,8 +19,10 @@ import { Button } from "@/components/ui/button";
 import { errorMessage, sshTunnels, type SshTunnelStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { isOldCopy } from "@/lib/oldServerCopy";
 import { refreshPairedMachines } from "@/lib/machineConnections";
 import {
+  deployMessage,
   inspectSshHostKey,
   sshConnectAndPair,
   useSshHostDiscovery,
@@ -37,6 +38,7 @@ import type { PairedMachine } from "@/types/machines";
 import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
+import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
 import { startMachineSession } from "./machineNewSession";
 import { soft } from "./machineText";
 import {
@@ -149,7 +151,7 @@ function resultSummaryParts(result: DeployRemoteServeResult): string[] {
 }
 
 /**
- * Settings → Machines: SSH Config Hosts (`~/.ssh/config`) auto-discovery and
+ * Settings → Machines: SSH hosts (`~/.ssh/config`) auto-discovery and
  * 1-click `terminalx-serve` deployment, host-key verification, auto-pairing,
  * and remote project launch panel (PRO-608).
  */
@@ -308,7 +310,8 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
         },
       }));
 
-      if (machine) {
+      // An old copy is asked about first; the folders come after the answer.
+      if (machine && !asksAtConnect(machine, isOldCopy(deploy))) {
         void openProjectBrowserFor(machine);
       }
     } catch (err) {
@@ -359,11 +362,11 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <h3 id="ssh-fleet-hosts-heading" className="text-sm font-semibold">
-            SSH Config Hosts{" "}
+            SSH hosts{" "}
             <span className="font-mono text-xs font-normal text-muted-foreground">(~/.ssh/config)</span>
           </h3>
           <p className={cn(soft, "mt-0.5")}>
-            Auto-discovered from your local SSH config. Connect and pair <span className="font-mono text-xs">terminalx-serve</span> in one click over SSH.
+            Servers named in this computer’s SSH config. Connect installs TerminalX there if it is missing, and pairs it.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -373,7 +376,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
             className="shrink-0"
             onClick={() => setSshDialogOpen(true)}
           >
-            <SquareTerminal /> Open SSH Host
+            <SquareTerminal /> Open SSH host
           </Button>
           <Button
             size="sm"
@@ -408,7 +411,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
       )}
 
       {hosts.length > 0 && (
-        <ul className="mt-2.5 grid grid-cols-1 gap-2" aria-label="SSH config hosts">
+        <ul className="tx-rows -mx-2 mt-2 flex min-w-0 flex-col" aria-label="SSH config hosts">
           {hosts.map((host) => {
             const state = deployStates[host.alias];
             const activeTunnel =
@@ -419,16 +422,14 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
             return (
               <li
                 key={host.alias}
-                className="rounded-xl border border-hairline bg-veil-card/40 px-3 py-2.5 transition-colors hover:border-hairline-strong"
+                className="tx-row min-w-0 rounded-lg px-3 py-2.5"
                 data-testid="ssh-fleet-host"
                 data-host={host.alias}
               >
                 <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
-                    <Server className="size-[15px] text-muted-foreground" aria-hidden />
-                  </span>
+                  <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-foreground">{host.alias}</div>
+                    <div className="truncate text-sm font-medium text-foreground">{host.alias}</div>
                     <div className="truncate font-mono text-xs text-faint">{hostEndpointLine(host)}</div>
                   </div>
                   <Button
@@ -439,8 +440,8 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                     disabled={busy}
                     onClick={() => void deployHost(host)}
                   >
-                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Rocket />}
-                    {busy ? "Connecting…" : "Deploy & Connect"}
+                    {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null}
+                    {busy ? "Connecting…" : "Connect"}
                   </Button>
                 </div>
 
@@ -448,7 +449,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                   <SshHostKeyCard
                     mode={state.phase === "hostKeyChanged" ? "changed" : "confirm"}
                     inspection={state.inspection}
-                    className="sm:ml-11"
+                    className="sm:ml-7"
                     onTrust={
                       state.phase === "hostKeyConfirm"
                         ? () =>
@@ -488,7 +489,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                   activeTunnel && (
                     <TunnelStatusRow
                       tunnel={activeTunnel}
-                      className="mt-2 sm:pl-11"
+                      className="mt-2 sm:pl-7"
                       onDisconnect={() => void stopTunnel(activeTunnel.tunnelId)}
                     />
                   )
@@ -500,21 +501,19 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
       )}
       {adHocTunnels.length > 0 && (
         <div className="mt-3" data-testid="ssh-active-tunnels">
-          <div className="mb-1.5 text-xs font-medium text-muted-foreground">Active SSH Connections</div>
-          <ul className="grid grid-cols-1 gap-2" aria-label="Active SSH connections">
+          <div className="mb-1.5 text-xs font-medium text-muted-foreground">Open SSH connections</div>
+          <ul className="tx-rows -mx-2 flex min-w-0 flex-col" aria-label="Active SSH connections">
             {adHocTunnels.map((tunnel) => (
               <li
                 key={tunnel.tunnelId}
                 data-testid="ssh-active-tunnel"
                 data-target={tunnel.target}
-                className="rounded-xl border border-hairline bg-veil-card/40 px-3 py-2.5"
+                className="tx-row min-w-0 rounded-lg px-3 py-2.5"
               >
                 <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
-                    <Link2 className="size-[15px] text-add" aria-hidden />
-                  </span>
+                  <Link2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-foreground">{tunnel.target}</div>
+                    <div className="truncate text-sm font-medium text-foreground">{tunnel.target}</div>
                     <div className="truncate font-mono text-xs text-faint">
                       127.0.0.1:{tunnel.localPort} → :{tunnel.remotePort}
                       {tunnel.health.ok ? ` · Healthy (${tunnel.health.latencyMs}ms)` : " · Tunnel active"}
@@ -639,6 +638,7 @@ function DeployStatusLine({
   onOpenProject?: () => void;
   onManualPair?: () => void;
 }) {
+  const [answered, setAnswered] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
@@ -660,7 +660,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="inspecting"
-        className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-muted-foreground"
+        className="mt-2 flex items-center gap-1.5 pl-7 text-xs text-muted-foreground"
       >
         <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>Checking host key for {host}…</span>
@@ -674,7 +674,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="deploying"
-        className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-muted-foreground"
+        className="mt-2 flex items-center gap-1.5 pl-7 text-xs text-muted-foreground"
       >
         <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
         <span>{state.detail ?? `Connecting to ${host} and staging terminalx-serve…`}</span>
@@ -688,7 +688,7 @@ function DeployStatusLine({
         role="alert"
         data-testid="ssh-deploy-status"
         data-deploy-status="error"
-        className="mt-2 flex items-start gap-1.5 pl-11 text-xs text-destructive"
+        className="mt-2 flex items-start gap-1.5 pl-7 text-xs text-destructive"
       >
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0">
@@ -704,6 +704,7 @@ function DeployStatusLine({
   const isWarning = status === "needUpload";
   const isError = status === "error";
   const details = resultSummaryParts(result);
+  const asksOldCopy = !answered && asksAtConnect(machine, isOldCopy(result));
 
   if (isWarning) {
     return (
@@ -711,7 +712,7 @@ function DeployStatusLine({
         role="status"
         data-testid="ssh-deploy-status"
         data-deploy-status="needUpload"
-        className="mt-2 grid gap-1.5 pl-11 text-xs"
+        className="mt-2 grid gap-1.5 pl-7 text-xs"
       >
         <div className="flex items-start gap-1.5 text-warning">
           <CloudUpload className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -752,21 +753,21 @@ function DeployStatusLine({
       role={isError || tunnelError ? "alert" : "status"}
       data-testid="ssh-deploy-status"
       data-deploy-status={status}
-      className="mt-2 grid gap-1.5 pl-11 text-xs"
+      className="mt-2 grid gap-1.5 pl-7 text-xs"
     >
       <div
         className={cn(
-          "flex items-center gap-1.5",
+          "flex items-start gap-1.5",
           isOk && !tunnelError ? "text-add" : isError || tunnelError ? "text-destructive" : "text-muted-foreground",
         )}
       >
-        {isOk && !tunnelError && <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />}
-        {(isError || Boolean(tunnelError)) && <AlertTriangle className="size-3.5 shrink-0" aria-hidden />}
-        <span className="font-medium">{machine ? "Paired" : STATUS_LABELS[status]}</span>
+        {isOk && !tunnelError && <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+        {(isError || Boolean(tunnelError)) && <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
+        <span className="shrink-0 font-medium">{machine ? "Paired" : STATUS_LABELS[status]}</span>
         {machine ? (
           <span className="min-w-0 truncate text-foreground">· {machine.name} added to Your machines</span>
         ) : result.message ? (
-          <span className="min-w-0 truncate text-foreground">· {result.message}</span>
+          <span className="min-w-0 break-words text-foreground">· {deployMessage(result.message)}</span>
         ) : null}
       </div>
       {details.length > 0 && (
@@ -777,6 +778,19 @@ function DeployStatusLine({
           tunnel={tunnel}
           onDisconnect={() => onDisconnectTunnel(tunnel.tunnelId)}
         />
+      )}
+      {machine && asksOldCopy && (
+        <div className="rounded-md border border-hairline bg-well px-2.5 py-2">
+          <OldServerCopy
+            machine={machine}
+            client={() => resolveMachineClient(machine.machineId)}
+            fresh
+            onNotNow={() => {
+              setAnswered(true);
+              onOpenProject?.();
+            }}
+          />
+        </div>
       )}
       {machine && onOpenProject && (
         <div className="flex items-center gap-2 pt-0.5">

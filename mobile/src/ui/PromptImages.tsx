@@ -44,7 +44,7 @@ export function PromptImages({ images }: { images: { url: string; name?: string 
   const single = images.length === 1;
   return <View style={styles.grid}>
     {images.map((image, index) => <Thumbnail key={`${image.url}:${index}`} image={image} size={single ? 200 : 112} onOpen={setOpen} />)}
-    <Modal visible={!!open} transparent animationType="fade" onRequestClose={() => setOpen(null)}>
+    <Modal visible={!!open} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setOpen(null)}>
       <Pressable accessibilityLabel="Close image" style={styles.viewer} onPress={() => setOpen(null)}>
         {open ? <Image source={{ uri: open }} resizeMode="contain" style={styles.full} /> : null}
       </Pressable>
@@ -85,9 +85,9 @@ function Thumbnail({ image, size, onOpen }: { image: { url: string; name?: strin
 
 const styles = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 },
-  thumb: { borderRadius: 16 },
+  thumb: { borderRadius: 14 },
   placeholder: { alignItems: "center", justifyContent: "center", gap: 6, padding: 10 },
-  name: { fontSize: 11, textAlign: "center" },
+  name: { fontSize: 12, textAlign: "center" },
   viewer: { flex: 1, backgroundColor: "rgba(0,0,0,0.92)", justifyContent: "center" },
   full: { width: "100%", height: "85%" },
 });

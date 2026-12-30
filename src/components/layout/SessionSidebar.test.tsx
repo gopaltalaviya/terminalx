@@ -1,3 +1,4 @@
+import { startPicking } from "@/lib/rowSelection";
 import { fileManager } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,8 +25,6 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
-// A stand-in usage trigger that always renders, so a footer that still mounts one is caught whatever the quota data.
-vi.mock("./StatusBar", async (importOriginal) => ({ ...(await importOriginal<typeof import("./StatusBar")>()), SidebarUsageButton: () => <button type="button" aria-label="Usage" data-testid="sidebar-footer-usage" /> }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -212,7 +211,7 @@ describe("project context menus (PRO-187)", () => {
     const keys = (action: Parameters<typeof shortcutKeys>[0]) => joinKeycaps(shortcutKeys(action));
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       `New session${keys("app.newSession")}`, `Start from a branch, issue or PR…${keys("app.startFrom")}`,
-      "Project settings", "Shared memory", "Scripts and actions", "Name and appearance", "Autopilot…", "Open in",
+      "Project page", "Project settings", "Shared memory", "Scripts and actions", "Name and appearance", "Autopilot…", "Open in",
       "Transfer to another machine…",
       "Pin project", "Hide projectHidden from the sidebar; sessions keep running", "Remove project…The folder on disk is left as it is.",
     ]);
@@ -238,8 +237,6 @@ describe("project context menus (PRO-187)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Menu for Talk here" }));
     let menu = await screen.findByRole("menu");
     const expected = items(menu);
-    // Power actions live neatly inside More > so the top-level menu stays a crisp 3-group card.
-    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Issue and pull request" }), { key: "ArrowRight" });
     expect(await screen.findByRole("menuitem", { name: linked ? "Unlink #187" : "Link to issue…" })).toBeTruthy();
@@ -365,8 +362,7 @@ describe("the conversation list", () => {
     const web = screen.getByRole("group", { name: "web" });
     const runBranchAction = async (rowLabel: string, itemLabel: string) => {
       fireEvent.contextMenu(within(web).getByRole("button", { name: rowLabel }));
-      const menu = await screen.findByRole("menu");
-      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      await screen.findByRole("menu");
       await act(async () => { fireEvent.click(await screen.findByRole("menuitem", { name: itemLabel })); });
     };
     await runBranchAction("main, Talk here", "New session on main");
@@ -432,7 +428,7 @@ describe("the conversation list", () => {
       "Connect SSH host…",
     ]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Connect SSH host…" }));
-    expect(await screen.findByRole("dialog", { name: "Open SSH Host" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Open SSH host" })).toBeTruthy();
   });
 
   it("names a worktree by what its agent has checked out there now, a bare commit included", async () => {
@@ -573,7 +569,7 @@ describe("the conversation list", () => {
     const web = screen.getByRole("group", { name: "web" });
     fireEvent.click(within(web).getByRole("button", { name: /^main/ }));
     expect(within(web).getAllByText(/^Talk m/)).toHaveLength(3);
-    fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+    act(() => startPicking());
     fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m2" }));
     fireEvent.click(within(web).getByRole("checkbox", { name: "Select Talk m3" }));
     expect([...selection.getPickedSessions()].sort()).toEqual(["m2", "m3"]);
@@ -629,18 +625,18 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Automations", "Plugins"]);
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false, false]);
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
     const footer = screen.getByTestId("sidebar-footer");
     // Icons with no visible text label, every one named for assistive tech.
     expect(within(footer).queryByTestId("sidebar-footer-settings-kbd")).toBeNull();
-    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual(["", "", ""]);
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([""]);
     expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe("");
-    expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings", "Pull requests", "Issues"]);
-    // Usage lives in the status bar only; the footer has no usage control.
+    expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings"]);
+    // Usage is the status bar's.
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
     expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
@@ -712,8 +708,7 @@ describe("renaming from the sidebar", () => {
     mount();
     try {
       fireEvent.contextMenu(screen.getByRole("button", { name: "detached at 3f2a91c, Talk crane" }));
-      const menu = await screen.findByRole("menu");
-      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      await screen.findByRole("menu");
       fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
       // No dialog for a branch that is not there: the toast says why, and what to do.
       expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
@@ -749,14 +744,13 @@ describe("renaming from the sidebar", () => {
     mount();
     try {
       fireEvent.contextMenu(screen.getByRole("button", { name: "detached at 3f2a91c, Talk crane" }));
-      const menu = await screen.findByRole("menu");
-      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      await screen.findByRole("menu");
       fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
       await act(async () => fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Create a branch here" })));
       const alerts = await screen.findAllByRole("alert");
       expect(alerts.map((alert) => alert.textContent)).toEqual([
         expect.stringContaining("Check out a branch before renaming"),
-        expect.stringContaining("Couldn't create a branch at 3f2a91c:Repository configuration needs trust."),
+        expect.stringContaining("Couldn't create a branch at 3f2a91cRepository configuration needs trust."),
       ]);
     } finally {
       for (const toast of getErrorToasts()) dismissError(toast.id);
@@ -779,7 +773,6 @@ describe("renaming from the sidebar", () => {
     if (direct) {
       fireEvent.click(direct);
     } else {
-      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
       fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
     }
     await act(async () => fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Create a branch here" })));
@@ -830,7 +823,7 @@ describe("renaming from the sidebar", () => {
     }
   });
 
-  it("offers a grouped 3-section menu on a right-click", async () => {
+  it("offers what can be done with a session in three groups on a right-click", async () => {
     withTrees();
     await bootTwo();
     mount();
@@ -838,15 +831,19 @@ describe("renaming from the sidebar", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       "Rename",
-      expect.stringMatching(/^Pin This Conversation/),
-      "Pin Entire Project",
-      "Mark Unread",
+      expect.stringMatching(/^Pin$/),
+      "Mark as unread",
+      expect.stringMatching(/^New session on/),
+      "Fork into a new session",
+      "Share…",
+      "Move to section",
+      "Open",
       "Copy",
-      "Fork",
-      "Split",
-      "More",
+      "Issue and pull request",
+      "Rename branch…",
+      expect.stringMatching(/^Remove workspace…/),
       expect.stringMatching(/^Archive/),
-      "Delete",
+      "Delete…",
     ]);
   });
 
@@ -855,7 +852,6 @@ describe("renaming from the sidebar", () => {
     await bootTwo();
     mount();
     fireEvent.contextMenu(screen.getByRole("button", { name: "dc/crane, Talk crane" }));
-    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
     const name = (await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement;
     expect(name.value).toBe("dc/crane");
@@ -873,7 +869,6 @@ describe("renaming from the sidebar", () => {
     mount();
     const row = screen.getByRole("button", { name: "Payments, Talk crane" });
     fireEvent.contextMenu(row);
-    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
     const name = (await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement;
     expect(name.value).toBe("Payments");
@@ -984,8 +979,7 @@ it("offers checkout cleanup separately from conversation deletion in the active 
   await boot([session("cleanup", "/repos/web", new Date().toISOString(), { cwd: "/repos/web/.raccoon/worktrees/cleanup", worktreeName: "cleanup" })]);
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk cleanup" }));
-  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+  expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy();
   const item = await screen.findByRole("menuitem", { name: /^Remove workspace…/ });
   fireEvent.click(item);
   const dialogs = await import("@/lib/dialogs");
@@ -1017,7 +1011,7 @@ it("offers Restore workspace for a removed conversation in the list sidebar", as
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk restore" }));
-  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+  await screen.findByRole("menu");
   fireEvent.click(await screen.findByRole("menuitem", { name: "Restore workspace…" }));
   const dialogs = await import("@/lib/dialogs");
   const Probe = () => <div data-testid="restore-request">{dialogs.useDialogs().workspaceRestore}</div>;
@@ -1062,7 +1056,7 @@ describe("the archive (#718)", () => {
   const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
   const showArchived = () => {
     fireEvent.click(screen.getByRole("button", { name: /^View/ }));
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Archived Only" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Archived only" }));
   };
   const archiveCalls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_sessions_archived").map(([, args]) => args);
 
@@ -1274,14 +1268,14 @@ describe("the archive (#718)", () => {
     expect(footer.className).not.toContain("@container/sidebar-footer");
     expect(footer.parentElement!.className).toContain("@container/sidebar-footer");
     expect(footer.className).toContain("overflow-hidden");
-    expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    expect(footer.className).toContain("@max-[260px]/sidebar-footer:px-1.5");
     expect(footer.className).toContain("flex-nowrap");
-    for (const id of ["sidebar-footer-settings", "sidebar-footer-prs", "sidebar-footer-issues"]) {
+    for (const id of ["sidebar-footer-settings"]) {
       const btn = screen.getByTestId(id);
       expect(btn.className).toContain("shrink-0");
       expect(btn.className).toContain("focus-visible:ring-inset");
       // Shrinks with the footer's container query, never with hover or focus.
-      expect(btn.className).toContain("@max-[220px]/sidebar-footer:size-6");
+      expect(btn.className).toContain("@max-[260px]/sidebar-footer:size-6");
       // A square icon: no text-button padding left over to widen it past its size.
       expect(btn.className).not.toMatch(/(^|\s)px-\d/);
       expect(btn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?)-/);
@@ -1291,7 +1285,7 @@ describe("the archive (#718)", () => {
     const spacer = within(footer).getByTestId("sidebar-footer-spacer");
     expect(spacer.className).toContain("flex-1");
     expect(spacer.compareDocumentPosition(within(footer).getByTestId("sidebar-account-compact")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByTestId("sidebar-footer-issues").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("sidebar-footer-settings").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // Titlebar buttons share the one title strip button: size, radius, optical icon sizing and inset focus rings.
     const titlebar = screen.getByTestId("sidebar-titlebar");
@@ -1302,6 +1296,13 @@ describe("the archive (#718)", () => {
       expect(btn.className).toContain("[&_svg]:size-4");
     }
   });
+});
+
+it.each([[0, true], [1, false]] as const)("offers Select sessions only while there is one to select (%s)", async (count, off) => {
+  await boot(count ? [session("here", "/repos/web", "2026-11-05T00:00:00Z")] : []);
+  mount();
+  fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
+  expect((await screen.findByTestId("view-select-sessions")).hasAttribute("data-disabled")).toBe(off);
 });
 
 describe("sidebar footer icon row", () => {
@@ -1320,7 +1321,7 @@ describe("sidebar footer icon row", () => {
     expect(within(footer).queryByRole("button", { name: /usage/i })).toBeNull();
   });
 
-  it.each(["simple", "list"] as const)("opens Settings, Pull requests and Issues from the %s layout's footer icons", async (sidebarLayout) => {
+  it.each(["simple", "list"] as const)("opens Settings and Pull requests from the %s layout's footer, and Issues from its named row", async (sidebarLayout) => {
     const { takePanelTab } = await import("@/lib/panelTab");
     await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);
     act(() => store.selectSession("here"));
@@ -1331,7 +1332,8 @@ describe("sidebar footer icon row", () => {
     const footer = screen.getByTestId("sidebar-footer");
     fireEvent.click(within(footer).getByRole("button", { name: "Settings" }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(footer).getByRole("button", { name: "Issues" }));
+    expect(within(footer).queryByRole("button", { name: "Issues" })).toBeNull();
+    fireEvent.click(within(screen.getByTestId("destination-list")).getByRole("button", { name: "Issues" }));
     expect(onOpenIssues).toHaveBeenCalledTimes(1);
     takePanelTab();
     fireEvent.click(within(footer).getByRole("button", { name: "Pull requests" }));
@@ -1339,37 +1341,14 @@ describe("sidebar footer icon row", () => {
     expect(takePanelTab()).toBe("branch");
   });
 
-  it.each(["simple", "list"] as const)("keeps Pull requests focusable but inert, with its reason, when no session is open in the %s layout", async (sidebarLayout) => {
-    const { takePanelTab } = await import("@/lib/panelTab");
-    await boot([]);
-    prefs.setPrefs({ sidebarLayout, panelOpen: false });
-    takePanelTab();
-    mount();
-    const prs = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: "Pull requests" });
-    expect(prs.getAttribute("aria-disabled")).toBe("true");
-    // aria-disabled, not disabled: it stays in the Tab order so its tooltip can still be read.
-    expect(prs.hasAttribute("disabled")).toBe(false);
-    expect(prs.getAttribute("aria-describedby")).toBeTruthy();
-    expect(document.getElementById(prs.getAttribute("aria-describedby")!)?.textContent).toBe("Open a session to see pull requests");
-    fireEvent.click(prs);
-    fireEvent.keyDown(prs, { key: "Enter" });
-    expect(prefs.getPrefs().panelOpen).toBe(false);
-    expect(takePanelTab()).toBeNull();
-  });
-
-  it("keeps Pull requests inert with its reason when the open session has no repository (G15)", async () => {
-    const { takePanelTab } = await import("@/lib/panelTab");
+  it.each(["simple", "list"] as const)("draws no Pull requests button in the %s layout while there is no repository to show", async (sidebarLayout) => {
     await boot([session("chat", chatsPath, "2026-11-05T00:00:00Z")]);
-    act(() => store.selectSession("chat"));
-    prefs.setPrefs({ panelOpen: false });
-    takePanelTab();
+    prefs.setPrefs({ sidebarLayout });
     mount();
-    const prs = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: "Pull requests" });
-    expect(prs.getAttribute("aria-disabled")).toBe("true");
-    expect(document.getElementById(prs.getAttribute("aria-describedby")!)?.textContent).toBe("This session has no Git repository, so it has no pull requests");
-    fireEvent.click(prs);
-    expect(prefs.getPrefs().panelOpen).toBe(false);
-    expect(takePanelTab()).toBeNull();
+    const footer = screen.getByTestId("sidebar-footer");
+    expect(within(footer).queryByRole("button", { name: "Pull requests" })).toBeNull();
+    act(() => store.selectSession("chat"));
+    expect(within(footer).queryByRole("button", { name: "Pull requests" })).toBeNull();
   });
 
   it("keeps the full account bar variant with Settings when showAccountFooter is on", async () => {
@@ -1396,7 +1375,8 @@ describe("row extras and unread reminders (PRO-179)", () => {
     prefs.setPrefs({ sidebarLayout, colourLineCounts: false });
     // Default clean rows omit diff counts and draft preview lines.
     const { unmount } = mount();
-    await waitFor(() => expect(document.querySelector('[data-row-meta="time"]')).toBeTruthy());
+    // Grouped by project, a working row says so in its age's place.
+    await waitFor(() => expect(document.querySelector(sidebarLayout === "simple" ? '[data-testid="row-status-dot"]' : '[data-row-meta="time"]')).toBeTruthy());
     act(() => setDraft("background-tab", "Finish the\nregression test"));
     expect(screen.queryByTestId("row-draft")).toBeNull();
     expect(screen.queryByText("+12")).toBeNull();
@@ -1441,11 +1421,11 @@ describe("row extras and unread reminders (PRO-179)", () => {
     fireEvent.keyDown(menu, { key: "r", metaKey: true });
     expect(mocks.invoke.mock.calls.some(([command]) => command === "set_tabs_unread")).toBe(false);
     fireEvent.keyDown(menu, { key: "r" });
-    await screen.findByRole("menuitem", { name: "Mark Read" });
+    await screen.findByRole("menuitem", { name: "Mark as read" });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tabs_unread", { tabs: [{ sessionId: "reminder", tabId: "reminder-tab" }], unread: true });
     expect(store.getSessionStore().sessions[0].tabs[0]).toMatchObject({ markedUnread: true, status: "waiting" });
     fireEvent.keyDown(menu, { key: "r" });
-    await screen.findByRole("menuitem", { name: "Mark Unread" });
+    await screen.findByRole("menuitem", { name: "Mark as unread" });
     expect(store.getSessionStore().sessions[0].tabs[0]).toMatchObject({ markedUnread: false, status: "waiting" });
   });
 });
@@ -1581,10 +1561,10 @@ describe("custom order (PRO-169)", () => {
     await act(async () => { await ordering.saveSidebarOrder({ custom: false }); });
     mount();
     fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
-    expect((await screen.findByRole("menuitemradio", { name: "Last Response" })).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemradio", { name: "Manual Order" }).getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Manual Order" }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort by/ }), { key: "ArrowRight" });
+    expect((await screen.findByRole("menuitemradio", { name: "Last response" })).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "Manual order" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Manual order" }));
     // The handle names the displayed conversation, not its hidden generated branch.
     await screen.findByRole("button", { name: "Reorder Talk older" });
     const rowIds = () => [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].map((row) => row.getAttribute("data-row-sessions"));
@@ -1594,18 +1574,18 @@ describe("custom order (PRO-169)", () => {
     expect(rowIds()).toEqual(["older", "recent"]);
     const choose = async (currentLabel: string, nextLabel: string, expectedPref: "updated" | "created" | "custom") => {
       fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
-      fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
-      const choices = await Promise.all(["Last Response", "Created", "Manual Order"].map((name) => screen.findByRole("menuitemradio", { name })));
+      fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort by/ }), { key: "ArrowRight" });
+      const choices = await Promise.all(["Last response", "Created", "Manual order"].map((name) => screen.findByRole("menuitemradio", { name })));
       expect(choices.filter((item) => item.getAttribute("aria-checked") === "true").map((item) => item.textContent?.trim())).toEqual([currentLabel]);
       fireEvent.click(screen.getByRole("menuitemradio", { name: nextLabel }));
       await waitFor(() => expect(prefs.getPrefs().sidebarSort).toBe(expectedPref));
     };
-    await choose("Manual Order", "Created", "created");
+    await choose("Manual order", "Created", "created");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
-    await choose("Created", "Manual Order", "custom");
+    await choose("Created", "Manual order", "custom");
     expect(rowIds()).toEqual(["older", "recent"]);
-    await choose("Manual Order", "Last Response", "updated");
+    await choose("Manual order", "Last response", "updated");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
     expect(saved.sessions).toEqual(["older", "recent"]);
@@ -1659,10 +1639,10 @@ describe("the Machines section (PRO-345)", () => {
 describe("calm sidebar status pills", () => {
   it("maps working, waiting/approval, and error states to crisp pills and suppresses them when idle or showing diff stats", () => {
     const desc = (icon: string, label: string) => ({ id: icon, icon, label, detail: label, color: "info" }) as never;
-    expect(rowStatusPill(desc("working", "Working"))).toEqual({ tone: "working", label: "Working", className: "tx-pill-working" });
-    expect(rowStatusPill(desc("approval", "Needs approval"))).toEqual({ tone: "waiting", label: "Approval", className: "tx-pill-waiting" });
-    expect(rowStatusPill(desc("attention", "Needs attention"))).toEqual({ tone: "waiting", label: "Waiting", className: "tx-pill-waiting" });
-    expect(rowStatusPill(desc("failing", "Checks failing"))).toEqual({ tone: "error", label: "Error", className: "tx-pill-error" });
+    expect(rowStatusPill(desc("working", "Working"))).toEqual({ tone: "working", label: "Working" });
+    expect(rowStatusPill(desc("approval", "Needs approval"))).toEqual({ tone: "waiting", label: "Approval" });
+    expect(rowStatusPill(desc("attention", "Needs attention"))).toEqual({ tone: "waiting", label: "Waiting" });
+    expect(rowStatusPill(desc("failing", "Checks failing"))).toEqual({ tone: "error", label: "Error" });
     expect(rowStatusPill(desc("attention", "Needs attention"), { hasDiffStats: true })).toBeNull();
     expect(rowStatusPill(desc("approval", "Needs approval"), { hasDiffStats: true })).toBeNull();
     expect(rowStatusPill(desc("failing", "Checks failing"), { hasDiffStats: true })).toBeNull();
@@ -1743,8 +1723,7 @@ describe("calm sidebar status pills", () => {
     expect(pill.textContent).toBe("Working");
     expect(pill.getAttribute("data-status-tone")).toBe("working");
     expect(pill.getAttribute("aria-hidden")).toBe("true");
-    expect(pill.className).toContain("tx-status-pill");
-    expect(pill.className).toContain("tx-pill-working");
+    expect(pill.querySelector(".text-info")).toBeTruthy();
     expect(pill.className).toContain("group-hover/row:opacity-0");
     expect(within(workingRow).getByRole("button", { name: "feat/tokens, Ship tokens" })).toBeTruthy();
 
@@ -1759,7 +1738,7 @@ describe("calm sidebar status pills", () => {
     const cleanPill = within(waitingCleanRow).getByTestId("row-status-pill");
     expect(cleanPill.textContent).toBe("Waiting");
     expect(cleanPill.getAttribute("data-status-tone")).toBe("waiting");
-    expect(cleanPill.className).toContain("tx-pill-waiting");
+    expect(cleanPill.querySelector(".text-warning")).toBeTruthy();
 
     expect(within(idleRow).queryByTestId("row-status-pill")).toBeNull();
     expect(within(idleRow).getByRole("button", { name: "feat/quiet, Quiet chat" })).toBeTruthy();
@@ -1961,23 +1940,24 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     fireEvent.click(screen.getByTestId("sidebar-filter"));
     const popover = await screen.findByTestId("sidebar-view-popover");
     const collapsedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
-    expect(collapsedItems).toEqual(["Group ByProject", "Sort ByLast Response", "Archived Only", "Advanced"]);
+    expect(collapsedItems).toEqual(["Group byProject", "Sort byLast response", "Archived only", "Select sessions", "Advanced"]);
 
     fireEvent.click(within(popover).getByTestId("view-advanced-toggle"));
     const expandedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
     expect(expandedItems).toEqual([
-      "Group ByProject",
-      "Sort ByLast Response",
-      "Archived Only",
+      "Group byProject",
+      "Sort byLast response",
+      "Archived only",
+      "Select sessions",
       "Advanced",
       "Filters",
       "Subtitle",
       "Decorations",
-      "Auto Pin",
-      "Mark All as Read",
+      "Pin automatically",
+      "Mark all as read",
     ]);
 
-    fireEvent.keyDown(within(popover).getByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(within(popover).getByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     expect(await screen.findByRole("menuitemradio", { name: "Repo" })).toBeTruthy();
     expect(screen.getByRole("menuitemradio", { name: "Environment" })).toBeTruthy();
     expect(screen.getByRole("menuitemradio", { name: "Status" })).toBeTruthy();
@@ -2007,7 +1987,7 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     fireEvent.click(screen.getByTestId("sidebar-filter"));
     fireEvent.click(await screen.findByTestId("view-advanced-toggle"));
     await act(async () => {
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Mark All as Read" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Mark all as read" }));
     });
 
     const toast = await screen.findByTestId("mark-all-read-toast");
@@ -2050,11 +2030,11 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => store.selectSession(null));
     mount();
 
-    // Collapses > 6 rows into Show 3 More, and expands on click.
+    // Collapses > 6 rows into Show 3 more, and expands on click.
     const web = screen.getByRole("group", { name: "web" });
     expect(web.querySelectorAll("[data-row-sessions]").length).toBe(6);
     const showMore = within(web).getByTestId("project-show-more");
-    expect(showMore.textContent).toBe("Show 3 More");
+    expect(showMore.textContent).toBe("Show 3 more");
 
     // PR decoration is visible on sessions with a PR when Decorations → Pull Requests is on.
     expect(within(web).getByTestId("row-pr-decoration").getAttribute("data-pr-state")).toBe("merged");
@@ -2081,7 +2061,7 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
     expect(within(web).queryByTestId("quick-jump-badge")).toBeNull();
 
-    // Clicking Show 3 More reveals all 9 rows and assigns shortcuts 1..9 to all revealed rows.
+    // Clicking Show 3 more reveals all 9 rows and assigns shortcuts 1..9 to all revealed rows.
     fireEvent.click(showMore);
     expect(web.querySelectorAll("[data-row-sessions]").length).toBe(9);
     expect(within(web).queryByTestId("project-show-more")).toBeNull();
@@ -2090,6 +2070,33 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
       [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${isMac ? "⌘" : "Ctrl+"}${n}`),
     );
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+  });
+
+  it("keeps a project's list folded when an older session is opened, and shows only that one below the first six", async () => {
+    // A project of its own: another test unfolds "web", and that is remembered.
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "list_projects" ? { projects: [{ path: "/repos/long", name: "long", kind: "git" }], lastSelected: null } : base(command, args));
+    const now = Date.now();
+    await boot(Array.from({ length: 12 }, (_, i) => session(`s${i + 1}`, "/repos/long", new Date(now - (i + 1) * 60_000).toISOString(), { branch: `feat/branch-${i + 1}` })));
+    act(() => store.selectSession(null));
+    mount();
+    const group = screen.getByRole("group", { name: "long" });
+    const rows = () => [...group.querySelectorAll("[data-row-sessions]")].map((row) => row.getAttribute("data-row-sessions"));
+    expect(rows()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6"]);
+    act(() => store.selectSession("s10"));
+    expect(rows()).toEqual(["s1", "s2", "s3", "s4", "s5", "s6", "s10"]);
+    expect(within(group).getByTestId("project-show-more").textContent).toBe("Show 5 more");
+    // The shortcuts count the rows on screen: the seventh is the open session's.
+    const { isMac } = await import("@/lib/platform");
+    act(() => store.selectSession("s2"));
+    act(() => store.selectSession("s10"));
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(within(group).getAllByTestId("quick-jump-badge")).toHaveLength(7);
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+    // Back at one of the first six, the older row is folded away again.
+    act(() => store.selectSession("s2"));
+    expect(rows()).toHaveLength(6);
   });
 
   it("re-sorts merged Repo groups by last response descending and reassigns shortcuts when grouping changes", async () => {
@@ -2155,7 +2162,26 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
   });
 
-  it("exposes Copy >, Fork >, Split >, Pin Entire Project, and Stop on active sessions in the context menu", async () => {
+  /** Read the account again, as the app does after a sign-in or a sign-out. */
+  const account = async (state: "signed-in" | "signed-out") => {
+    const { refreshAccount } = await import("@/lib/account");
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => command === "account_status" ? { state, identity: null, expiresAt: null, lastError: null } : base(command, args));
+    await act(refreshAccount);
+  };
+
+  it("leaves the link out of Copy while signed out, since a session is shared from an account", async () => {
+    await account("signed-out");
+    await boot([session("s1", "/repos/web", new Date().toISOString(), { branch: "feat/one" })]);
+    mount();
+    fireEvent.contextMenu(screen.getByRole("button", { name: "feat/one, Talk s1" }));
+    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Copy" }), { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitem", { name: "Session ID" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Link" })).toBeNull();
+  });
+
+  it("offers Stop on a session at work, and copies what names it from one submenu", async () => {
+    await account("signed-in");
     const now = new Date().toISOString();
     const active = {
       ...session("run1", "/repos/web", now, { branch: "feat/active" }),
@@ -2166,12 +2192,11 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     fireEvent.contextMenu(screen.getByRole("button", { name: "feat/active, Active Run" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "Stop" })).toBeTruthy();
-    expect(within(menu).getByRole("menuitem", { name: "Pin Entire Project" })).toBeTruthy();
+    // Pinning the project is in the project's own menu.
+    expect(within(menu).queryByRole("menuitem", { name: /project/i })).toBeNull();
     fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "Copy" }), { key: "ArrowRight" });
-    expect(await screen.findByRole("menuitem", { name: "Conversation Name" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Conversation ID" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Project Name" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Session ID" })).toBeTruthy();
+    expect(within(screen.getAllByRole("menu").at(-1)!).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Link", "Name", "Branch name", "Folder path", "Project name", "Session ID"]);
   });
 });
 
@@ -2186,7 +2211,7 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     prefs.setPrefs({ sidebarSections: {} });
   });
 
-  it("shows Bots destination and expandable per-bot session tree with status icons, source micro-labels, hover +, and Setup menu", async () => {
+  it("shows Bots destination and expandable per-bot session tree with the marks of any session row, where each chat came from, hover +, and Setup menu", async () => {
     const botStore = await import("@/lib/bots");
     const botsPage = await import("@/lib/botsPage");
     const experimental = await import("@/lib/experimentalSettings");
@@ -2229,7 +2254,7 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     expect(within(destinations).queryByRole("button", { name: /^Bots/ })).toBeNull();
     const botsSection = screen.getByTestId("bots-sidebar-section");
 
-    // Bot sessions are listed under Bots, never duplicated under Projects.
+    // A bot's chats are listed under Bots, never duplicated under Projects.
     const projectGroup = screen.getByRole("group", { name: "web" });
     expect(within(projectGroup).queryByText("Deploy flake")).toBeNull();
     expect(within(projectGroup).getByText("Talk proj-1")).toBeTruthy();
@@ -2237,33 +2262,36 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     // Atlas auto-expands because it has active (waiting / in_progress) sessions; Iris starts collapsed.
     const atlasGroup = within(botsSection).getByRole("group", { name: "Atlas" });
     const irisGroup = within(botsSection).getByRole("group", { name: "Iris" });
-    expect(within(atlasGroup).getAllByTestId("bot-session-row")).toHaveLength(4);
-    expect(within(irisGroup).queryAllByTestId("bot-session-row")).toHaveLength(0);
+    const rowsUnder = (group: HTMLElement) => new Map([...group.querySelectorAll<HTMLElement>("[data-testid=bot-sessions] [data-row-place]")].map((row) => [row.querySelector("[data-row-title]")!.textContent!, row]));
+    const rows = rowsUnder(atlasGroup);
+    // The home chat first; a duty's finished run waits behind one line.
+    expect([...rows.keys()]).toEqual(["Home chat", "PR #42 check", "Deploy flake"]);
+    expect(within(atlasGroup).getByTestId("bot-quiet-runs").textContent).toBe("1 earlier duty run");
+    expect(rowsUnder(irisGroup).size).toBe(0);
 
-    // Indented child rows show live runtime status icons and source app micro-labels.
-    const rowsById = new Map(
-      within(atlasGroup).getAllByTestId("bot-session-row").map((el) => [el.dataset.session!, el]),
-    );
-    expect(rowsById.get("atlas-ask")?.dataset.status).toBe("needs_attention");
-    expect(rowsById.get("atlas-ask")?.dataset.source).toBe("github");
-    expect(within(rowsById.get("atlas-ask")!).getByTestId("bot-session-source").textContent).toBe("GitHub · acme/app#42");
-    expect(rowsById.get("atlas-slack")?.dataset.status).toBe("running");
-    expect(rowsById.get("atlas-slack")?.dataset.source).toBe("slack");
-    expect(rowsById.get("atlas-slack")?.querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
-    expect(rowsById.get("atlas-slack")?.querySelector(".animate-spin")).toBeNull();
-    expect(within(rowsById.get("atlas-slack")!).getByTestId("bot-session-source").textContent).toBe("Slack · #eng-ops");
-    expect(rowsById.get("atlas-duty")?.dataset.status).toBe("unread");
-    expect(rowsById.get("atlas-duty")?.dataset.source).toBe("duty");
-    expect(rowsById.get("atlas-home")?.dataset.status).toBe("idle");
-    expect(rowsById.get("atlas-home")?.dataset.source).toBe("home");
+    // The one row of every session: its agent's mark, its status, one line, its own menu and Archive (none for the home chat).
+    for (const row of rows.values()) expect(within(row).getByTestId("provider-icon-stack").dataset.providers).toBe("claude");
+    expect(within(rows.get("PR #42 check")!).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    expect(within(rows.get("Deploy flake")!).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
+    expect(within(rows.get("Deploy flake")!).getByRole("button", { name: "Archive Deploy flake" })).toBeTruthy();
+    expect(within(rows.get("Home chat")!).queryByRole("button", { name: "Archive Home chat" })).toBeNull();
+    // Where the chat came from is a quiet mark on that line, and read out with the row's status.
+    expect(within(rows.get("PR #42 check")!).getByTestId("bot-session-source").dataset.source).toBe("github");
+    expect(within(rows.get("Deploy flake")!).getByRole("button", { name: "Deploy flake", description: /Slack · #eng-ops/ })).toBeTruthy();
+    expect(within(rows.get("Home chat")!).queryByTestId("bot-session-source")).toBeNull();
 
-    // Clicking an indented child session selects that exact session.
-    fireEvent.click(rowsById.get("atlas-slack")!);
+    // The line of duty runs opens and is remembered.
+    fireEvent.click(within(atlasGroup).getByTestId("bot-quiet-runs"));
+    expect([...rowsUnder(atlasGroup).keys()]).toContain("Nightly audit");
+    expect(prefs.getPrefs().sidebarSections["bot-runs:b1"]).toBe("expanded");
+
+    // Clicking a chat selects that exact session.
+    fireEvent.click(within(atlasGroup).getByRole("button", { name: "Deploy flake" }));
     expect(store.getSessionStore().selectedSessionId).toBe("atlas-slack");
 
-    // Expanding Iris persists via useFold.
+    // Expanding Iris is remembered.
     fireEvent.click(within(irisGroup).getByTestId("bot-fold"));
-    expect(within(irisGroup).getAllByTestId("bot-session-row")).toHaveLength(1);
+    expect(rowsUnder(irisGroup).size).toBe(1);
     expect(prefs.getPrefs().sidebarSections["bot:b2"]).toBe("expanded");
 
     // Hover + button starts a new chat with Atlas and selects it.
@@ -2277,13 +2305,12 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     const menu = await screen.findByTestId("bot-row-menu");
     fireEvent.click(within(menu).getByTestId("bot-row-setup"));
     expect(botsPage.getBotInspectorRequest()).toMatchObject({ botId: "b1", tab: "setup" });
-    expect(store.getSessionStore().view).toBe("bot");
-    expect(store.getSessionStore().selectedBotId).toBe("b1");
+    // The bot's page opens on the chat of its that was open.
+    expect(store.getSessionStore().selectedSessionId).toBe("atlas-new");
   });
 
   it("renders New Bot and Skip actions when 0 bots exist, and Skip hides the Bots menu", async () => {
     const botStore = await import("@/lib/bots");
-    const botsPage = await import("@/lib/botsPage");
     const botsSidebar = await import("@/components/bots/BotsSidebarSection");
     const experimental = await import("@/lib/experimentalSettings");
     botsSidebar.resetBotsSidebarSkipForTests();
@@ -2305,12 +2332,9 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
     await act(async () => botStore.bootBots());
     mount();
 
-    const empty = screen.getByTestId("bots-sidebar-empty");
-    expect(within(empty).getByTestId("bots-sidebar-empty-hire").textContent).toContain("New Bot");
-    fireEvent.click(within(empty).getByTestId("bots-sidebar-empty-hire"));
-    expect(botsPage.getNewBotModal()).toEqual({ open: true, roleId: null });
-    botsPage.closeNewBotModal();
-    fireEvent.click(within(empty).getByTestId("bots-sidebar-skip"));
+    const section = screen.getByTestId("bots-sidebar-section");
+    expect(within(section).getByTestId("bots-sidebar-empty-hire").textContent).toBe("New bot");
+    fireEvent.click(within(section).getByTestId("bots-sidebar-skip"));
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     botsSidebar.resetBotsSidebarSkipForTests();
   });
@@ -2338,7 +2362,7 @@ describe.each(["simple", "list", "status"] as const)("explicit bulk session sele
     vi.mocked(dialog.chooseInApp).mockReset();
   });
   const now = () => new Date().toISOString();
-  const start = () => fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  const start = () => act(() => startPicking());
   const bar = () => screen.getByTestId("sidebar-bulk-bar");
   const all = () => fireEvent.click(within(bar()).getByRole("button", { name: "Select all shown" }));
   const deletes = () => mocks.invoke.mock.calls.filter(([command]) => command === "delete_session").map(([, args]) => (args as { sessionId: string }).sessionId);
@@ -2364,7 +2388,7 @@ describe.each(["simple", "list", "status"] as const)("explicit bulk session sele
     await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: "Restore" })));
     expect(mocks.invoke).toHaveBeenCalledWith("set_sessions_archived", { sessionIds: ["a", "b", "old"], archived: false });
     expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
-    expect(screen.getByRole("button", { name: "Select sessions" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Select all shown" })).toBeNull();
   });
 
   it("drops hidden active and archived-search choices before any bulk action", async () => {
@@ -2458,7 +2482,7 @@ it("prunes selections when their project collapses, and can leave empty Select m
   prefs.setPrefs({ sidebarLayout: "simple", sidebarGroupBy: "project", sidebarEnvironment: "local", sidebarSections: {}, sidebarProject: null });
   await boot([session("visible", "/repos/web", new Date().toISOString(), { branch: "main" })]);
   mount();
-  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  act(() => startPicking());
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Talk visible" }));
   fireEvent.click(screen.getByRole("button", { name: "Collapse web" }));
   await waitFor(() => expect(selection.getPickedSessions()).toEqual([]));
@@ -2478,7 +2502,7 @@ it("names quick-chat scratch files in the real bulk flow and cancels stale archi
   vi.mocked(dialog.confirmInApp).mockReset().mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
   mount();
   fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
-  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  act(() => startPicking());
   fireEvent.click(screen.getByRole("button", { name: "Select all shown" }));
   fireEvent.click(within(screen.getByTestId("sidebar-bulk-bar")).getByRole("button", { name: /Delete/ }));
   await waitFor(() => expect(answer).toBeTypeOf("function"));

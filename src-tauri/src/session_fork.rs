@@ -325,7 +325,16 @@ pub(crate) fn fork_workspace(src: &SessionEntry, tab: &TabEntry, entry: &mut Ses
                 None => git::run(Path::new(&src.cwd), &["rev-parse", "HEAD"]).map_err(err)?.trim().to_owned(),
             })
         } else { src.branch.clone() };
-        let (mut wt, created_commit) = git::create_fork_worktree(project_path, &name, base.as_deref()).map_err(err)?;
+        let outside = match crate::outside_code::from(src) {
+            Some(from) => Some(from.to_owned()),
+            None => base.as_deref().map(|base| crate::outside_code::of_branch(project_path, base)).transpose().map_err(err)?.flatten(),
+        };
+        let (mut wt, created_commit) = git::create_fork_worktree_from(project_path, &name, base.as_deref(), outside.as_deref()).map_err(err)?;
+        if let Some(from) = &outside {
+            crate::outside_code::mark(entry, from, true);
+            // Autopilot was turned on in that session, not in this one.
+            if entry.auto_pr.on == Some(true) { entry.auto_pr.on = None; }
+        }
         if let Some(provenance) = &mut wt.worktree_base {
             if let Some(branch) = recovery_branch {
                 provenance.from = Some(branch.into());
@@ -430,6 +439,11 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             entry.tabs[0].title = Some(entry.title.clone());
             // A fork of a bot's chat, or of what a bot started, still works for the bot (PRO-468).
             crate::bots::chat::keep_on_fork(&src, &mut entry);
+            // One in the same folder; a worktree of its own is marked as it is made.
+            if let Some(from) = crate::outside_code::from(&src) {
+                crate::outside_code::mark(&mut entry, from, crate::outside_code::held(&src));
+                if entry.auto_pr.on == Some(true) { entry.auto_pr.on = None; }
+            }
             let mut note = fork_workspace(&src, &tab, &mut entry, at, &mut allocation)?;
             if at.is_some() && entry.worktree_name.is_none() {
                 note = Some(non_worktree_fork_note(scratch_copy.as_ref()));
@@ -518,6 +532,10 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
             Ok(result) => { allocation.commit(); result }
             Err(error) => return Err(allocation.rollback(error)),
         };
+        // On another repository's code its setup waits, and has to be there for the person to start.
+        if entry.worktree_name.is_some() && crate::outside_code::held(&entry) {
+            if let Err(error) = crate::workspace_setup::prepare(&entry) { log::warn!("Record workspace setup for {}: {error:#}", entry.id); }
+        }
         Ok((entry, note))
     }
 }
@@ -766,6 +784,62 @@ mod fork_notice_tests {
         assert!(err_turn.contains("HEAD is detached"), "{err_turn}");
         let err_ws = fork_session_contents(s, t, Some(3)).unwrap_err();
         assert!(err_ws.contains("HEAD is detached"), "{err_ws}");
+    }
+
+    #[test]
+    fn a_structured_chat_forks_from_a_turn_although_its_log_has_no_transcript_times() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("structured");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let claude_provider = "32610000-0000-4000-8000-000000000001";
+        let codex_provider = "01a1b5a6-efed-7c52-a67d-a4c5c6f0466d";
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "structured", "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Structured",
+            "created": "now", "modified": "now",
+            "tabs": [
+                {"id": "claude", "harness": "claude", "transport": "structuredStdio", "providerSessionId": claude_provider, "created": "now"},
+                {"id": "codex", "harness": "codex", "transport": "structuredStdio", "providerSessionId": codex_provider, "created": "now"}
+            ]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        for (tab, provider, fixture) in [
+            ("claude", claude_provider, include_str!("harness/fixtures/claude-reset.jsonl")),
+            ("codex", codex_provider, include_str!("harness/fixtures/codex-reset.jsonl")),
+        ] {
+            let native = crate::session::fork_conversation_destination(tab, cwd, provider).unwrap();
+            std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+            std::fs::write(&native, fixture).unwrap();
+            let log = store::log_path("structured", tab).unwrap();
+            for (seq, payload) in [
+                (1, json!({"type":"turn_started"})),
+                (2, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"})),
+                (3, json!({"type":"turn_completed","status":"ok"})),
+                (4, json!({"type":"user_message","text":"LATER_RESET_SECRET","images":[],"queued":false})),
+                (5, json!({"type":"turn_started"})),
+                // The same words as the first answer: only that no turn follows says which one is meant.
+                (6, json!({"type":"assistant_text","text":"FIRST_RESET_MARKER"})),
+                (7, json!({"type":"turn_completed","status":"ok"})),
+            ] {
+                // When the event arrived, not when the agent wrote its record.
+                store::append_line(&log, &json!({"id":format!("{tab}{seq}"),"sessionId":"structured","tabId":tab,"harness":tab,"seq":seq,"ts":"2026-11-08T09:00:00Z","payload":payload}).to_string()).unwrap();
+            }
+            let transcript = |id: &str| if tab == "claude" {
+                crate::session::fork_conversation_destination("claude", cwd, id).unwrap()
+            } else {
+                crate::harness::codex::home::find_rollout(&crate::harness::codex::home::managed_root().unwrap(), id).unwrap()
+            };
+            for (end_seq, turns) in [(3, 1), (7, 2)] {
+                let (session, fork_id) = fork_into_tab_contents("structured", tab, end_seq).unwrap();
+                let fork = session.tab(&fork_id).unwrap();
+                assert_eq!(fork.transport, index::AgentTransport::StructuredStdio, "{tab} turn {turns}");
+                assert_eq!(fork.unknown.get("forkedFromTurn"), Some(&json!(turns)), "{tab}");
+                assert!(fork.fork_from.is_none(), "{tab}: it resumes its own copy");
+                let copy = std::fs::read_to_string(transcript(fork.provider_session_id.as_deref().unwrap())).unwrap();
+                assert!(copy.contains("FIRST_RESET_MARKER") && !copy.contains(provider), "{tab} turn {turns}");
+                assert_eq!(copy.contains("LATER_RESET_SECRET"), turns == 2, "{tab} turn {turns}");
+            }
+        }
     }
 
     #[test]

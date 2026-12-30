@@ -58,10 +58,14 @@ export type MachineActivityKind =
   | "projectAdded"
   | "projectRemoved"
   | "update"
+  | "automationChanged"
+  | "automationRun"
   | "revoked"
   | "expired"
   | "held"
   | "letBack"
+  | "phoneLetIn"
+  | "phoneRemoved"
   | "other";
 
 export interface MachineActivityEntry {

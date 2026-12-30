@@ -362,6 +362,10 @@ pub struct IssuePipelineSettings {
     /// How many reviews a pull request gets before it is left to a person.
     #[serde(deserialize_with = "review_rounds")]
     pub max_rounds: u32,
+    /// What becomes of findings too small to hold a merge: `mend`, `ticket`
+    /// or `leave`. Absent or unknown is `mend` ([`SmallFindings`]).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "text_or_none")]
+    pub small_findings: Option<String>,
     /// `merge`, `squash` or `rebase`.
     #[serde(deserialize_with = "merge_method")]
     pub merge_method: String,
@@ -390,7 +394,30 @@ fn blank_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(Option::<String>::deserialize(d)?.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
 }
 
-/// Fixing failed checks without being asked.
+/// Findings of low severity never hold a merge, so without this they would be
+/// merged and forgotten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmallFindings {
+    /// Sent to the author once before the merge. What is still open after
+    /// that goes into a follow-up issue.
+    Mend,
+    /// Merged as they are, and put into a follow-up issue.
+    Ticket,
+    /// Only in the review on the pull request.
+    Leave,
+}
+
+impl SmallFindings {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mend => "mend",
+            Self::Ticket => "ticket",
+            Self::Leave => "leave",
+        }
+    }
+}
+
+/// Fixing failed checks without being asked. On unless the project turned it off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FixChecks {
@@ -404,7 +431,7 @@ pub struct FixChecks {
 
 impl Default for FixChecks {
     fn default() -> Self {
-        Self { enabled: false, max_rounds: 3, rerun_first: true }
+        Self { enabled: true, max_rounds: 3, rerun_first: true }
     }
 }
 
@@ -414,9 +441,13 @@ fn fix_rounds<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32
     Ok(rounds.filter(|value| (1..=5).contains(value)).unwrap_or(3))
 }
 
-/// One that cannot be read is off, and costs no other setting.
+/// One that cannot be read is off, and costs no other setting: nothing is
+/// fixed and pushed by itself on a value nobody can tell the meaning of.
 fn fix_checks_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<FixChecks>, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => None,
+        value => Some(Some(value).filter(serde_json::Value::is_object).and_then(|value| serde_json::from_value(value).ok()).unwrap_or(FixChecks { enabled: false, ..Default::default() })),
+    })
 }
 
 /// Absent, `null` and `false` are not in Trial. Anything else is, so a value
@@ -458,6 +489,7 @@ impl Default for IssuePipelineSettings {
             max_resolutions: 3,
             require_person: false,
             max_rounds: DEFAULT_REVIEW_ROUNDS,
+            small_findings: None,
             merge_method: "merge".into(),
             protected: ProtectedCategories::default(),
             ignored_checks: Vec::new(),
@@ -471,6 +503,14 @@ impl Default for IssuePipelineSettings {
 }
 
 impl IssuePipelineSettings {
+    pub fn small_findings(&self) -> SmallFindings {
+        match self.small_findings.as_deref() {
+            Some("ticket") => SmallFindings::Ticket,
+            Some("leave") => SmallFindings::Leave,
+            _ => SmallFindings::Mend,
+        }
+    }
+
     /// What a project starts with when it is first added: Trial. Nothing else
     /// puts a project in it but a person, so reading, saving or updating
     /// never changes one that was there before.
@@ -511,6 +551,8 @@ impl IssuePipelineSettings {
         if self.in_trial() { self.auto_merge = Some(false); }
         if self.fix_checks.is_none() { self.fix_checks = current.fix_checks.clone(); }
         self.fix_checks = self.fix_checks.filter(|fix| *fix != FixChecks::default());
+        if self.small_findings.is_none() { self.small_findings = current.small_findings.clone(); }
+        self.small_findings = self.small_findings.filter(|choice| choice != SmallFindings::Mend.name());
         Ok(self)
     }
 
@@ -551,9 +593,10 @@ impl IssuePipelineSettings {
     }
 }
 
-/// A project as a screen is given it: `fixChecks` is always there, whether or
-/// not anybody chose. A screen offers fixing failed checks only then, since an
-/// app that cannot do it leaves it out. The store keeps a choice alone.
+/// A project as a screen is given it: `fixChecks` and `smallFindings` are
+/// always there, whether or not anybody chose. A screen offers either only
+/// then, since an app that cannot do it leaves it out. The store keeps a
+/// choice alone.
 pub fn shown(mut project: Project) -> Project {
     let settings = shown_settings(project.issue_pipeline.take().unwrap_or_default());
     project.issue_pipeline = Some(settings);
@@ -563,6 +606,7 @@ pub fn shown(mut project: Project) -> Project {
 /// [`shown`], for the settings alone.
 pub fn shown_settings(mut settings: IssuePipelineSettings) -> IssuePipelineSettings {
     settings.fix_checks = Some(settings.fix_checks());
+    settings.small_findings = Some(settings.small_findings().name().into());
     settings
 }
 
@@ -848,6 +892,11 @@ fn migrated_version(path: &Path) -> u32 {
             PROJECTS_VERSION
         }
     }
+}
+
+/// Whether this version can read `bytes` as the projects' file.
+pub(crate) fn readable(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<ProjectsFile>(bytes).is_ok()
 }
 
 fn load() -> Result<ProjectsFile> {
@@ -1605,14 +1654,35 @@ mod tests {
     }
 
     #[test]
-    fn fixing_checks_is_off_until_chosen_always_shown_and_stored_only_once_chosen() {
+    fn small_findings_are_mended_until_chosen_otherwise_always_shown_and_stored_only_once_chosen() {
         let _home = crate::store::temp_home();
         let (_dir, project) = added();
         let stored = || std::fs::read_to_string(file_path().unwrap()).unwrap();
-        // A new project does not fix checks by itself, and says that it could.
-        assert_eq!(project.issue_pipeline.as_ref().unwrap().fix_checks, None);
         let sent = serde_json::to_value(shown(project.clone())).unwrap();
-        assert_eq!(sent["issuePipeline"]["fixChecks"], serde_json::json!({ "enabled": false, "maxRounds": 3, "rerunFirst": true }));
+        assert_eq!(sent["issuePipeline"]["smallFindings"], "mend");
+        save_pipeline(&project.path, sent["issuePipeline"].clone()).unwrap();
+        assert!(!stored().contains("smallFindings"));
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "smallFindings": "ticket" })).unwrap().small_findings(), SmallFindings::Ticket);
+        // An older app's save leaves it out, and it stays.
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "maxRounds": 4 })).unwrap().small_findings(), SmallFindings::Ticket);
+        assert_eq!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "smallFindings": "mend" })).unwrap().small_findings(), SmallFindings::Mend);
+        assert!(!stored().contains("smallFindings"));
+        for odd in [serde_json::json!("later"), serde_json::json!(null), serde_json::json!(3)] {
+            let settings: IssuePipelineSettings = serde_json::from_value(serde_json::json!({ "requirePerson": true, "smallFindings": odd })).unwrap();
+            assert_eq!((settings.small_findings(), settings.require_person), (SmallFindings::Mend, true), "{odd}");
+        }
+    }
+
+    #[test]
+    fn fixing_checks_is_on_until_turned_off_always_shown_and_stored_only_once_chosen() {
+        let _home = crate::store::temp_home();
+        let (_dir, project) = added();
+        let stored = || std::fs::read_to_string(file_path().unwrap()).unwrap();
+        // A new project fixes failed checks by itself, with nothing stored about it.
+        assert_eq!(project.issue_pipeline.as_ref().unwrap().fix_checks, None);
+        assert_eq!(project.issue_pipeline.as_ref().unwrap().fix_checks(), FixChecks { enabled: true, max_rounds: 3, rerun_first: true });
+        let sent = serde_json::to_value(shown(project.clone())).unwrap();
+        assert_eq!(sent["issuePipeline"]["fixChecks"], serde_json::json!({ "enabled": true, "maxRounds": 3, "rerunFirst": true }));
         assert!(!stored().contains("fixChecks"));
         // So does one that stores no settings at all.
         assert!(shown(Project { issue_pipeline: None, ..project.clone() }).issue_pipeline.unwrap().fix_checks.is_some());
@@ -1623,10 +1693,16 @@ mod tests {
         assert_eq!(on.fix_checks(), FixChecks { enabled: true, max_rounds: 5, rerun_first: false });
         // An older app's save leaves it out, and it stays.
         assert!(save_pipeline(&project.path, serde_json::json!({ "trial": true, "maxRounds": 4 })).unwrap().fix_checks().enabled);
+        // Off is the project's own word: stored, kept by a save that leaves it out, and shown.
         let off = save_pipeline(&project.path, serde_json::json!({ "trial": true, "fixChecks": { "enabled": false } })).unwrap();
-        assert!(!off.fix_checks().enabled && !stored().contains("fixChecks"));
-        // Damage costs itself: off, and the count inside its range.
-        for (odd, enabled, rounds) in [(serde_json::json!("yes"), false, 3), (serde_json::json!(null), false, 3), (serde_json::json!({ "enabled": true, "maxRounds": 99 }), true, 3), (serde_json::json!({ "enabled": true, "maxRounds": 0 }), true, 3), (serde_json::json!({ "enabled": true, "maxRounds": 1 }), true, 1)] {
+        assert!(!off.fix_checks().enabled && stored().contains("\"fixChecks\""));
+        assert!(!save_pipeline(&project.path, serde_json::json!({ "trial": true, "maxRounds": 2 })).unwrap().fix_checks().enabled);
+        assert_eq!(serde_json::to_value(shown_settings(off)).unwrap()["fixChecks"]["enabled"], false);
+        // Back on with nothing else chosen is no choice again.
+        let back = save_pipeline(&project.path, serde_json::json!({ "trial": true, "fixChecks": { "enabled": true, "maxRounds": 3, "rerunFirst": true } })).unwrap();
+        assert!(back.fix_checks().enabled && !stored().contains("fixChecks"));
+        // Damage costs itself: off, and the count inside its range. `null` is nothing chosen.
+        for (odd, enabled, rounds) in [(serde_json::json!("yes"), false, 3), (serde_json::json!([true]), false, 3), (serde_json::json!({ "enabled": "yes" }), false, 3), (serde_json::json!(null), true, 3), (serde_json::json!({}), true, 3), (serde_json::json!({ "enabled": false, "maxRounds": 2 }), false, 2), (serde_json::json!({ "enabled": true, "maxRounds": 99 }), true, 3), (serde_json::json!({ "enabled": true, "maxRounds": 0 }), true, 3), (serde_json::json!({ "enabled": true, "maxRounds": 1 }), true, 1)] {
             let settings: IssuePipelineSettings = serde_json::from_value(serde_json::json!({ "requirePerson": true, "fixChecks": odd })).unwrap();
             assert_eq!((settings.fix_checks().enabled, settings.fix_checks().max_rounds, settings.require_person), (enabled, rounds, true), "{odd}");
         }

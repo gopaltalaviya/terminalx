@@ -3,7 +3,8 @@ import type {
   ResidentPersonaView,
   SchedulePreset,
 } from "@mobile/data/host-api";
-import type { UnifiedAutomation, UnifiedAutomationRun } from "@mobile/data/use-automations";
+import { plainWords } from "@terminalx/portable/ticketRuns";
+import { knownGithubEvent, startedByTickets, type UnifiedAutomation, type UnifiedAutomationRun } from "@mobile/data/use-automations";
 import type { Palette } from "@mobile/ui/theme";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 
@@ -45,25 +46,25 @@ export function toneColors(palette: Palette, tone: BadgeTone): ToneColors {
     case "accent":
       return {
         fg: palette.accent,
-        bg: paletteTint(palette.accent, "24") ?? palette.raised,
-        border: paletteTint(palette.accent, "57") ?? palette.border,
+        bg: palette.selected,
+        border: "transparent",
       };
     case "info":
       return {
         fg: palette.info,
-        bg: paletteTint(palette.info, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.info, "57") ?? palette.border,
       };
     case "success":
       return {
         fg: palette.success,
-        bg: paletteTint(palette.success, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.success, "57") ?? palette.border,
       };
     case "warning":
       return {
         fg: palette.warning,
-        bg: paletteTint(palette.warning, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.warning, "57") ?? palette.border,
       };
     case "danger":
@@ -89,6 +90,71 @@ export function orgRoleCanManage(role?: string | null): boolean {
   return normalized === "owner" || normalized === "admin";
 }
 
+/** Human-friendly label for automation lifecycle / GitHub / PR event identifiers. */
+export function formatAutomationEventLabel(event: string): string {
+  switch (event) {
+    case "created":
+      return "Created";
+    case "updated":
+      return "Updated";
+    case "deleted":
+      return "Deleted";
+    case "opened":
+      return "Opened";
+    case "pushed":
+      return "Pushed";
+    case "closed":
+      return "Closed";
+    case "reviewRequested":
+    case "review_requested":
+      return "Review requested";
+    case "checkFailed":
+    case "check_failed":
+      return "Check failed";
+    case "issueOpened":
+    case "issue_opened":
+      return "Issue opened";
+    case "issueEdited":
+    case "issue_edited":
+      return "Issue edited";
+    case "issueDeleted":
+    case "issue_deleted":
+      return "Issue deleted";
+    case "issueClosed":
+    case "issue_closed":
+      return "Issue closed";
+    default: {
+      const spaced = event
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[-_]+/g, " ")
+        .trim();
+      return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1).toLowerCase() : event;
+    }
+  }
+}
+
+export function formatMissedRunPolicy(policy: string): string {
+  switch (policy) {
+    case "run-once":
+      return "Run once";
+    case "skip":
+      return "Skip";
+    default:
+      return formatAutomationEventLabel(policy);
+  }
+}
+
+export function formatCompletionPolicy(policy: string): string {
+  switch (policy) {
+    case "suspend":
+      return "Suspend compute";
+    case "keep":
+      return "Keep running";
+    default:
+      return formatAutomationEventLabel(policy);
+  }
+}
+
 /** Produces the trigger badge label, icon, tone, and concise detail chip for an automation row/detail. */
 export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
   if (item.source === "local" && item.local) {
@@ -96,7 +162,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     if (auto.issueTrigger) {
       const detail = auto.issueTrigger.query?.trim() || auto.issueTrigger.repo || null;
       return {
-        label: "GitHub Issue",
+        label: "GitHub issue",
         detail,
         icon: "githubIssue",
         tone: "success",
@@ -105,11 +171,11 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     if (auto.eventTrigger?.source.kind === "githubIssue") {
       const src = auto.eventTrigger.source;
       const parts = [
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         src.repo || null,
       ].filter(Boolean);
       return {
-        label: "GitHub Issue",
+        label: "GitHub issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "githubIssue",
         tone: "success",
@@ -117,7 +183,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     }
     if (auto.eventTrigger?.source.kind === "githubPullRequest") {
       const src = auto.eventTrigger.source;
-      const detail = src.events.length > 0 ? src.events.join(" · ") : src.repo || null;
+      const detail = src.events.length > 0 ? src.events.map(formatAutomationEventLabel).join(" · ") : src.repo || null;
       return {
         label: "GitHub PR",
         detail,
@@ -129,11 +195,11 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
       const src = auto.eventTrigger.source;
       const parts = [
         src.teamName || null,
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         ...src.labels,
       ].filter(Boolean);
       return {
-        label: "Linear Issue",
+        label: "Linear issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "linearIssue",
         tone: "accent",
@@ -143,11 +209,11 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
       const src = auto.eventTrigger.source;
       const parts = [
         src.projectKey || null,
-        ...(src.events && src.events.length > 0 ? [src.events.join(" · ")] : []),
+        ...(src.events && src.events.length > 0 ? [src.events.map(formatAutomationEventLabel).join(" · ")] : []),
         ...src.labels,
       ].filter(Boolean);
       return {
-        label: "Jira Issue",
+        label: "Jira issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "jiraIssue",
         tone: "info",
@@ -172,10 +238,20 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
 
   if (item.source === "organization" && item.organization) {
     const org = item.organization;
+    if (org.partlyRead) {
+      return { label: item.triggerLabel, detail: null, icon: "schedule", tone: "neutral" };
+    }
+    if (org.githubTrigger && startedByTickets(org)) {
+      const label = org.githubTrigger.filters.find((filter) => filter.field === "label" && filter.operator === "is");
+      return { label: "A ticket is ready", detail: label?.value ?? null, icon: "githubIssue", tone: "success" };
+    }
+    if (org.githubTrigger && !knownGithubEvent(org.githubTrigger.event)) {
+      return { label: "GitHub", detail: plainWords(org.githubTrigger.event), icon: "githubPr", tone: "neutral" };
+    }
     if (org.githubTrigger) {
       return {
         label: "GitHub PR",
-        detail: org.githubTrigger.event,
+        detail: formatAutomationEventLabel(org.githubTrigger.event),
         icon: "githubPr",
         tone: "info",
       };
@@ -200,7 +276,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     return { label: "Cron", detail: item.triggerLabel, icon: "cron", tone: "neutral" };
   }
   if (item.triggerKind === "linear") {
-    return { label: "Linear Issue", detail: item.triggerLabel, icon: "linearIssue", tone: "accent" };
+    return { label: "Linear issue", detail: item.triggerLabel, icon: "linearIssue", tone: "accent" };
   }
   if (item.triggerKind === "github") {
     return { label: "GitHub PR", detail: item.triggerLabel, icon: "githubPr", tone: "info" };
@@ -226,7 +302,7 @@ export function runStatusMeta(status?: string | null): RunStatusMeta {
     return { label: "Completed", bucket: "ok", tone: "success" };
   }
   if (lower === "timedout" || lower === "timed_out" || lower === "timeout") {
-    return { label: "Timed Out", bucket: "failed", tone: "warning" };
+    return { label: "Timed out", bucket: "failed", tone: "warning" };
   }
   if (lower === "failed" || lower === "error") {
     return { label: "Failed", bucket: "failed", tone: "danger" };
@@ -322,7 +398,7 @@ export function formatTriggerName(trigger: string): string {
     case "schedule":
       return "Scheduled";
     case "issue":
-      return "GitHub Issue";
+      return "GitHub issue";
     case "linearIssue":
       return "Linear";
     case "pullRequest":

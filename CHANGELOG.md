@@ -1,5 +1,60 @@
 # TerminalX changelog
 
+## 0.2.89
+
+- Unified desktop & mobile redesign: redesigned every desktop and phone screen around one page system, restoring keyboard and mobile accessibility, empty-org automation refresh, copy toasts, Escape dismissal, frozen merge confirmations, narrow sidebar footers, and consistent corner notices (#2190, #2194, #2195, #2198, #2199, #2202, #2207).
+- Agent updates & model picker: added an agent CLI update card that updates each agent using the installer that manages it (#2205); read model lists and efforts from the active agent, scoped Antigravity model reads to the requested sign-in, and opened the composer model menu consistently (#2203).
+- Autopilot & bot guards: enabled Autopilot to auto-fix code-caused CI failures by default while stopping on external failures (#2206), hardened bot credential and unsigned-post guards (#2209), and allowed merged pipeline runs to continue onto follow-up pull requests on the same branch under current permissions (#2210).
+- Mobile media streaming & chat attachments: hardened bare and nested media path resolution and preview caching (#2208), streamed mobile videos through a native range cache with direct PDF and document opening (#2211), kept mobile previews alive under cache pressure and stopped cancelled downloads (#2212), and fixed mobile audio preview palette crashes and playback error visibility (#2213).
+- Mobile release: bumped mobile to `0.1.23` (build `27`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.88
+
+- Autonomous full-access bots & session branch/title parity: enabled unpaused full-access bots to operate across sessions, worktrees, projects, and allowlisted browser/simulator/VM/SSH/cloud tools with strict default-deny RPC gating, org isolation, protected store files, and server-verified MCP session tool tokens; upgraded unpushed auto-generated session branches from AI titles across desktop and headless runtimes, defaulted `preferences.nameBranchesFromFirstMessage` to true, and aligned desktop and mobile session titles (#2200).
+- Mobile UI polish: resolved Cloud VM and Settings inner-tab UI issues (#2201) and fixed modal keyboard, safe-area, scroll, and status-bar translucency issues (#2196).
+- Build hygiene: allowed `update_user_preferences` in non-desktop Rust tests so `local-ui` builds compile cleanly (#2204).
+- Mobile release: bumped mobile to `0.1.22` (build `26`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.87
+
+- Grok Build Cloud Agents: added Grok Build Cloud Agents provider connection, model listing, launch, and detail views across desktop and mobile, hardened URL validation, auth fences, SSE timeout/504 retry handling, error cleanup, and mobile organization switching (#2192), and gated `ProviderPromptError` arms in `grok_build_connect` so Linux builds compile cleanly (#2197).
+- Mobile artifacts & resumable uploads: fixed mobile artifact disconnects and video thumbnails, added resumable uploads, and addressed offset recovery, security, and mobile lifecycle findings (#2193).
+- PR creation & agent recovery: handled split `pushurl` pull request creation, offered agent recovery on PR failures, and hardened prompt fencing and notifications (#2191).
+- Mobile release: bumped mobile to `0.1.21` (build `25`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.86
+
+- Session header layout & toggle bar: aligned session header chips (pipeline, issue, automation, cloud location, quick-chat place, issue work, cloud chat switcher, and worktree base warning) on a single 24px baseline, fixed pipeline pinwheel vertical misalignment and clipping, and kept the CloudLocation hover highlight scoped to the interactive trigger button (#2189).
+- Mobile automation history: ordered mobile automation run history newest first by removing the redundant reverse in the phone RPC handler and sorting loaded runs descending on mobile (#2188).
+- Mobile release: bumped mobile to `0.1.20` (build `24`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.85
+
+- Mobile media, artifacts & chat UX: added inline video, image, and document thumbnails and published artifact cards in mobile chat and cloud workspaces, unified user and agent media and artifacts in the mobile Artifacts tab with Go-to-message jump and highlight, added chunked Rust artifact, document, and Windows-path streaming with hardened path-scope checks, added desktop video support in `LocalArtifactViewer` and `LocalArtifactsTab`, kept long user prompts in a single unified bubble on mobile, and fixed a native iOS `Uint8Array` JSI crash (#2187).
+- Merge-gate settings: added a default-on `allowSessionsToMergePrs` toggle under **Settings** → **Git** so interactive coding sessions may merge pull requests directly unless the user opts into enforcing the merge-gate prompt policy, while keeping cloud workspaces, unattended automations, outside-work/ticket runs, person-only projects, and gate-held pipelines restricted and failing closed on unreadable settings (#2186).
+- Mobile release: bumped mobile to `0.1.19` (build `23`), aligned across Android APK and iOS TestFlight.
+
+## 0.2.84
+
+- Phone pairing & servers: computers now ask for approval before a new phone on the same account pairs, every server page supports pairing a phone and lists its paired phones with provenance, and the phone clarifies QR provenance and missing server commands (#2183). Legacy SSH server installs upgrade cleanly, running servers hand over cleanly on reinstall and prefer newer signed copies beside them, idle Linux servers stop burning CPU on file-watch reads, and missing signed server releases report clear guidance (#2172, #2175, #2182).
+- Sessions & chat performance: eliminated session-switch and cold-send lag on long and handed-off chats while fixing scroll anchoring and mobile reconciliation (#2176); added paired-machine session menus, forking cloud and paired-machine chats at their last finished turn, working-agent warnings before session deletion, and reliable **Delete organization…** confirmation (#2180); kept remote replay under the 1 MiB relay limit with steadier paired-machine retries (#2179); and sped up worktree deletion and merge/fetch caching (#2177, #2178).
+- Agents, cloud automations & reliability: enabled Antigravity on outside work with hardened isolation and allowed `bypassPermissions` mode in cloud runtime scheduled and ticket runs (#2177, #2184); preserved conversations when Claude Code refuses root bypass mode, supported forking Claude chats with newer record types, let quiet conflict helpers finish merges, backed off refused sign-in tokens, and tightened Asker/Autopilot turn provenance (#2172, #2173, #2181).
+- Mobile & CI hygiene: bumped mobile to `0.1.18` (build `22`), extended `terminalx-serve` macOS build timeouts, and fixed cloud automation WebKit and data-version allowlist checks (#2174, #2185).
+
+## 0.2.83
+
+- Tickets: the Overview shows one card for each ticket wherever it is worked on (this Mac, a paired machine, or the cloud), with a table for tickets alone (#2154), and the sidebar keeps the cloud tickets that ended today with their result and pull request (#2160). "Work on tickets" on the Automations page is now one sentence with four choices, a project can be checked and prepared for agents, and a scheduled run can look for upkeep and propose tickets (#2155); what may be about security stays with the run and gets no ticket (#2158). By default the author of a pull request now looks once at small review findings before the merge, so a review with small findings takes one more round (#2155).
+- Code from other repositories: a session from a fork's pull request says whose code it is and waits with the project's setup, Git hooks, and Claude and Codex settings until you press **Run setup** (#2157); a project folder on another repository's branch waits for your yes above the chat in the same way (#2161). "Stop session" stands beside a message that has to wait for the agent, on the desktop, and on the phone with its next update (#2165).
+- Servers: TerminalX now installs only signed versions on a server, as a service that is back after a restart, and a server set up that way will keep itself up to date without cutting work short. Where no such version for servers is out yet, setting up a new server over SSH ends with a message that says so. Servers already set up go on as before (#2164). Where TerminalX runs as root, a Claude Code chat set to Bypass starts in Auto and says so (#2151, #2166).
+- Swarms and Auto PR: swarm workers on other devices start in the coordinator's permission mode, get messages after their turn, post long reports, and carry on after a restart or while their device was away (#2130). A run that only waits no longer blocks its folder for other sessions, and a folder that is in use says so in the chat (#2152).
+
+## 0.2.82
+
+- Agents on tickets & Codex project settings: agents started from an issue, pull request, or other service event (and their reviewers) use workspace tools to read, edit, and run commands while connected services and MCP servers stay with user-started chats, with Claude Code, Codex, and Gemini running automatically and other agents requiring approval (#2137); Codex chats in projects with a `.codex` folder now start without project `.codex` settings or project `AGENTS.md` until reviewed and approved via **Review** → **Use settings**, and keep those settings unused on headless servers (#2136).
+- Cloud workspaces & Auto PR: added cloud VM parity for saving plans, session links, continuing sessions, linking issues, auto-resume, PR stacks, and split views (#2128); improved exact pending-message matching, ID-linked retries, and a 48 KB message guard (#2126); surfaced Auto PR and cloud VM attention reasons, start failures, update-check failures, and out-of-compute VM/organization names across desktop and mobile (#2127); enabled taking labeled GitHub tickets to merge across cloud, servers, and local machines (#2118); linked issues on machines without the desktop app (#2134); and kept Auto PR and waiting runs aligned with current user settings (#2123, #2125).
+- Chat loading, turns & sidebar reliability: loaded latest conversation turns first after restart while queuing older history downloads and detecting tail gaps (#2131); improved prompt answer responsiveness, mid-turn steer ordering, and Claude prompt accounting (#2133); gated chat pipeline actions on write authority, preferred live mobile summaries, and hid `terminalx-status` blocks from chat transcripts and streaming replies (#2129); and kept the Bots panel visible in the sidebar when grouping sessions by status (#2132).
+- Mobile & CI hygiene: bumped mobile to `0.1.17` (build `21`), and updated WebKit layout checks for paged chat loading (#2135).
+
 ## 0.2.81
 
 - Cloud workspaces & runtime parity: brought cloud sessions to parity for resend, fast mode, follow-ups, cost, prompts, unread counts, AI assist, and MCP status (#2120); improved agent switching, VM sign-in recovery, sent-bubble UX, and live sync/history/approval/repository recovery (#2109, #2115); paginated large history, delivered late events, and retired signed-out agents (#2114); reconnected immediately after cloud VM sleep (#2112); showed resume elapsed time while waiting on slow resumes (#2106); and stabilized Cloud VM cards with a Continue action when restarts interrupt answers (#2108).

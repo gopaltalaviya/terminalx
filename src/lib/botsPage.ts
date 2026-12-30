@@ -1,22 +1,23 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions";
+import { botOf } from "@/lib/botChats";
+import { getSessionStore, openBot, openBots, openWelcome, selectSession, useSessionStore } from "@/lib/sessions";
 
 /**
- * Which Bots screen the main slot shows while the view is `bots` (PRO-467): the team (23.02, or 23.11 with no bots)
- * or Hire a bot (23.03) with a role picked, or one bot's Role and memory (23.06). Kept apart from the session store so the view union stays one value.
+ * Which Bots screen the main slot shows while the view is `bots` (PRO-467): the team (23.02, or 23.11 with no bots),
+ * the duties of every bot, the hand-offs between them, the team brief, or one bot's settings or role and memory (23.06). Kept apart from the session store so the view union stays one value.
  * `focus` asks the team page to take the keyboard focus when it shows (after a hire, whose page is gone).
  */
-export type BotsPage = { page: "team"; focus?: boolean } | { page: "hire"; roleId: string | null } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "handoffs"; number?: number };
+export type BotsPage = { page: "team"; focus?: boolean } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "brief" } | { page: "handoffs"; number?: number };
 
-/** Contextual Right Inspector tabs on `BotView` (4-tab layout + legacy aliases). */
+/** The pages of the right panel's Bot tab (four, and the names older callers use for them). */
 export type BotInspectorTab = "home" | "connectors" | "chats" | "files" | "work" | "duties" | "setup";
 
 export interface BotInspectorRequest {
   botId: string;
   tab: BotInspectorTab;
   subSection?: string;
-  /** Monotonic sequence so repeated requests for the same tab still trigger the inspector. */
+  /** Monotonic sequence so asking for the same page again shows it again. */
   seq: number;
 }
 
@@ -34,13 +35,17 @@ function notifyInspector() {
 }
 
 /**
- * Open a bot's `BotView` directly with its contextual Right Inspector on `tab` (and optional `subSection`).
+ * Open a bot with the right panel's Bot tab on `tab` (and optional `subSection`): beside the chat of the bot that is
+ * open already, else beside its home chat.
  */
 export function openBotInspector(botId: string, tab: BotInspectorTab, subSection?: string) {
   inspectorSeq += 1;
   inspectorRequest = subSection !== undefined ? { botId, tab, subSection, seq: inspectorSeq } : { botId, tab, seq: inspectorSeq };
   notifyInspector();
-  openBot(botId);
+  const { sessions, selectedSessionId } = getSessionStore();
+  const shown = selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) : undefined;
+  if (shown && botOf(shown) === botId) selectSession(shown.id);
+  else openBot(botId);
 }
 
 /** Subscribe to the latest contextual inspector navigation request. */
@@ -124,12 +129,6 @@ export function useNewBotModal(): { open: boolean; roleId: string | null } {
   return useSyncExternalStore(__subscribe_modal, () => newBotModal, () => newBotModal);
 }
 
-/** Hire a bot, with `roleId` picked (the first role when left out). */
-export function showHireBot(roleId: string | null = null) {
-  set({ page: "hire", roleId });
-  openBots();
-}
-
 /** A bot's settings (23.07, PRO-478), by its id. */
 export function showBotSettings(botId: string) {
   set({ page: "settings", botId });
@@ -145,6 +144,12 @@ export function showBotRoleMemory(botId: string) {
 /** Every bot's duties, as the week's calendar or a list (PRO-473, 23.13). */
 export function showBotsDuties() {
   set({ page: "duties" });
+  openBots();
+}
+
+/** What every bot reads at the start of each conversation. */
+export function showTeamBrief() {
+  set({ page: "brief" });
   openBots();
 }
 
@@ -164,7 +169,7 @@ export function focusTaken() {
 }
 
 /**
- * The switch went off (Settings → Experimental → Bots) while the Bots page was open, or behind the new-session
+ * The switch went off (Settings → Bots) while the Bots page was open, or behind the new-session
  * dialog: leave it for the resting screen. Nothing happens before the switches are read.
  */
 export function useLeaveBotsWhenOff() {

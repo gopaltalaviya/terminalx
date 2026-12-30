@@ -114,7 +114,7 @@ describe("purgeTombstones", () => {
     const notices = await purgeTombstones([tombstone], new Map());
     expect(notices).toHaveLength(1);
     expect(purgeNoticeText(notices[0])).toBe(
-      "A cloud workspace was permanently deleted. TerminalX removed what this PC kept of it, including unsaved edits in 1 file.",
+      "A cloud VM was permanently deleted. TerminalX removed what this PC kept of it, including unsaved edits in 1 file.",
     );
   });
 
@@ -257,7 +257,7 @@ describe("checkRuntime", () => {
 
   it("does not push to a workspace it cannot reach", async () => {
     connectWith("opening", [{ state: "suspended" } as WorkspaceConnectionState]);
-    await expect(pushRepository(workspace("ready"), "site", 50)).rejects.toThrow(/Couldn't reach the workspace to push/);
+    await expect(pushRepository(workspace("ready"), "site", 50)).rejects.toThrow(/Couldn't reach the VM to push/);
   });
 
   it("shares the connection an open session holds, and leaves it connected", async () => {
@@ -328,4 +328,14 @@ describe("recovered provisioning revision", () => {
       expect(operationFailureStands(next, key)).toBe(true);
     }
   });
+});
+
+it("tells one failed resume from the next, also when the server keeps the operation's id", async () => {
+  const { failedStart } = await import("./cloudLifecycle");
+  const item = (state: string, updatedAt: number, action = "resume") => ({ latestOperation: { id: "op", action, state, updatedAt } }) as never;
+  expect(failedStart(item("failed", 1))).not.toBeNull();
+  expect(failedStart(item("failed", 1))).toBe(failedStart(item("failed", 1)));
+  expect(failedStart(item("failed", 1))).not.toBe(failedStart(item("failed", 2)));
+  expect(failedStart(item("running", 1))).toBeNull();
+  expect(failedStart(item("failed", 1, "suspend"))).toBeNull();
 });

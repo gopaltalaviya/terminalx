@@ -19,6 +19,7 @@ use crate::store::index::{self, IssueRef, SessionEntry};
 use crate::store::projects::IssuePipelineSettings;
 
 use super::engine::{AgentStop, Diff, Host, Workspace};
+use super::ticket::{MergeAnswer, MergeAsk};
 use super::{Pipeline, SessionRef};
 
 /// The event a written pipeline is announced with: to the window on the
@@ -33,6 +34,10 @@ const PATCH_LIMIT: usize = 4 * 1024 * 1024;
 /// workspace's agent tabs (and the desktops reading them) know it.
 pub type TabAdded = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Puts a verified result to the server its ticket came from. The server
+/// reads GitHub, decides, and merges with its own authority.
+pub type AskToMerge = Arc<dyn Fn(&MergeAsk) -> Result<MergeAnswer> + Send + Sync>;
+
 /// Where the sessions and checkouts are.
 #[derive(Clone)]
 pub enum Place {
@@ -40,7 +45,7 @@ pub enum Place {
     Desktop,
     /// A cloud workspace, from its runtime. Nothing is merged from here, and
     /// there is no Linear key: the desktop's stays on the desktop.
-    CloudWorkspace { tab_added: TabAdded },
+    CloudWorkspace { tab_added: TabAdded, ask_to_merge: Option<AskToMerge> },
 }
 
 /// The host for the workspaces of one machine. It needs only what the
@@ -68,7 +73,7 @@ impl LocalHost {
         crate::orchestration::engine::worker_turn_ended(&crate::orchestration::host::ManagerHost::new(self.sink.clone(), self.manager.clone()), session_id);
         // Once the piece has followed it: a bot that asked to check back when a worker reports is woken (#1545).
         if !asked_again {
-            crate::bots::runs::reported(&self.manager, session_id, final_message, true);
+            crate::bots::runs::reported(&self.manager, session_id, Some(tab_id), final_message, true);
         }
     }
 
@@ -79,7 +84,13 @@ impl LocalHost {
 
     /// The host of a cloud workspace's runtime.
     pub fn cloud_workspace(sink: Arc<dyn EventSink>, manager: SessionManager, tab_added: TabAdded) -> Self {
-        Self { sink, manager, place: Place::CloudWorkspace { tab_added } }
+        Self { sink, manager, place: Place::CloudWorkspace { tab_added, ask_to_merge: None } }
+    }
+
+    /// With a server that tickets come from and that merges for them.
+    pub fn with_merge_server(mut self, ask: AskToMerge) -> Self {
+        if let Place::CloudWorkspace { ask_to_merge, .. } = &mut self.place { *ask_to_merge = Some(ask); }
+        self
     }
 }
 
@@ -115,6 +126,18 @@ pub(crate) fn last_reply(events: &[crate::events::AgentEvent]) -> Option<(DateTi
     let at = DateTime::parse_from_rfc3339(&events[end].ts).ok()?.with_timezone(&Utc);
     let (_, reply) = crate::reply_block::turn_reply(events, end)?;
     Some((at, reply))
+}
+
+/// When a transcript's last turn began, if it ended on an error: the agent's,
+/// its connection's or its process's. One that somebody stopped ends as
+/// aborted, whatever words are left of it.
+pub(crate) fn broken_turn(events: &[crate::events::AgentEvent]) -> Option<DateTime<Utc>> {
+    use crate::events::{Payload, TurnStatus};
+    let mut own = events.iter().rev().filter(|event| event.subagent.is_none());
+    let end = own.find(|event| matches!(event.payload, Payload::TurnStarted { .. } | Payload::TurnCompleted { .. }))?;
+    if !matches!(end.payload, Payload::TurnCompleted { status: TurnStatus::Error, .. }) { return None; }
+    let began = own.take_while(|event| !matches!(event.payload, Payload::TurnCompleted { .. })).filter(|event| matches!(event.payload, Payload::TurnStarted { .. } | Payload::UserMessage { .. })).last()?;
+    Some(DateTime::parse_from_rfc3339(&began.ts).ok()?.with_timezone(&Utc))
 }
 
 /// A checkout as git reports it now.
@@ -161,6 +184,21 @@ fn new_work(cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Resul
     if remote.is_none() { return Ok(false); }
     let own = crate::git::run(cwd, &["config", "user.email"]).unwrap_or_default();
     Ok(made(None)?.iter().any(|who| who == own.trim()))
+}
+
+/// [`engine::Host::only_visits`]: a session that reviews another one's pull
+/// request checks out that commit by itself. Those commits are on no branch
+/// here when they came by the pull request's number, so what tells them from
+/// the session's own is who wrote them down, and when.
+fn only_visits(cwd: &Path, branch: &str, since: &str) -> Result<bool> {
+    let since = chrono::DateTime::parse_from_rfc3339(since)?.timestamp();
+    let base = crate::git::default_branch(cwd).context("the default branch is not known")?;
+    let ahead = crate::git::run(cwd, &["rev-list", "--count", &format!("{}..refs/heads/{branch}", base_ref(cwd, &base)), "--"])?;
+    if ahead.trim() != "0" { return Ok(false); }
+    let own = crate::git::run(cwd, &["config", "user.email"]).unwrap_or_default();
+    let loose = crate::git::run(cwd, &["log", "--format=%ct %ce", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"])?;
+    // One whose time or author cannot be told is taken for the session's own.
+    Ok(loose.lines().all(|line| line.split_once(' ').is_some_and(|(at, who)| at.parse::<i64>().is_ok_and(|at| at < since) || (!own.trim().is_empty() && who != own.trim()))))
 }
 
 /// The base branch as this checkout can name it: the remote's, when it has
@@ -410,10 +448,10 @@ impl LocalHost {
     /// of the author's transcript. On `chosen`'s model and effort, else the author's.
     fn open_tab(&self, author: &SessionEntry, tab: &index::TabEntry, title: &str, chosen: Option<(String, Option<String>)>) -> Result<SessionRef> {
         let (model, effort) = chosen.unwrap_or_else(|| (tab.model.clone(), tab.effort.clone()));
-        let opened = self.manager.add_tab(&author.id, &NewTab { transport: Default::default(), harness: tab.harness.clone(), model, effort, permission_mode: Some(tab.permission_mode.clone()) })?;
+        let opened = self.manager.add_tab_beside(&author.id, &NewTab { transport: Default::default(), harness: tab.harness.clone(), model, effort, permission_mode: Some(tab.permission_mode.clone()) }, tab)?;
         crate::session_ops::rename_tab_entry(&author.id, &opened.id, Some(title.into())).map_err(anyhow::Error::msg)?;
         self.sink.emit("session_updated", &index::get(&author.id)?);
-        if let Place::CloudWorkspace { tab_added } = &self.place {
+        if let Place::CloudWorkspace { tab_added, .. } = &self.place {
             tab_added(&opened.id);
         }
         Ok(SessionRef { session_id: author.id.clone(), tab_id: opened.id })
@@ -457,14 +495,37 @@ impl Host for LocalHost {
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
 
+    fn pause_for(&self, wait: std::time::Duration) {
+        std::thread::sleep(wait);
+    }
+
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()> {
         self.prepare_send(to)?;
         self.manager.send(&to.session_id, &to.tab_id, prompt.to_string(), Vec::new())?;
         Ok(())
     }
 
+    /// Waits for the workspace's sign-ins to arrive right after it started, as
+    /// a launch does.
+    fn signed_in(&self, who: &SessionRef) -> Result<()> {
+        let session = index::get(&who.session_id)?;
+        let tab = session.tab(&who.tab_id).context("the conversation is gone")?;
+        if self.cloud() && crate::cloud_grants::sign_in_required_at_launch(&tab.harness).is_some() {
+            bail!("the agent ({}) is not signed in in this workspace", tab.harness);
+        }
+        Ok(())
+    }
+
     fn last_reply(&self, session: &SessionRef) -> Option<(DateTime<Utc>, String)> {
         last_reply(&self.manager.load_events(&session.session_id, &session.tab_id).ok()?)
+    }
+
+    fn clear_dead_locks(&self, cwd: &Path, branch: &str) -> Vec<String> {
+        if self.cloud() { super::locks::clear(cwd, branch) } else { super::locks::clear_worktree(cwd, branch) }
+    }
+
+    fn broken_turn(&self, who: &SessionRef) -> Option<DateTime<Utc>> {
+        broken_turn(&self.manager.load_events(&who.session_id, &who.tab_id).ok()?)
     }
 
     fn agent_busy(&self, who: &SessionRef) -> bool {
@@ -478,6 +539,10 @@ impl Host for LocalHost {
 
     fn asked_by_person(&self, who: &SessionRef) -> bool {
         self.manager.turn_by_person(&who.session_id, &who.tab_id)
+    }
+
+    fn unattended(&self, pipeline: &Pipeline) -> bool {
+        !self.cloud() && crate::automations::taken_up::is_unattended(pipeline)
     }
 
     fn unpushed(&self, cwd: &Path, commit: &str) -> bool {
@@ -539,13 +604,14 @@ impl Host for LocalHost {
         resolution_needed(cwd, branch, base, required, pr)
     }
 
-    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<String>> {
+    fn resolver_failure(&self, who: &SessionRef) -> Result<Option<super::engine::ResolverEnd>> {
         let Some(session) = index::load()?.into_iter().find(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) else {
-            return Ok(Some("The conflict resolver tab was closed.".into()));
+            return Ok(Some(super::engine::ResolverEnd::closed()));
         };
-        let view = self.manager.wait_view(&session.id, &who.tab_id);
-        Ok(view.recovery.filter(|kind| matches!(kind, crate::recovery::RecoveryKind::SignedOut | crate::recovery::RecoveryKind::Failed))
-            .map(|kind| kind.message().to_string()))
+        // A resolver that cannot finish on its own (signed out, at a limit,
+        // disconnected, failed) releases the checkout instead of leaving
+        // every other tab locked indefinitely.
+        Ok(self.manager.warning(&session.id, &who.tab_id).and_then(super::engine::ResolverEnd::by))
     }
 
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> {
@@ -616,6 +682,10 @@ impl Host for LocalHost {
         crate::github::checks::logs_of(pr_url, head_sha, checks)
     }
 
+    fn check_annotations(&self, pr_url: &str, head_sha: &str, checks: &[crate::github::PrCheck]) -> Result<crate::github::checks::CheckAnnotations> {
+        crate::github::checks::annotations_of(pr_url, head_sha, checks)
+    }
+
     fn save_check_log(&self, session_id: &str, log: &str) -> Result<std::path::PathBuf> {
         let path = crate::store::attachments_dir(session_id)?.join(format!("check-failures-{}.log", uuid::Uuid::now_v7()));
         crate::store::write_atomic(&path, log.as_bytes())?;
@@ -670,6 +740,10 @@ impl Host for LocalHost {
         workspace(cwd)
     }
 
+    fn only_visits(&self, cwd: &Path, branch: &str, since: &str) -> Result<bool> {
+        only_visits(cwd, branch, since)
+    }
+
     fn new_work(&self, cwd: &Path, from: &str, workspace: &Workspace, since: &str) -> Result<bool> {
         new_work(cwd, from, workspace, since)
     }
@@ -715,6 +789,16 @@ impl Host for LocalHost {
         crate::github::pr_snapshot(cwd, number)
     }
 
+    fn base_requires_checks(&self, pr: &PrSnapshot) -> Result<bool> {
+        let (repository, _) = crate::github::pr_url_parts(&pr.url).with_context(|| format!("{} is not a pull request on GitHub", pr.url))?;
+        crate::github::base_requires_checks_in(&repository, &pr.base)
+    }
+
+    fn quiet_apps(&self, pr_url: &str, base: &str) -> Result<crate::github::QuietApps> {
+        let (repository, _) = crate::github::pr_url_parts(pr_url).with_context(|| format!("{pr_url} is not a pull request on GitHub"))?;
+        crate::github::quiet_apps_in(&repository, base)
+    }
+
     fn edit_pull_request_body(&self, cwd: &Path, number: u64, body: &str) -> Result<()> {
         crate::github::edit_pr_body(cwd, number, body)
     }
@@ -732,6 +816,13 @@ impl Host for LocalHost {
         crate::github::merge_pr_at(cwd, number, method, commit)
     }
 
+    fn ask_to_merge(&self, ask: &MergeAsk) -> Result<MergeAnswer> {
+        match &self.place {
+            Place::CloudWorkspace { ask_to_merge: Some(server), .. } => server(ask),
+            _ => bail!("There is no server to ask for a merge here."),
+        }
+    }
+
     fn issue_body(&self, project_path: &str, issue: &IssueRef) -> Option<String> {
         let details = if issue.provider == "linear" {
             if self.cloud() {
@@ -742,6 +833,25 @@ impl Host for LocalHost {
             crate::issues::github_details(Path::new(project_path), &issue_number(issue))
         };
         details.ok()?.body
+    }
+
+    fn open_issue(&self, cwd: &Path, pr_url: &str, beside: Option<&IssueRef>, title: &str, body: &str) -> Result<(String, String)> {
+        use crate::issue_ops::{create, IssueCreate, Target};
+        // The workspace's token is not the reader's, and may only read issues.
+        if self.cloud() {
+            bail!("A cloud workspace opens no issues.");
+        }
+        let (target, team_id) = match beside.filter(|issue| issue.provider == "linear") {
+            Some(issue) => {
+                let key = linear_key()?;
+                let team = crate::issues::linear_details(&key, &issue.id)?.team.context("Linear did not say which team the issue belongs to")?;
+                (Target::Linear { key }, Some(team.id))
+            }
+            None => (Target::Github { cwd: cwd.to_path_buf(), repo: crate::github::checks::github_com_repository(pr_url)? }, None),
+        };
+        let input = IssueCreate { team_id, title: title.to_string(), description: body.to_string(), ..Default::default() };
+        let opened = create(&target, &input)?;
+        Ok((opened.issue.identifier, opened.issue.url))
     }
 
     fn move_to_review(&self, issue: &IssueRef) -> Result<Option<String>> {
@@ -762,6 +872,43 @@ impl Host for LocalHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkout_on_no_branch_is_a_visit_until_the_session_commits_there() {
+        let checkout = repository();
+        let cwd = checkout.path();
+        let read = |args: &[&str]| crate::git::run(cwd, args).unwrap().trim().to_string();
+        let by = |who: &str, at: &str, message: &str| {
+            let status = std::process::Command::new("git").current_dir(cwd).args(["commit", "-q", "--allow-empty", "-m", message])
+                .env("GIT_COMMITTER_EMAIL", who).env("GIT_AUTHOR_EMAIL", who).env("GIT_COMMITTER_DATE", at).env("GIT_AUTHOR_DATE", at).status().unwrap();
+            assert!(status.success());
+        };
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.test"), ("commit.gpgsign", "false")] { git(cwd, &["config", key, value]); }
+        let base = crate::git::default_branch(cwd).unwrap();
+        let own = read(&["config", "user.email"]);
+        const SINCE: &str = "2026-12-26T07:00:00.000Z";
+        git(cwd, &["branch", "work"]);
+        git(cwd, &["checkout", "-q", "--detach", &base]);
+        assert!(only_visits(cwd, "work", SINCE).unwrap(), "the base itself");
+
+        // A pull request's head fetched by its number is on no branch here: others' commits, and the owner's own from before.
+        by("someone@example.com", "2026-12-26T09:00:00Z", "Theirs, pushed while it is read");
+        by(&own, "2026-12-20T09:00:00Z", "The owner's own pull request");
+        assert!(only_visits(cwd, "work", SINCE).unwrap());
+        // What the session commits on top of it is its work, and on no branch.
+        by(&own, "2026-12-26T09:30:00Z", "A fix");
+        assert!(!only_visits(cwd, "work", SINCE).unwrap());
+        // Held by a branch, it is not lost.
+        git(cwd, &["branch", "kept"]);
+        assert!(only_visits(cwd, "work", SINCE).unwrap());
+
+        // Work on the session's own branch is there to be carried, wherever the checkout is.
+        git(cwd, &["checkout", "-q", "work"]);
+        by(&own, "2026-12-26T09:40:00Z", "Its work");
+        git(cwd, &["checkout", "-q", "--detach", &base]);
+        assert!(!only_visits(cwd, "work", SINCE).unwrap());
+        assert!(only_visits(cwd, "no-such-branch", SINCE).is_err(), "what git cannot say is not taken for a visit");
+    }
 
     #[test]
     fn reservations_and_busy_folders_hold_validation_but_nested_worktrees_continue() {
@@ -1453,6 +1600,15 @@ mod tests {
         events.push(event(9, "2026-10-18T12:01:00.000Z", false, serde_json::json!({ "type": "turn_completed", "status": "aborted" })));
         assert_eq!(last_reply(&events).unwrap().1, "All of it.");
         assert!(last_reply(&[]).is_none());
+
+        // Nor is it one that broke. That is a turn that ended on an error, told from when it was asked for.
+        assert!(broken_turn(&events).is_none() && broken_turn(&events[..5]).is_none() && broken_turn(&[]).is_none());
+        events.push(event(10, "2026-10-18T13:00:00.000Z", false, serde_json::json!({ "type": "turn_started" })));
+        assert!(broken_turn(&events).is_none(), "it still runs");
+        events.push(event(11, "2026-10-18T13:01:00.000Z", true, serde_json::json!({ "type": "turn_completed", "status": "error" })));
+        assert!(broken_turn(&events).is_none(), "a subagent's turn is not the tab's");
+        events.push(event(12, "2026-10-18T21:00:00.000Z", false, serde_json::json!({ "type": "turn_completed", "status": "error", "finalText": "Connection error." })));
+        assert_eq!(broken_turn(&events).unwrap().to_rfc3339(), "2026-10-18T13:00:00+00:00");
     }
 
     #[test]

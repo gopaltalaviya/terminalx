@@ -202,7 +202,7 @@ describe("buildTranscript", () => {
 
   // #775: why a card is up is the app's to say, apart from the agent's words; a call an agent's safety check held keeps a row that says so.
   it("keeps why a card is up apart from the agent's description, and a call its safety check held on a row of its own", () => {
-    const reason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+    const reason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
     const command = 'a=("${(@f)$(printf "x\\ny")}"); echo ${#a}';
     const asked = buildTranscript([
       ev({ type: "user_message", text: "go", queued: false }),
@@ -623,6 +623,27 @@ describe("buildTranscript", () => {
     ];
     const work = buildTranscript(events, false).turns[0].work;
     expect(work.map((item) => item.kind)).toEqual(["status", "text", "status"]);
+  });
+
+  // Older apps wrote this line each time a stop was asked for again, hundreds of times into one log.
+  const closed = "Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.";
+  const closings = (events: AgentEvent[]) => buildTranscript(events, false).turns.map((turn) => turn.work.filter((item) => item.kind === "status").length);
+
+  it("shows a session's closing written again and again once, whether a turn was open or had ended", () => {
+    const again = () => Array.from({ length: 300 }, () => ev({ type: "status", text: closed }));
+    expect(closings([ev({ type: "user_message", text: "go", queued: false }), ...again()])).toEqual([1]);
+    const ended = closings([ev({ type: "user_message", text: "go", queued: false }), ev({ type: "assistant_text", text: "done" }), ev({ type: "turn_completed", status: "ok", authFailed: false }), ...again()]);
+    expect(ended.reduce((sum, count) => sum + count, 0)).toBe(1);
+  });
+
+  it("shows a second closing after something else happened", () => {
+    expect(closings([
+      ev({ type: "user_message", text: "go", queued: false }),
+      ev({ type: "status", text: closed }),
+      ev({ type: "status", text: closed }),
+      ev({ type: "user_message", text: "go on", queued: false }),
+      ev({ type: "status", text: closed }),
+    ])).toEqual([1, 1]);
   });
 
   // How Claude Code 2.1.300 opens the summary it writes when it compacts (#524).

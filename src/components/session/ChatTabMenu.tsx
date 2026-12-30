@@ -336,7 +336,7 @@ export function ChatTabMenu({
             <span className="min-w-[6ch] grow basis-0 truncate font-medium text-foreground">{activeLabel}</span>
           </span>
         </span>
-        <span className="shrink-0 font-mono text-2xs tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
+        <span className="shrink-0 font-mono text-xs tabular-nums text-faint" data-testid="session-chat-tab-menu-position">
           {activeIndex + 1}/{chatTabs.length}
         </span>
         <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform @max-[430px]/session-header:hidden", open && "rotate-180")} />
@@ -351,7 +351,7 @@ export function ChatTabMenu({
           className="absolute top-full z-(--z-menu) mt-1.5 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
-            <span className="text-2xs font-medium uppercase tracking-[.05em] text-faint">
+            <span className="text-2xs font-medium text-faint">
               Chats in this session · {chatTabs.length}
             </span>
             {!noNewTab && (

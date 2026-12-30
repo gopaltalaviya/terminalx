@@ -23,7 +23,7 @@ export type RpcMutationResult<T> =
   | { ok: false; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
-// PRO-634 — PRs, CI Checks & Git Sync (`gitNetworkPr: 1`)
+// PRO-634 — PRs, CI checks & Git Sync (`gitNetworkPr: 1`)
 // ---------------------------------------------------------------------------
 
 export type PrForgeKind = "github" | "gitlab" | "none";
@@ -1058,6 +1058,8 @@ export interface SanitizedPipeline {
   summary?: string;
   checks?: PipelineChecks;
   merged?: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" };
+  /** The pull requests of this branch merged before `pr`: the run went on with another one. */
+  earlier?: { pr: PipelinePrLink; merged: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" }; rounds: number }[];
   events: PipelineEvent[];
   created: string;
   modified: string;

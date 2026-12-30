@@ -12,7 +12,6 @@ import type { HandoffActions } from "@/lib/sessionBackend";
 import { useSessionStore } from "@/lib/sessions";
 import { launchSettingsOf, useSessionAgent, type LaunchSettings } from "@/lib/useSessionAgent";
 import type { HarnessInfo, TabEntry } from "@/types/session";
-import { HandoffScene } from "./HandoffScene";
 import { SessionAgentControls } from "./SessionAgentControls";
 
 /**
@@ -42,11 +41,13 @@ export type RemoteHandoffPurpose =
  * never made again: a prompt the runtime could not send is said in its chat
  * and here, and the reader opens the tab rather than starting another.
  */
-export function RemoteHandoffDialog({ handoff, source, agent, initialModel, initialEffort, modelClient, purpose, where, onClose }: {
+export function RemoteHandoffDialog({ handoff, source, agent, agents, initialModel, initialEffort, modelClient, purpose, where, onClose }: {
   handoff: HandoffActions;
   source: TabEntry;
   /** The agent the new tab runs: the other one for a review or a handoff, the source's own for a retry. */
   agent: string;
+  /** Optional list of runtime agents to allow choosing from when continuing a chat. */
+  agents?: string[];
   /** Optional model preselected by the caller (e.g. CrossAgentSwitchDialog). */
   initialModel?: string;
   /** Optional effort preselected by the caller (e.g. CrossAgentSwitchDialog). */
@@ -60,31 +61,35 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
 }) {
   const review = purpose.kind === "review";
   const prompted = purpose.kind !== "continue";
-  // The runtime's agent: it offered it, so it is available there. Fall back to a synthetic entry when the
+  const pickAgent = purpose.kind === "continue" && !!agents && agents.length > 0;
+  // The runtime's agent(s): it offered them, so they are available there. Fall back to a synthetic entry when the
   // remote runtime offers a provider (e.g. Antigravity or Gemini) not registered in this PC's local harness list.
   const { harnesses: known } = useSessionStore();
   const harnesses = useMemo<HarnessInfo[]>(() => {
-    const matched = known.filter((harness) => harness.id === agent).map((harness) => ({ ...harness, available: true }));
-    if (matched.length > 0) return matched;
-    return [{
-      id: agent,
-      name: agentDisplayName(agent),
-      binary: agent,
-      available: true,
-      installHint: "",
-      installUrl: "",
-      caps: {
-        images: true,
-        steer: true,
-        permissionModes: true,
-        effort: true,
-        slashCommands: true,
-        atMentions: true,
-        fork: true,
-        resume: true,
-      },
-    }];
-  }, [known, agent]);
+    const ids = pickAgent ? Array.from(new Set([agent, ...agents!])) : [agent];
+    return ids.map((id) => {
+      const matched = known.find((harness) => harness.id === id);
+      if (matched) return { ...matched, available: true };
+      return {
+        id,
+        name: agentDisplayName(id),
+        binary: id,
+        available: true,
+        installHint: "",
+        installUrl: "",
+        caps: {
+          images: true,
+          steer: true,
+          permissionModes: true,
+          effort: true,
+          slashCommands: true,
+          atMentions: true,
+          fork: true,
+          resume: true,
+        },
+      };
+    });
+  }, [known, agent, agents, pickAgent]);
   // The source's settings; another agent's model is its own default unless preselected, and a review only reads.
   const [launch, setLaunch] = useState<LaunchSettings>(() => {
     const own = launchSettingsOf(source);
@@ -172,20 +177,25 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agentName = selection.harness?.name ?? "the agent";
-  const title = review ? "Second opinion" : purpose.kind === "retry" ? "Retry in a new chat" : `Hand off to ${agentName}`;
+  const title = review
+    ? "Second opinion"
+    : purpose.kind === "retry"
+      ? "Retry in a new chat"
+      : pickAgent
+        ? "Continue in a new chat"
+        : `Hand off to ${agentName}`;
   const description = review
     ? `Share the selected turn's prompt, answer and recorded file diffs with ${agentName} for review in a new chat in this session on ${where}.`
     : purpose.kind === "retry"
       ? `Sends the failed turn's prompt to ${agentName} again, in a new chat in this session on ${where}.`
-      : `Opens a new ${agentName} chat in this session on ${where} that carries over this chat's conversation, so the agent picks up where it left off. This chat stays open.`;
+      : `${agentName} picks up where this chat is, in a new chat in this session on ${where}. This chat stays as it is.`;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !starting) close(); }}>
-      <DialogContent width="max-w-[34rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto p-6" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
+      <DialogContent width="max-w-[34rem]" className="p-6" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
         <div data-testid="remote-handoff" className="contents">
-        <HandoffScene className="mb-8 mt-6" />
-        <DialogHeader>
+        <DialogHeader className="pe-8">
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
-            <AgentMark id={agent} className="size-4 shrink-0" decorative brand />
+            <AgentMark id={selection.harness?.id ?? agent} className="size-4 shrink-0" decorative brand />
             <span>{title}</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">{description}</DialogDescription>
@@ -203,13 +213,13 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
           <>
             <div role="group" aria-label="New chat settings" className="mt-5 flex flex-col gap-2">
               <span className="text-xs font-medium text-foreground">Agent</span>
-              <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <SessionAgentControls selection={selection} disabled={starting || !!made} fill />
               </div>
             </div>
             <fieldset disabled={starting || !!made} className="mt-4 flex flex-col gap-2">
               <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
-              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
+              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-xs">
                 <Choice checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
                 <Choice checked={mode === "full"} disabled={!context.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
               </div>
@@ -230,7 +240,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, initialModel, init
           {!made && (!prompted || (error && !starting)) && (
             <Button disabled={starting || !selection.harness || (prompted ? !modelsRead : loading || !context)} onClick={() => void start()}>
               {starting && <ProcessingMark tone="current" decorative className="size-3.5" />}
-              {prompted ? "Try Again" : "Continue"}
+              {prompted ? "Try again" : "Continue"}
             </Button>
           )}
         </DialogFooter>
@@ -246,7 +256,7 @@ function newHandoffRequest(): string {
 
 function Choice({ checked, disabled, onChange, label }: { checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-card text-foreground shadow-sm", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name="remote-continuation-mode" checked={checked} disabled={disabled} onChange={onChange} aria-describedby="remote-full-context-help" className="sr-only" />
       {label}
     </label>

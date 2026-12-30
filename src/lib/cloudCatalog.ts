@@ -25,7 +25,7 @@ import { noteListedOrgRole, refreshAccountRoles, roleAskStamp } from "@/lib/acco
 import { isMultiOrg } from "@/lib/multiOrg";
 import { phaseOf, settled } from "@/lib/cloudCreate";
 import { reconcileCloudAttention } from "@/lib/cloudAttention";
-import { forgetDeletedCloudWorkspaces, isArchived, isOpen, machineReachable, machineRunning, machineStarting, purgeTombstones, resuming, type PurgeNotice } from "@/lib/cloudLifecycle";
+import { failedStart, forgetDeletedCloudWorkspaces, isArchived, isOpen, machineReachable, machineRunning, machineStarting, purgeTombstones, resuming, type PurgeNotice } from "@/lib/cloudLifecycle";
 import { closeCloudConnection, noteCloudWorkspaceListed } from "@/lib/cloudConnections";
 import { purgeCloudMirrors } from "@/lib/cloudMirror";
 import { onAccessChanged } from "@/lib/cloudCollab";
@@ -346,7 +346,7 @@ const listedAt = new Map<string, number>();
  */
 function tellConnections(workspaces: readonly CloudWorkspaceListItem[], at: number) {
   for (const item of workspaces) {
-    noteCloudWorkspaceListed({ orgId: item.workspace.orgId, workspaceId: item.workspace.id }, { running: machineRunning(item), starting: machineStarting(item), reachable: machineReachable(item), at });
+    noteCloudWorkspaceListed({ orgId: item.workspace.orgId, workspaceId: item.workspace.id }, { running: machineRunning(item), starting: machineStarting(item), reachable: machineReachable(item), failedStart: failedStart(item), at });
   }
 }
 
@@ -589,6 +589,12 @@ export function findCloudWorkspace(catalog: CloudCatalogState, orgId: string, wo
 // ---- Refresh ---------------------------------------------------------------
 
 const REPOSITORIES_MAX_AGE_MS = 5 * 60 * 1000;
+/** After they could not be read, they are left out of this many milliseconds' lists. */
+const REPOSITORIES_RETRY_MS = 60 * 1000;
+const repositoriesFailedAt = new Map<string, number>();
+const repositoriesDue = (org: OrgCatalog | undefined, orgId: string, now: number) =>
+  (!org?.repositoriesAt || now - org.repositoriesAt > REPOSITORIES_MAX_AGE_MS)
+  && now - (repositoriesFailedAt.get(orgId) ?? -Infinity) > REPOSITORIES_RETRY_MS;
 const flights = new Map<string, Promise<void>>();
 
 function patchOrg(orgId: string, patch: Partial<OrgCatalog>) {
@@ -604,7 +610,7 @@ function errorText(error: unknown): string {
 const LIST_ERRORS: Record<string, string> = {
   cloud_workspace_unavailable: "The cloud service did not answer.",
   cloud_catalog_feed_unavailable: "The cloud service did not answer.",
-  cloud_organization_unavailable: "Cloud workspaces are turned off for this organization.",
+  cloud_organization_unavailable: "Cloud VMs are turned off for this organization.",
   cloud_workspace_invalid_response: "The cloud service sent an answer this app could not read.",
   cloud_workspace_not_found: "You may no longer be a member of this organization.",
   account_signed_out: "You are signed out.",
@@ -638,7 +644,7 @@ export function refreshCloudCatalog(orgId: string | null = defaultOrgId(getAccou
     const requestedAt = now();
     // Its place among the role reads and the lists, which the clock cannot give within one millisecond.
     const roleAsk = roleAskStamp();
-    const wantRepositories = !current?.repositoriesAt || now() - current.repositoriesAt > REPOSITORIES_MAX_AGE_MS;
+    const wantRepositories = repositoriesDue(current, orgId, now());
     const [list, repositories] = await Promise.allSettled([
       api.cloudWorkspaces(cloudOrgArg(orgId)),
       wantRepositories ? api.cloudWorkspaceRepositories(cloudOrgArg(orgId)) : Promise.resolve(null),
@@ -646,6 +652,9 @@ export function refreshCloudCatalog(orgId: string | null = defaultOrgId(getAccou
     // Signed out or another user while it ran, or (CS-18) the user left the organization: nothing lands.
     if (!currentContext()) return;
     if (isMultiOrg(getAccount().status) && !liveCloudOrgIds(getAccount().status).includes(orgId)) return;
+    if (repositories.status === "rejected") repositoriesFailedAt.set(orgId, now());
+    if (list.status === "fulfilled") failedInARow.delete(orgId);
+    else noteFailed(orgId);
     if (repositories.status === "fulfilled" && repositories.value) {
       patchOrg(orgId, { repositories: repositories.value.repositories, repositoriesAt: now() });
     }
@@ -740,7 +749,7 @@ async function refreshRepositories(orgId: string, owner: string | null, now: () 
   const generation = catalogGeneration;
   const context = getAccount().status.context;
   const current = state.orgs[orgId];
-  if (current?.repositoriesAt && now() - current.repositoriesAt <= REPOSITORIES_MAX_AGE_MS) return;
+  if (!repositoriesDue(current, orgId, now())) return;
   try {
     const repositories = await api.cloudWorkspaceRepositories(cloudOrgArg(orgId));
     if (privacyEnabled() || state.owner !== owner || inboxAsk !== inboxRevision || catalogGeneration !== generation
@@ -748,6 +757,7 @@ async function refreshRepositories(orgId: string, owner: string | null, now: () 
       || !liveCloudOrgIds(getAccount().status).includes(orgId)) return;
     if (repositories) patchOrg(orgId, { repositories: repositories.repositories, repositoriesAt: now() });
   } catch {
+    repositoriesFailedAt.set(orgId, now());
     // The picker reads them again when it opens; the rows do not depend on them.
   }
 }
@@ -806,6 +816,7 @@ export function refreshCloudFeed(now: () => number = Date.now): Promise<void> {
         return;
       }
       feedFailures++;
+      for (const orgId of asked) noteFailed(orgId);
       if (feedFailures >= FEED_FAILURES_BEFORE_FALLBACK) {
         // Each organization's own list from here; the feed is tried again later, from the start.
         refused = true;
@@ -823,6 +834,7 @@ export function refreshCloudFeed(now: () => number = Date.now): Promise<void> {
     if (!current()) return;
     if (feed.viewerUserId) set({ ...state, viewerUserId: feed.viewerUserId }, false);
     feedFailures = 0;
+    for (const orgId of asked) failedInARow.delete(orgId);
     // As of the answer: an organization the user left meanwhile gets nothing.
     const live = liveCloudOrgIds(getAccount().status);
     if (!feed.changed) {
@@ -965,11 +977,16 @@ export function isChanging(item: CloudWorkspaceListItem): boolean {
  * covers them all, at the pace of the organization that needs it soonest.
  * Listing never wakes compute.
  */
-export function pollDelay(org: OrgCatalog | undefined, window: { visible: boolean; focused: boolean }): number {
+export function pollDelay(org: OrgCatalog | undefined, window: { visible: boolean; focused: boolean }, failures = 0): number {
   if (!window.visible && !window.focused) return POLL_BACKGROUND_MS;
-  if (org?.workspaces.some(isChanging)) return POLL_CHANGING_MS;
+  // What is changing is asked for often only while the answers come: after each failure in a row, half as often.
+  if (org?.workspaces.some(isChanging)) return Math.min(POLL_FOCUSED_MS, POLL_CHANGING_MS * 2 ** Math.min(failures, 10));
   return POLL_FOCUSED_MS;
 }
+
+/** Per organization, how many of its lists failed in a row. */
+const failedInARow = new Map<string, number>();
+const noteFailed = (orgId: string) => failedInARow.set(orgId, (failedInARow.get(orgId) ?? 0) + 1);
 
 /** Per live organization, its next list. */
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1003,7 +1020,7 @@ function schedulePoll(only?: string) {
     // that needs it soonest (500 ms while anything anywhere is changing state).
     clearTimers();
     if (!live.length) return clearFeedTimer();
-    const delay = Math.min(...live.map((orgId) => pollDelay(state.orgs[orgId], windowState())));
+    const delay = Math.min(...live.map((orgId) => pollDelay(state.orgs[orgId], windowState(), failedInARow.get(orgId))));
     const due = Date.now() + delay;
     // One organization's own refresh never pushes the request for all of them back.
     if (feedTimer !== null && only && feedDueAt <= due) return;
@@ -1027,7 +1044,7 @@ function schedulePoll(only?: string) {
       setTimeout(() => {
         timers.delete(orgId);
         void refreshCloudCatalog(orgId);
-      }, pollDelay(state.orgs[orgId], windowState())),
+      }, pollDelay(state.orgs[orgId], windowState(), failedInARow.get(orgId))),
     );
   }
 }
@@ -1322,6 +1339,8 @@ async function loadSaved(owner: string, revision: string) {
 
 /** Forget the feed's cursor and what it could not list: the next request reads the whole catalog. */
 function resetFeed() {
+  failedInARow.clear();
+  repositoriesFailedAt.clear();
   inboxResync = null;
   feedCursor = null;
   feedFlight = null;

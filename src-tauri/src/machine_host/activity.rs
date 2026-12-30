@@ -42,6 +42,10 @@ pub enum Kind {
     ProjectRemoved,
     /// `machine.update`. `detail`: the version asked for.
     Update,
+    /// `automations.save`, `.setEnabled`, `.delete`, `.saveAutopilot` or `.leaveTrial`. `detail`: the project's name.
+    AutomationChanged,
+    /// `automations.runNow`. `detail`: the project's name.
+    AutomationRun,
     /// The person revoked it.
     Revoked,
     /// Its credential went unused for 90 days.
@@ -50,6 +54,10 @@ pub enum Kind {
     Held,
     /// The person let it reconnect.
     LetBack,
+    /// The person at the computer let a phone in (`machine/11`).
+    PhoneLetIn,
+    /// The person at the computer removed a phone they had let in. `detail`: its name.
+    PhoneRemoved,
     /// A kind a newer build wrote.
     #[serde(other)]
     Other,

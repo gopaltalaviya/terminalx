@@ -4,6 +4,7 @@
 //! tab whose connection ended resumes its thread only for the next explicit send.
 use super::*;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use crate::harness::codex::owned_transport::{Observation, TurnOutcome};
 use crate::harness::codex::stdio::{Action as StdioAction, Outbound, Stdio};
@@ -194,21 +195,24 @@ fn bring_native_thread(env: &[(String, String)], thread: &str) -> Result<()> {
 
 /// Whether native Codex runs in a cloud workspace's home of its own: where
 /// `cloud_grants` gives Codex launches the workspace's credential.
-fn in_workspace() -> bool {
+pub(super) fn in_workspace() -> bool {
     #[cfg(test)]
     if tests::cloud_stand_in().is_some() { return true; }
     crate::cloud_grants::installed().is_some()
 }
 
 /// What `codex --version` says, cached per `(binary_path, mtime, len, in_workspace)`
-/// so both `codex_supported()` and `prepare_codex_stdio()` reuse the same probe
+/// so both `codex_serves()` and `prepare_codex_stdio()` reuse the same probe
 /// without re-spawning `codex --version` on every launch, while binary upgrades
 /// invalidate the entry automatically.
 ///
 /// Codex makes `$CODEX_HOME/tmp/arg0-*` at every start, this one too, so in a
 /// cloud workspace it runs in the native home the tab will use and the VM
 /// user's own `~/.codex` is left as it was (#705).
-fn codex_version(program: &Path) -> Option<String> {
+///
+/// Only an answer is kept, so a Codex that was too slow is asked again. The
+/// question ends early once `cancel` is set.
+fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
     use std::time::SystemTime;
@@ -227,15 +231,18 @@ fn codex_version(program: &Path) -> Option<String> {
         let cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_mtime, cached_len, version)) = cache.get(&key) {
             if *cached_mtime == mtime && *cached_len == len {
-                return Some(version.clone());
+                return Ok(version.clone());
             }
         }
     }
 
     let mut probe = std::process::Command::new(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
-    if workspace { probe.env("CODEX_HOME", codex::home::native_root().ok()?); }
-    let version = crate::git::output_within(probe, Duration::from_secs(5)).ok()?;
+    if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
+    let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {
+        crate::git::RunError::TimedOut => NoVersion::Silent,
+        _ => NoVersion::Refused,
+    })?;
     if let Some((mtime, len)) = stamp {
         let mut cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 32 {
@@ -243,15 +250,52 @@ fn codex_version(program: &Path) -> Option<String> {
         }
         cache.insert(key, (mtime, len, version.clone()));
     }
-    Some(version)
+    Ok(version)
 }
 
-/// Whether the installed Codex can serve the app-server connection.
-/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
-fn codex_supported() -> bool {
-    let Some(program) = crate::binpath::resolve("codex") else { return false };
-    codex_version(&program).is_some_and(|version| codex::stdio::supported(&version))
+/// Why Codex told no version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoVersion {
+    /// It did not answer in time. Says nothing about whether it can serve: a
+    /// busy computer, or the system's check of a program just updated.
+    Silent,
+    /// It could not be run, or ended with an error.
+    Refused,
 }
+
+/// How long Codex has for its version while the engine is being chosen. That
+/// is done under admission, which every other tab's sends and starts wait for.
+const CHOOSING: Duration = Duration::from_secs(5);
+/// How long it has when it is started, on a thread that holds nothing up.
+const STARTING: Duration = Duration::from_secs(20);
+
+fn patience(limit: Duration) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = tests::patience(limit) { return limit; }
+    limit
+}
+
+/// Whether the installed Codex can serve the app-server connection, or `None`
+/// when it did not say in time.
+/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
+fn codex_serves() -> Option<bool> {
+    let Some(program) = crate::binpath::resolve("codex") else { return Some(false) };
+    match codex_version(&program, patience(CHOOSING), &AtomicBool::new(false)) {
+        Ok(version) => Some(codex::stdio::supported(&version)),
+        Err(NoVersion::Refused) => Some(false),
+        Err(NoVersion::Silent) => None,
+    }
+}
+
+/// Codex was never started for a prompt, so nothing of it can have arrived.
+#[derive(Debug)]
+struct NotStarted(String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for NotStarted {}
 
 impl SessionManager {
     /// A recreated runtime has no writer or queue. Preserve pending text but
@@ -262,7 +306,9 @@ impl SessionManager {
 
     /// Native Codex is tried, not required (#644): a tab that has not started
     /// its thread runs on the terminal engine instead when this Codex is older
-    /// than the app server's minimum, or missing. Decided at its first launch,
+    /// than the app server's minimum, or missing. One that only did not answer
+    /// in time stays: its start asks again, with more patience, and a move to
+    /// the terminal is for good. Decided at its first launch,
     /// so an update since the tab was made is followed, and under admission
     /// like the terminal engine's own `--help` probe. Says whether it moved.
     /// Runs the multi-second CLI probe outside `Mutex<TabRuntime>` so other
@@ -274,7 +320,7 @@ impl SessionManager {
                 && matches!(rt.engine, Engine::None) && rt.child.is_none();
             (first, rt.session_id.clone(), rt.tab_id.clone())
         };
-        if !first_launch || codex_supported() { return Ok(false); }
+        if !first_launch || codex_serves() != Some(false) { return Ok(false); }
         index::update_tab(&session_id, &tab_id, |tab| {
             if selected(tab) && tab.provider_session_id.is_none() { tab.transport = AgentTransport::Pty; }
             Ok(())
@@ -500,6 +546,7 @@ impl SessionManager {
         }
         self.accepting_work()?;
         let pending = rt.queued.remove(0);
+        rt.asker.begin_queued(pending.seq);
         let seq = pending.seq;
         let q = pending.message;
         // The physical writer uses the queued sender's original authority.
@@ -530,6 +577,7 @@ impl SessionManager {
         // Claimed once the connection is starting: a failure before this
         // leaves it queued, for the caller to withdraw with the rest.
         let pending = rt.queued.remove(0);
+        rt.asker.begin_queued(pending.seq);
         rt.stdio_followups.active = Some((pending.seq, false));
         rt.stdio_authority = rt.stdio_followups.authorities.remove(&pending.seq);
         #[cfg(test)]
@@ -635,6 +683,9 @@ impl SessionManager {
                 if let Err(error) = result {
                     rt.stdio_writer = None;
                     manager.codex_stdio_failed(&mut rt, &error, None);
+                    // Nothing runs, so nothing has to be stopped first: the
+                    // next send chooses the engine again.
+                    if error.is::<NotStarted>() { manager.reclaim_ended_codex_stdio(&mut rt); }
                     return;
                 }
             }
@@ -673,8 +724,26 @@ impl SessionManager {
         current()?;
         #[cfg(test)]
         tests::before_version_probe();
-        let version = codex_version(&program).context("Could not verify experimental Codex stdio version. No prompt was sent.")?;
-        anyhow::ensure!(codex::stdio::supported(&version), "Experimental stdio requires Codex {} or newer (found {}). No prompt was sent; PTY fallback is disabled.", codex::stdio::MIN_VERSION, version.trim());
+        // Stop waits only a few seconds for a start to end, so it ends this.
+        let (cancel, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+        let version = std::thread::scope(|scope| {
+            let watch = scope.spawn(|| while !answered.load(Ordering::SeqCst) {
+                if current().is_err() { cancel.store(true, Ordering::SeqCst); return; }
+                std::thread::park_timeout(Duration::from_millis(50));
+            });
+            let version = codex_version(&program, patience(STARTING), &cancel);
+            answered.store(true, Ordering::SeqCst);
+            watch.thread().unpark();
+            version
+        });
+        current()?;
+        let version = version.map_err(|error| NotStarted(match error {
+            NoVersion::Silent => "Codex did not answer when it was started, so your message was not sent. Send it again to try once more.",
+            NoVersion::Refused => "Codex could not say its version, so your message was not sent. Run `codex --version` in a terminal to see why, then send it again.",
+        }.into()))?;
+        if !codex::stdio::supported(&version) {
+            return Err(NotStarted(format!("This chat needs Codex {} or newer (found {}), so your message was not sent. Update Codex, then send it again.", codex::stdio::MIN_VERSION, version.trim())).into());
+        }
         current()?;
         let environment = crate::store::environment::launch(cwd)?;
         let mut env: Vec<_> = environment.values.into_iter().collect();
@@ -694,6 +763,7 @@ impl SessionManager {
             (crate::hooks::CONTROL_SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()),
             (crate::hooks::CONTROL_TOKEN_ENV.into(), scoped_token),
         ]);
+        env.extend(crate::outside_code::starting(session, tab, Path::new(cwd)));
         // A cloud workspace's credential, route and configuration, from one
         // grant snapshot like a terminal launch's; read here, off every lock,
         // because the first grant sync may still be on its way.
@@ -709,6 +779,9 @@ impl SessionManager {
             self.publish(&mut rt_arc.lock().unwrap(), Payload::Status { text, handoff: None }, None);
         }
         let (grant, config) = cloud_launch(&key, cwd, crate::agent_keys::Choice { account: asked.as_deref(), project: project.as_deref() })?;
+        // A conversation on outside text gets no server (`outside_work`).
+        let outside = crate::outside_work::starts_with_own_tools(session, tab);
+        let config = if outside { crate::cloud_config::LaunchConfig { args: String::new(), ..config } } else { config };
         let sparse = crate::sparse_checkout::agent_note(Path::new(cwd));
         // Its desktop tools, as a terminal Codex tab's (`computer_targets.rs`),
         // and in a bot's chat the bot's rules, role and memory (`bots::chat`).
@@ -716,25 +789,25 @@ impl SessionManager {
             let entry = index::get(session)?;
             let retained = entry.tab(tab).context("This tab no longer exists")?;
             crate::bots::chat::look_before_launch(self.sink().as_ref(), &entry);
-            let computer = crate::computer_targets::launch_args(session, retained)?;
+            let computer = if outside { Default::default() } else { crate::computer_targets::launch_args(session, retained)? };
             (computer, crate::bots::chat::launch_note(&entry, retained), entry)
         };
         let repo_prompt = project
             .as_deref()
             .and_then(|p| crate::store::projects::repository_general_prompt(Path::new(p)));
         let design = crate::design_context::agent_note(Path::new(cwd));
-        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), swarm_tool_guidance_note(), repo_prompt.as_deref(), sparse.as_deref(), design.as_deref(), bot.as_deref()]);
+        let note = crate::bots::chat::join_notes(&[Some(STEP_GUIDANCE), swarm_tool_guidance_note().filter(|_| !outside), repo_prompt.as_deref(), sparse.as_deref(), design.as_deref(), bot.as_deref()]);
         let mut native = native_launch(&grant, &config, &computer, note.as_deref());
         // The cloud desktop's browser, only while the workspace offers it
         // (PRO-209): its server ahead of `app-server`, and the hook socket its
         // calls reach this tab through.
         // Without this binary's path the launch goes on without the tool.
         let browser = std::env::current_exe().map(|exe| crate::cloud_browser::codex_stdio_args(&exe.to_string_lossy(), &launch_token, session, tab)).unwrap_or_default();
-        if !browser.is_empty() {
+        if !browser.is_empty() && !outside {
             with_server(&mut native.args, browser);
             env.push((crate::hooks::SOCKET_ENV.into(), self.control.socket.to_string_lossy().into_owned()));
         }
-        if !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
+        if !outside && !crate::mcp_gateway::is_guest_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))) {
             let gw_settings = &store::settings::load_arc().mcp_gateway;
             let gw_account = grant.account.as_deref().or(asked.as_deref());
             match crate::mcp_gateway::prepare_codex_for_launch(gw_settings, project.as_deref(), gw_account) {
@@ -821,6 +894,19 @@ impl SessionManager {
             }) {
                 log::warn!("record the account {session}/{tab} started on: {error:#}");
             }
+        }
+        // Last, so that what is said of the project's folder is as it is now.
+        let home = env.iter().rev().find(|(name, _)| name == "CODEX_HOME").map(|(_, home)| PathBuf::from(home)).or_else(codex::home::user_root);
+        let said = self.codex_project_word(rt_arc, &index::get(session)?, cwd, home.as_deref(), outside);
+        with_server(&mut native.args, said);
+        if outside {
+            self.say_outside_notice(&mut rt_arc.lock().unwrap());
+            let given = crate::outside_work::codex_configuration(&native.args);
+            let held = crate::outside_work::codex_args(Path::new(&program), Path::new(cwd), home.as_deref(), &given)?;
+            // Codex took a moment to answer: only while the project is as was said above.
+            let as_said = codex::project::said(&native.args, Path::new(cwd)).is_none_or(|said| codex::project::still_says(Path::new(cwd), home.as_deref(), said));
+            anyhow::ensure!(as_said, "{}", crate::outside_work::PROJECT_CHANGED);
+            with_server(&mut native.args, held);
         }
         let sink = Arc::new(StdioSink { manager: self.clone(), rt: rt_arc.clone(), launch: launch.clone(), startup_stderr_bytes: Mutex::new(0), startup_stderr: Mutex::new(String::new()) });
         #[cfg(test)]
@@ -1148,23 +1234,27 @@ impl SessionManager {
                     // A bot's session (PRO-478): native Codex runs no hooks, so its approval
                     // requests are where the bot's gate meets its calls. The card says why it
                     // asks; one the gate refuses is shown with the reason and denied at once.
-                    let mut refused = None;
+                    let mut settled = None;
                     if let Payload::PermissionRequested { request_id, tool_name, input, cwd, reason, .. } = &mut payload {
-                        match crate::bots::builtins::approval_gate(rt.bot_builtin.as_ref(), rt.acting_bot.as_deref(), tool_name, input, cwd.as_deref()) {
-                            crate::bots::access::Gate::Leave => {}
-                            crate::bots::access::Gate::Ask(why) => *reason = Some(why),
-                            crate::bots::access::Gate::Refuse(why) => {
+                        let gate = crate::bots::builtins::approval_gate(rt.bot_builtin.as_ref(), rt.acting_bot.as_deref(), tool_name, input, cwd.as_deref());
+                        // One nobody is there to answer, in a built-in's run, is answered here too.
+                        let answer = crate::bots::builtins::settled(rt.bot_builtin.as_ref(), &gate, tool_name, input, cwd.as_deref());
+                        match (answer, gate) {
+                            (Some((true, _)), _) => settled = Some((request_id.clone(), "allow")),
+                            (Some((false, why)), _) => {
                                 log::info!("bot session {}/{}: {why}", rt.session_id, rt.tab_id);
                                 *reason = Some(why);
-                                refused = Some(request_id.clone());
+                                settled = Some((request_id.clone(), "deny"));
                             }
+                            (None, crate::bots::access::Gate::Ask(why)) => *reason = Some(why),
+                            (None, _) => {}
                         }
                     }
                     let turn_end = matches!(payload, Payload::TurnCompleted { .. });
                     self.apply(rt, payload, None);
-                    if let Some(request) = refused {
+                    if let Some((request, answer)) = settled {
                         let Engine::CodexStdio(engine) = &mut rt.engine else { bail!("Codex owner was replaced") };
-                        let actions = engine.answer(&request, "deny")?;
+                        let actions = engine.answer(&request, answer)?;
                         self.apply_codex_actions_with_approval(rt, actions, None)?;
                     }
                     // A refused sign-in: the next turn starts Codex again on the
@@ -1212,6 +1302,11 @@ impl SessionManager {
         // the stderr read at the close can say more: a refused sign-in.
         if matches!(&rt.engine, Engine::CodexStdio(engine) if engine.failed()) && !exit.as_ref().is_some_and(|exit| exit.sign_in_refused) { return; }
         let unaccepted = matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unaccepted());
+        let not_started = error.is::<NotStarted>();
+        // Never sent, so it can be offered again without a doubt.
+        if let Some((seq, _)) = rt.stdio_followups.active.take_if(|(_, accepted)| not_started && !*accepted) {
+            self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
+        }
         self.withdraw_codex_followups(rt);
         rt.stdio_writer = None;
         rt.stdio_authority = None;
@@ -1228,6 +1323,11 @@ impl SessionManager {
                 self.apply(rt, Payload::Error { message: RecoveryKind::SignedOut.message().into(), fatal: false, detail: exit.detail }, None);
                 self.sign_in_refused(rt);
                 self.needs_recovery(rt, RecoveryKind::SignedOut, crate::recovery_log::Source::SignIn);
+            }
+            exit if not_started && rt.turn_open => {
+                self.apply(rt, Payload::Error { message: said, fatal: false, detail: exit.and_then(|exit| exit.detail) }, None);
+                self.close_open_turn(rt, TurnStatus::Aborted, None);
+                self.needs_recovery(rt, RecoveryKind::Unsent, crate::recovery_log::Source::Unsent);
             }
             // No acknowledgement arrived. Keep the prompt available, but
             // do not infer non-delivery from a lost response or replay it.

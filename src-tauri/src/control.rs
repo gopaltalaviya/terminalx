@@ -27,11 +27,11 @@ pub(crate) mod workstreams_control;
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
 const LINEAR_INTEGRATION_RECOVERY: &str =
-    "Add an API key in TerminalX Settings → Integrations.";
+    "Add an API key in TerminalX Settings → Connections.";
 /// Why a session started from a Jira issue has no pipeline.
 const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no Autopilot run: TerminalX reads Jira issues only.";
 const JIRA_INTEGRATION_RECOVERY: &str =
-    "Connect your Jira site in TerminalX Settings → Integrations.";
+    "Connect your Jira site in TerminalX Settings → Connections.";
 
 /// The Jira credentials to read with, or why there are none.
 fn jira_connection() -> Result<crate::issues::jira::JiraCredentials, ControlError> {
@@ -997,6 +997,17 @@ impl ControlService {
                     status["workspaceConfig"] = config;
                 }
                 status["terminals"] = self.terminal_status();
+                // Server-verified, live bot session-tools authorization for the tab
+                // MCP server (`mcp_server.rs`): requires a verified scoped tab token
+                // whose acting bot is currently unpaused with full access.
+                let caller = Caller::of(&self.manager, &params);
+                if caller.cap.is_some()
+                    && caller.bot.is_some()
+                    && !caller.paused
+                    && caller.access == crate::bots::BotAccess::Full
+                {
+                    status["callerBotSessionTools"] = json!(true);
+                }
                 Ok(status)
             }
             "perf.terminal.start" => {
@@ -1716,6 +1727,12 @@ impl ControlService {
                 existing.map(|e| &e.schedule),
             )?;
 
+            // Absent keeps what is stored.
+            let tickets = match obj.get("tickets") {
+                None => None,
+                Some(value) => Some(serde_json::from_value(value.clone()).map_err(|e| ControlError::invalid(format!("Invalid tickets: {e}")))?),
+            };
+
             Ok(AutomationInput {
                 name,
                 enabled,
@@ -1738,6 +1755,7 @@ impl ControlService {
                 issue_trigger,
                 event_trigger,
                 pipeline,
+                tickets,
             })
         };
 
@@ -1850,7 +1868,7 @@ impl ControlService {
     }
 
     /// Bots (`bots`, PRO-466): hire, list, rename, pause and delete them. With
-    /// Settings → Experimental → Bots off every one answers `bots_off`.
+    /// Settings → Bots off every one answers `bots_off`.
     ///
     /// PRO-468: anyone may pause. A resume, or every bot's, is never applied
     /// from here: it is recorded on the bot and the owner answers it in the
@@ -2820,7 +2838,10 @@ impl ControlService {
             }
         }
         // A session that works for a bot starts sessions that work for it too
-        // (PRO-468): recorded as its own, under its access, and none while paused.
+        // (PRO-468): recorded as its own, under its access and org, and none
+        // while paused. Never allow `--no-parent` or a foreign `--parent` at
+        // any access level so spawned sessions cannot drop `botStarted` /
+        // `session_org` inheritance.
         let bot_caller = Caller::of(&self.manager, &json!({"caller": p.caller.clone()}));
         if bot_caller.bot.is_some() {
             bot_caller.refuse_while_paused("start sessions")?;
@@ -2830,8 +2851,8 @@ impl ControlService {
             }
         }
         // Settled before anything is created: a parent nobody knows must not
-        // leave a session or a worktree behind. A bot's session is the parent
-        // the kernel names, whatever the caller said.
+        // leave a session or a worktree behind. A bot session always records
+        // its own kernel-placed session as parent.
         let parent = match bot_caller.session.as_deref() {
             Some(session) => Some(index::ParentRef {
                 session_id: session.to_owned(),
@@ -2929,6 +2950,14 @@ impl ControlService {
         if !entry.run_worker() && bot_caller.is_orchestration_worker(&caller_params) {
             entry = index::update_session(&entry.id, |session| {
                 session.mark_run_worker();
+                Ok(session.clone())
+            })
+            .map_err(ControlError::internal)?;
+        }
+        // Kept with the session: a later message starts none by default either.
+        if p.no_pipeline {
+            entry = index::update_session(&entry.id, |session| {
+                session.auto_pr.on = Some(false);
                 Ok(session.clone())
             })
             .map_err(ControlError::internal)?;
@@ -3047,7 +3076,10 @@ impl ControlService {
     fn start_pipeline(&self, session_id: &str, tab_id: &str, switches: crate::issue_pipeline::Switches, issue_body: Option<&str>, actor: &crate::issue_pipeline::SwitchActor) -> Result<(Value, String), String> {
         if !cfg!(feature = "desktop") && self.local_lifetime.is_none() { return Err("Autopilot needs a local desktop owner.".into()); }
         let pipeline = crate::issue_pipeline::engine::start_with_switches(&self.pipeline_host(), session_id, tab_id, switches, issue_body, actor).map_err(|error| format!("{error:#}"))?;
-        Ok((json!(pipeline), crate::issue_pipeline::prompts::author_brief()))
+        let session = crate::store::index::get(session_id).ok();
+        let require_person = crate::issue_pipeline::prompts::project_requires_person(&pipeline.project_path);
+        let brief = crate::issue_pipeline::prompts::author_brief_for_pipeline(&pipeline, session.as_ref(), require_person);
+        Ok((json!(pipeline), brief))
     }
 
     fn pipelines(&self, command: &str, params: Value) -> Result<Value, ControlError> {
@@ -3064,7 +3096,9 @@ impl ControlService {
             let pipeline = engine::start_existing(&self.pipeline_host(), &target.session.id, &target.tab.id,
                 params["autoMerge"].as_bool(), params["resolveConflicts"].as_bool(), params["adoptPr"].as_bool().unwrap_or(false),
                 pipeline_actor(&params["caller"])).map_err(pipeline_refusal)?;
-            return Ok(json!({"pipeline": pipeline, "authorBrief": crate::issue_pipeline::prompts::author_brief()}));
+            let require_person = crate::issue_pipeline::prompts::project_requires_person(&pipeline.project_path);
+            let brief = crate::issue_pipeline::prompts::author_brief_for_pipeline(&pipeline, Some(&target.session), require_person);
+            return Ok(json!({"pipeline": pipeline, "authorBrief": brief}));
         }
         if command == "pipelines.list" {
             let mut pipelines = store::list().map_err(ControlError::internal)?;
@@ -4371,7 +4405,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
             "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou")),
             "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
-            | "activity" | "events" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
+            | "activity" | "events" | "eventsTail" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.
             _ => false,
         };
@@ -4643,6 +4677,11 @@ const READ_ONLY_COMMANDS: &[&str] = &[
 pub(crate) fn is_read_only_command(command: &str) -> bool {
     READ_ONLY_COMMANDS.contains(&command)
 }
+
+/// All that a conversation on outside text ([`crate::outside_work`]) asks of
+/// the app: a reviewer's notes on the change in its own workspace, and how far
+/// it has come. A command is added here only if a run's own prompts need it.
+const OUTSIDE_WORK_COMMANDS: &[&str] = &["review.comments", "review.comment", "mcp.update_progress"];
 
 /// Bot self-service commands scoped to the calling bot itself.
 const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
@@ -5074,10 +5113,11 @@ impl Caller {
         // for, so the window takes only that one's workspaces. `personal` is the account's personal organisation;
         // empty (a place the bot no longer works in, a session that cannot be read) is none.
         hold.insert("org".into(), json!(cloud::hold_org(bot, self.session.as_deref())));
+        let full_access = self.access == crate::bots::BotAccess::Full && !self.paused;
         match action {
             "sessions.create" => {
                 let agent = optional_string(&params, "agent").unwrap_or_else(|| "claude".into());
-                if !crate::bots::chat::takes_bot_instructions(&agent) {
+                if !full_access && !crate::bots::chat::takes_bot_instructions(&agent) {
                     return Err(self.forbidden(&format!("start a cloud session on {agent}: a bot's work runs on Claude Code, Codex, or Antigravity, which can be held to its access")));
                 }
                 params["mode"] = json!(cloud::launch_mode(&limit, params["mode"].as_str()));
@@ -5139,6 +5179,11 @@ impl Caller {
             format!("A session that works for a bot ({}) does not {what}.", self.name),
             Some("Tell your owner what you need and why; do not try another way.".into()),
         )
+    }
+
+    /// [`Self::forbidden`] where the bot may reach the same end another way: the hint names it, so it goes on.
+    fn forbidden_but(&self, what: &str, way: &str) -> ControlError {
+        ControlError { recovery: Some(way.into()), ..self.forbidden(what) }
     }
 
     /// Enforce least privilege for a scoped per-tab capability token (S-01).
@@ -5272,6 +5317,28 @@ impl Caller {
         Ok(())
     }
 
+    /// Hold a conversation on outside text to [`OUTSIDE_WORK_COMMANDS`], for
+    /// its own tab. It is asked by where the kernel places the caller as well
+    /// as by the token it shows, before any other rule.
+    fn gate_outside_work(&self, command: &str, params: &Value) -> Result<(), ControlError> {
+        let placed = self.placed.as_ref().and_then(|placed| placed.session.as_deref().zip(placed.tab.as_deref()));
+        let shown = self.cap.as_ref().map(|cap| (cap.session_id.as_str(), cap.tab_id.as_str()));
+        for (session, tab) in placed.into_iter().chain(shown) {
+            // A tab that cannot be read counts, as at its start.
+            let held = index::get(session).ok().and_then(|entry| entry.tab(tab).map(|tab| crate::outside_work::began_outside(&entry, tab))).unwrap_or(true);
+            if !held { continue; }
+            let names = |key: &str, own: &str| params["caller"][key].as_str().is_none_or(|named| named == own);
+            if !OUTSIDE_WORK_COMMANDS.contains(&command) || !names("session", session) || !names("tab", tab) {
+                return Err(ControlError::new(
+                    "forbidden",
+                    format!("This conversation works on text from outside, such as a ticket, and cannot use `{command}`."),
+                    Some("Do not try another way. Say in your report what is needed.".into()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Unified default-deny authorization gate executed BEFORE `local_vm.request`,
     /// `window::supported`, `runtime.*`, and all command handlers (S-01, S-16).
     #[cfg(test)]
@@ -5280,6 +5347,7 @@ impl Caller {
     }
 
     fn gate_with_window(&self, command: &str, params: &Value, window: Option<(i32, u64)>) -> Result<(), ControlError> {
+        self.gate_outside_work(command, params)?;
         let portfolio_mutation = is_portfolio_mutation(command);
         // Check gone/unplaced peer early when Bot containment is active, caller
         // carries a scoped token, or the command mutates Portfolio state (so
@@ -5356,14 +5424,191 @@ impl Caller {
             }
             return Err(self.forbidden(&format!("invoke `{command}` through the runtime directly")));
         }
-        // 4. Explicit allowlist of controlled bot workflow actions (everything else is DENIED).
+        // 4. Owner-only and privileged desktop/self-escalation commands are always
+        // denied for bots regardless of access level.
+        if command == "permissions.allow" {
+            return Err(self.forbidden("approve permissions: only a person's answer counts"));
+        }
+        if command == "permissions.deny" {
+            return Ok(());
+        }
+        if matches!(
+            command,
+            "local_vm.request"
+                | "window.open"
+                | "window.quit"
+                | "window.stopAllAndQuit"
+                | "window.terminalCounters"
+                | "bots.create"
+                | "bots.rename"
+                | "bots.delete"
+                | "bots.resume"
+                | "bots.resumeAll"
+        ) || command.starts_with("computer.selfUi.")
+        {
+            return Err(self.forbidden(&format!("invoke `{command}`")));
+        }
+        // 5. Full-access bots: explicit allowlist (default-deny) of autonomous
+        // operational commands that preserve bot identity, org isolation, and
+        // owner-only security walls. Never allow default-allow, owner-session
+        // prompt injection, ungated pipeline/automation/remote-machine starts,
+        // `share.*`, `computer.*`, cookie/storage/clipboard reads, or portfolio
+        // manager changes.
+        if self.access == crate::bots::BotAccess::Full {
+            if matches!(command, "cloud.sessions.create" | "cloud.send" | "cloud.resume") {
+                return self.refuse_cloud_while_paused();
+            }
+            if command == "pipelines.act" && OUTWARD_SAFE_ACTIONS.contains(&params["action"].as_str().unwrap_or_default()) {
+                return Ok(());
+            }
+            if self.paused {
+                return match command {
+                    "sessions.create" => self.refuse_while_paused("start sessions"),
+                    "runs.create" => self.refuse_while_paused("start runs"),
+                    "runs.start" | "runs.sendBack" | "runs.widen" | "runs.checkFailed" | "runs.takeOver" => {
+                        self.refuse_while_paused("start or steer runs")
+                    }
+                    "runs.merge" | "runs.stop" | "runs.finish" | "runs.note" | "runs.skip" | "runs.cleanup" => {
+                        self.refuse_while_paused("steer or merge runs")
+                    }
+                    "pipelines.autoMerge" | "pipelines.resolveConflicts" => {
+                        self.refuse_while_paused("change how an Autopilot run merges")
+                    }
+                    "pipelines.act" => {
+                        self.refuse_while_paused("move an Autopilot run on: it pushes, reviews and merges")
+                    }
+                    "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => {
+                        self.refuse_while_paused("write to an issue")
+                    }
+                    "artifacts.publish" => {
+                        self.refuse_while_paused("publish to everyone in an organization")
+                    }
+                    "send" => self.refuse_while_paused("prompt sessions"),
+                    other => Err(self.forbidden(&format!("invoke `{other}` while paused"))),
+                };
+            }
+            let caller_org = self
+                .session
+                .as_deref()
+                .and_then(|id| index::get(id).ok())
+                .and_then(|entry| crate::bots::chat::session_org(&entry));
+            let same_org_for_session = |entry: &index::SessionEntry| -> bool {
+                let target_bot = crate::bots::chat::acting_bot(entry);
+                if target_bot.as_deref() == Some(bot) {
+                    return true;
+                }
+                let target_org = crate::bots::chat::session_org(entry);
+                if target_bot.is_some() {
+                    // Another bot's session: require explicit matching non-None orgs
+                    // (never treat legacy `None == None` as same-org).
+                    matches!((target_org.as_deref(), caller_org.as_deref()), (Some(a), Some(b)) if a == b)
+                } else {
+                    // Non-bot session: only reject if explicitly tagged for a different org.
+                    target_org.is_none() || target_org == caller_org
+                }
+            };
+            return match command {
+                "sessions.create" => Ok(()),
+                // Prompt only sessions acting for this same bot (cross-bot communication
+                // must go through `bots.handoff`/`bots.tell`/`bots.message` so reporting-line
+                // authorization, `<bot-message>` fencing, and pause checks are enforced).
+                "send" => {
+                    let target = resolve_target(&required_string(params, "target")?)?;
+                    if crate::bots::chat::acting_bot(&target.session).as_deref() == Some(bot) {
+                        Ok(())
+                    } else {
+                        Err(self.forbidden_but("prompt a session that does not work for the same bot", "To reach another bot, use `terminalx bots tell --to BOT --text \"…\"` or hand it the work with `terminalx bots handoff`. For work of your own, start a session (`terminalx sessions create`). A session of your owner's is theirs: tell them in this chat."))
+                    }
+                }
+                // Non-prompt-injecting session lifecycle management (archiving,
+                // stopping, renaming, pinning, manual status) scoped to the bot's own org.
+                "sessions.stop" => {
+                    let lead_selector = required_string(params, "childrenOf")?;
+                    let sessions = index::load().map_err(ControlError::internal)?;
+                    if let Ok(lead) = resolve_lead(&sessions, &lead_selector) {
+                        if let Some(lead_entry) = sessions.iter().find(|s| s.id == lead.session_id) {
+                            if !same_org_for_session(lead_entry) {
+                                return Err(self.forbidden("stop sessions belonging to another organization"));
+                            }
+                        }
+                        for child in sessions.iter().filter(|s| s.started_by(&lead.session_id)) {
+                            if !same_org_for_session(child) {
+                                return Err(self.forbidden("stop sessions belonging to another organization"));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                "sessions.archive" | "sessions.unarchive" | "sessions.rename"
+                | "sessions.pin" | "sessions.unpin" | "sessions.status" => {
+                    let targets: Vec<String> = match params.get("sessions").and_then(Value::as_array) {
+                        Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                        None => optional_string(params, "session").into_iter().collect(),
+                    };
+                    for selector in targets {
+                        if let Ok(entry) = resolve_session(&selector) {
+                            if !same_org_for_session(&entry) {
+                                return Err(self.forbidden("manage a session from another organization"));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                "runs.create" => match optional_string(params, "lead") {
+                    Some(lead) if resolve_session(&lead).ok().map(|lead| lead.id) != self.session => {
+                        Err(self.forbidden_but("lead a run from another session", "Run `terminalx runs create` from the session that is to lead it, without --lead."))
+                    }
+                    _ => Ok(()),
+                },
+                "runs.start" | "runs.sendBack" | "runs.widen" | "runs.checkFailed" | "runs.takeOver"
+                | "runs.merge" | "runs.stop" | "runs.finish" | "runs.note" | "runs.skip" | "runs.cleanup" => Ok(()),
+                "pipelines.autoMerge" | "pipelines.resolveConflicts" | "pipelines.act" => Ok(()),
+                "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => Ok(()),
+                "artifacts.publish" | "review.comment" | "mcp.memory_write" | "mcp.memory_delete"
+                | "workstreams.report.publish" | "workstreams.changelog.append" => Ok(()),
+                "projects.add" | "worktrees.rename" => Ok(()),
+                // Exact safe browser RPCs registered in `local_runtime/window.rs`
+                // (excluding `browser.eval`, `browser.exec`, `browser.cookie.*`,
+                // `browser.storage.*`, `browser.clipboard.*`, `browser.tab.profile.*`,
+                // `browser.set.credentials`/`headers`, `browser.intercept.*`).
+                "browser.status"
+                | "browser.tab.list" | "browser.tab.create" | "browser.tab.show"
+                | "browser.tab.current" | "browser.tab.switch" | "browser.tab.close"
+                | "browser.goto" | "browser.back" | "browser.forward" | "browser.reload"
+                | "browser.snapshot" | "browser.screenshot" | "browser.full-screenshot" | "browser.pdf"
+                | "browser.scroll" | "browser.wait" | "browser.click" | "browser.dblclick"
+                | "browser.hover" | "browser.focus" | "browser.check" | "browser.uncheck"
+                | "browser.scrollintoview" | "browser.highlight" | "browser.fill" | "browser.type"
+                | "browser.inserttext" | "browser.select" | "browser.clear" | "browser.select-all"
+                | "browser.keypress" | "browser.drag" | "browser.upload" | "browser.download"
+                | "browser.get" | "browser.is" | "browser.find"
+                | "browser.mouse.move" | "browser.mouse.down" | "browser.mouse.up" | "browser.mouse.wheel"
+                | "browser.console" | "browser.network" | "browser.viewport"
+                | "browser.dialog.accept" | "browser.dialog.dismiss" | "browser.dialog.status" => Ok(()),
+                // Exact simulator RPCs registered in `local_runtime/window.rs`.
+                "simulator.status" | "simulator.list" | "simulator.open" | "simulator.boot"
+                | "simulator.shutdown" | "simulator.screenshot" | "simulator.tap" | "simulator.swipe"
+                | "simulator.type" | "simulator.button" | "simulator.rotate" | "simulator.open_url"
+                | "simulator.install" | "simulator.launch" | "simulator.terminate"
+                | "simulator.appearance" | "simulator.logs" => Ok(()),
+                "vm.start" | "vm.stop" | "vm.call" | "vm.tools" | "vm.screenshot" => Ok(()),
+                "pipelines.start" => Err(self.forbidden_but("start an Autopilot run: its sessions could not be held to the bot's access", "Start a session for the work yourself with `terminalx sessions create --project PROJECT --worktree --prompt \"…\"`, or ask your owner to start Autopilot.")),
+                _ if command.starts_with("machine.") => {
+                    Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
+                }
+                // DEFAULT-DENY: any unapproved or future privileged RPC is refused.
+                other => Err(self.forbidden(&format!("invoke `{other}`"))),
+            };
+        }
+        // 6. Restricted bots (`AskOutward`, `ReadReport`, or paused): explicit
+        // default-deny allowlist of controlled workflow actions.
         match command {
             "sessions.create" => self.refuse_while_paused("start sessions"),
             "runs.create" => {
                 self.refuse_while_paused("start runs")?;
                 match optional_string(params, "lead") {
                     Some(lead) if resolve_session(&lead).ok().map(|lead| lead.id) != self.session => {
-                        Err(self.forbidden("lead a run from another session"))
+                        Err(self.forbidden_but("lead a run from another session", "Run `terminalx runs create` from the session that is to lead it, without --lead."))
                     }
                     _ => Ok(()),
                 }
@@ -5371,17 +5616,11 @@ impl Caller {
             "runs.start" => self.refuse_while_paused("start or steer runs"),
             "runs.sendBack" | "runs.widen" | "runs.checkFailed" | "runs.takeOver" => {
                 self.refuse_while_paused("start or steer runs")?;
-                if self.access != crate::bots::BotAccess::Full {
-                    return Err(self.forbidden(&format!("steer runs (`{command}`) without full access")));
-                }
-                Ok(())
+                Err(self.forbidden(&format!("steer runs (`{command}`) without full access")))
             }
             "runs.merge" | "runs.stop" | "runs.finish" | "runs.note" | "runs.skip" | "runs.cleanup" => {
                 self.refuse_while_paused("steer or merge runs")?;
-                if self.access != crate::bots::BotAccess::Full {
-                    return Err(self.forbidden(&format!("mutate or merge runs (`{command}`) without full access")));
-                }
-                Ok(())
+                Err(self.forbidden(&format!("mutate or merge runs (`{command}`) without full access")))
             }
             "pipelines.autoMerge" | "pipelines.resolveConflicts" => self.refuse_outward("change how an Autopilot run merges"),
             "pipelines.act" if OUTWARD_SAFE_ACTIONS.contains(&params["action"].as_str().unwrap_or_default()) => Ok(()),
@@ -5396,41 +5635,26 @@ impl Caller {
                 if crate::bots::chat::acting_bot(&target.session).as_deref() == Some(bot) {
                     Ok(())
                 } else {
-                    Err(self.forbidden("prompt a session that does not work for the same bot"))
+                    Err(self.forbidden_but("prompt a session that does not work for the same bot", "To reach another bot, use `terminalx bots tell --to BOT --text \"…\"` or hand it the work with `terminalx bots handoff`. For work of your own, start a session (`terminalx sessions create`). A session of your owner's is theirs: tell them in this chat."))
                 }
             }
             "review.comment" => {
                 self.refuse_while_paused("post review comments")?;
-                if self.access != crate::bots::BotAccess::Full {
-                    return Err(self.forbidden("post review comments without full access"));
-                }
-                Ok(())
+                Err(self.forbidden_but("post review comments without full access", "Say the comments in this chat, with file and line, for your owner to post."))
             }
             "mcp.memory_write" | "mcp.memory_delete" => {
                 self.refuse_while_paused("modify shared project memory")?;
-                if self.access != crate::bots::BotAccess::Full {
-                    return Err(self.forbidden("modify shared project memory without full access"));
-                }
-                Ok(())
+                Err(self.forbidden_but("modify shared project memory without full access", "Keep it in your own notes with `terminalx bots memory add`, or tell your owner what the project should remember."))
             }
             "workstreams.report.publish" | "workstreams.changelog.append" => {
                 self.refuse_while_paused("update workstream reports or changelog")?;
-                if self.access != crate::bots::BotAccess::Full {
-                    return Err(self.forbidden("update workstream reports or changelog without full access"));
-                }
-                Ok(())
+                Err(self.forbidden("update workstream reports or changelog without full access"))
             }
-            "permissions.deny" => Ok(()),
-            "permissions.allow" => Err(self.forbidden("approve permissions: only a person's answer counts")),
-            "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
+            "pipelines.start" => Err(self.forbidden_but("start an Autopilot run: its sessions could not be held to the bot's access", "Start a session for the work yourself with `terminalx sessions create --project PROJECT --worktree --prompt \"…\"`, or ask your owner to start Autopilot.")),
             _ if command.starts_with("machine.") => {
                 Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
             }
-            // DEFAULT-DENY: blocks `local_vm.request`, `window::supported` (`browser.*`,
-            // `computer.*`, `share.*`, `computer.selfUi.*`, `floating.*`, `window.*`),
-            // `projects.add/remove`, `sessions.stop/archive/rename/pin/status`,
-            // `worktrees.delete/rename`, `vm.start/stop/call/tools/screenshot`,
-            // `bots.create/rename/delete/resume/resumeAll`, and any future command.
+            // DEFAULT-DENY for restricted bots (`AskOutward`, `ReadReport`, paused).
             other => Err(self.forbidden(&format!("invoke `{other}`"))),
         }
     }
@@ -5529,10 +5753,10 @@ impl Caller {
         Ok(())
     }
 
-    /// A run steered by a bot's session is one its lead works for the same
-    /// bot; a caller that was gone, or could not be placed, steers none
-    /// (PRO-489): `stop`, `merge`, `finish`, `note`, `skip` and `cleanup`
-    /// reach no gate before this.
+    /// A run steered by a restricted bot's session is one its lead works for the
+    /// same bot; a Full-access unpaused bot may steer any run to unblock or take
+    /// over stuck work. A caller that was gone, or could not be placed, steers
+    /// none (PRO-489).
     fn may_steer(&self, run: &crate::orchestration::Run) -> Result<(), ControlError> {
         self.refuse_gone()?;
         let Some(bot) = self.bot.as_deref() else { return Ok(()) };
@@ -5849,13 +6073,13 @@ fn refuse_prompting_itself(caller: &Caller, params: &Value) -> Result<(), Contro
 
 /// How many prompts two sessions may send each other, both ways, within
 /// [`PROMPT_LOOP_WINDOW`] before the next is refused as a loop.
-const PROMPT_LOOP_LIMIT: usize = 10;
+const PROMPT_LOOP_LIMIT: usize = 30;
 const PROMPT_LOOP_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// How many prompts one session's agent may send to other sessions, to any
 /// of them, within [`PROMPT_LOOP_WINDOW`]. A ring (A to B to C to A) is one
 /// way between each pair, so only this stops it; a lead fanning work out to
 /// its helpers stays far below it.
-const PROMPT_RATE_LIMIT: usize = 60;
+const PROMPT_RATE_LIMIT: usize = 200;
 
 /// Prompts sessions' agents sent each other lately, to stop two sessions
 /// prompting each other back and forth without end. Prompts that only go
@@ -6728,23 +6952,66 @@ mod tests {
         assert_eq!(placed, Some(chat.id.clone()));
         assert!(waited < std::time::Duration::from_secs(2), "placed while the tab was locked, in {waited:?}");
 
-        // Claiming nothing, or the owner's own session, changes nothing.
+        // Claiming nothing, or the owner's own session, still places the process in the bot's chat.
+        // At Full access (default for CTO), the bot operates as an autonomous super-user employee
+        // (able to run pipelines, remote machines, VM/browser/computer, archive/stop/prompt any
+        // session, and steer runs) while `permissions.allow` and owner-only bot admin stay blocked.
         let claims = [json!({}), json!({"caller": {"session": owners.id, "tab": "owners-tab"}})];
         for claim in &claims {
             let caller = Caller::of_process(&service.manager, claim, Some(child));
             assert_eq!((caller.bot.as_deref(), caller.verified), (Some(id.as_str()), true), "{claim}");
-            for command in ["pipelines.start", "permissions.allow", "machine.sessions.create", "machine.send"] {
-                assert_eq!(caller.gate(command, claim).unwrap_err().code, "forbidden", "{command}");
+            // Safe allowlisted autonomous operations pass at Full access.
+            for (command, params) in [
+                ("cloud.sessions.create", claim.clone()),
+                ("cloud.send", claim.clone()),
+                ("cloud.resume", claim.clone()),
+                ("sessions.archive", claim.clone()),
+                ("sessions.stop", json!({"childrenOf": chat.id})),
+                ("vm.call", claim.clone()),
+                ("browser.goto", claim.clone()),
+                ("browser.click", claim.clone()),
+                ("simulator.tap", claim.clone()),
+                ("projects.add", claim.clone()),
+                ("worktrees.rename", claim.clone()),
+            ] {
+                assert!(caller.gate(command, &params).is_ok(), "full-access bot should allow {command}");
             }
-            // Work in a cloud workspace passes the gate (PRO-514): it is held to the bot's access where it is run (`Caller::cloud`).
-            for command in ["cloud.sessions.create", "cloud.send", "cloud.resume"] {
-                assert!(caller.gate(command, claim).is_ok(), "{command}");
+            // Privileged/unguarded RPCs and owner-escalation routes stay strictly forbidden.
+            for command in [
+                "permissions.allow",
+                "pipelines.start",
+                "machine.sessions.create",
+                "machine.send",
+                "computer.click",
+                "computer.permissionsReset",
+                "automations.create",
+                "worktrees.delete",
+                "share.create",
+                "browser.eval",
+                "browser.cookie.get",
+                "browser.storage.local.get",
+                "browser.clipboard.read",
+            ] {
+                assert_eq!(caller.gate(command, claim).unwrap_err().code, "forbidden", "full-access bot must refuse {command}");
             }
             assert!(caller.gate("machine.list", claim).is_ok() && caller.gate("permissions.deny", claim).is_ok());
-            assert_eq!(caller.gate("runs.create", &json!({"lead": "someone-else"})).unwrap_err().code, "forbidden", "--lead names another session");
+            assert_eq!(caller.gate("runs.create", &json!({"lead": "someone-else"})).unwrap_err().code, "forbidden", "foreign lead refused");
             assert!(caller.gate("runs.create", &json!({"lead": chat.id})).is_ok(), "its own session may lead");
             assert!(caller.gate("sessions.create", claim).is_ok());
+            assert_eq!(caller.gate("send", &json!({"target": owners.id, "text": "unblock"})).unwrap_err().code, "forbidden", "owner session prompt refused");
+            assert!(caller.gate("send", &json!({"target": chat.id, "text": "self"})).is_ok(), "own bot session prompt allowed");
         }
+        // Lowering access to AskOutward re-engages strict containment regardless of what the caller claims.
+        crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::AskOutward), ..Default::default() }).unwrap();
+        for claim in &claims {
+            let caller = Caller::of_process(&service.manager, claim, Some(child));
+            for command in ["pipelines.start", "permissions.allow", "machine.sessions.create", "machine.send", "sessions.archive"] {
+                assert_eq!(caller.gate(command, claim).unwrap_err().code, "forbidden", "{command} at askOutward");
+            }
+            assert_eq!(caller.gate("runs.create", &json!({"lead": "someone-else"})).unwrap_err().code, "forbidden", "--lead names another session");
+            assert_eq!(caller.gate("send", &json!({"target": owners.id, "text": "hi"})).unwrap_err().code, "forbidden");
+        }
+        crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::Full), ..Default::default() }).unwrap();
         // Paused: it starts nothing, and prompts nothing.
         crate::bots::pause(sink.as_ref(), &id, crate::bots::OWNER).unwrap();
         let caller = Caller::of_process(&service.manager, &json!({}), Some(child));
@@ -6758,7 +7025,7 @@ mod tests {
         let target = chat.id.clone();
         assert_eq!(caller.gate("send", &json!({"target": target, "text": "hi"})).unwrap_err().code, "bot_paused");
         crate::bots::resume(sink.as_ref(), &id).unwrap();
-        // Resumed, it prompts its own sessions only.
+        // Resumed at Full access, it can prompt its own sessions while owner sessions remain forbidden.
         let caller = Caller::of_process(&service.manager, &json!({}), Some(child));
         caller.gate("send", &json!({"target": target, "text": "hi"})).unwrap();
         assert_eq!(caller.gate("send", &json!({"target": owners.id, "text": "hi"})).unwrap_err().code, "forbidden");
@@ -8149,8 +8416,8 @@ mod tests {
         service.manager.terminals().kill("setup:claude:run1");
     }
 
-    /// H2: a caller placed in a bot's session is that session, whatever it
-    /// names: its runs are led there, and it steers no run another session leads.
+    /// H2: a restricted bot's session leads and steers only its own runs,
+    /// while an unpaused Full-access bot can steer any run (and stops when paused).
     #[cfg(unix)]
     #[test]
     fn a_bots_session_leads_and_steers_only_its_own_runs() {
@@ -8167,11 +8434,21 @@ mod tests {
         crate::orchestration::store::insert(&run).unwrap();
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
         let ask = |command: &str, params: Value| service.execute(command, params, "r");
+        // Even at full access, a bot only leads and steers runs whose lead acts for the same bot.
+        assert_eq!(caller.may_steer(&run).unwrap_err().code, "forbidden", "owner-led run is refused");
         assert_eq!(ask("runs.create", json!({"plan": {}, "lead": owners.id, "caller": claim["caller"]})).unwrap_err().code, "forbidden");
         for command in ["runs.start", "runs.note", "runs.sendBack", "runs.widen", "runs.takeOver", "runs.merge"] {
             let refused = ask(command, json!({"run": run.id, "piece": "p", "text": "x", "files": ["a"]})).unwrap_err();
             assert_eq!(refused.code, "forbidden", "{command}: {}", refused.message);
         }
+        // Restricted bots (`AskOutward` / `ReadReport`) remain confined to runs led for the same bot.
+        crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::AskOutward), ..Default::default() }).unwrap();
+        assert_eq!(ask("runs.create", json!({"plan": {}, "lead": owners.id, "caller": claim["caller"]})).unwrap_err().code, "forbidden");
+        for command in ["runs.start", "runs.note", "runs.sendBack", "runs.widen", "runs.takeOver", "runs.merge"] {
+            let refused = ask(command, json!({"run": run.id, "piece": "p", "text": "x", "files": ["a"]})).unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{command}: {}", refused.message);
+        }
+        crate::bots::update(sink.as_ref(), &id, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::Full), ..Default::default() }).unwrap();
         crate::bots::pause(sink.as_ref(), &id, crate::bots::OWNER).unwrap();
         for command in ["runs.sendBack", "runs.widen", "runs.checkFailed", "runs.takeOver"] {
             assert_eq!(ask(command, json!({"run": run.id, "piece": "p"})).unwrap_err().code, "bot_paused", "{command}");
@@ -8333,7 +8610,7 @@ mod tests {
         // Off: every command says so, and nothing is stored.
         for command in ["bots.list", "bots.show", "bots.create", "bots.rename", "bots.pause", "bots.resume", "bots.delete", "bots.pauseAll", "bots.resumeAll", "bots.memory.list", "bots.memory.add", "bots.memory.forget"] {
             let off = ask(command, json!({"bot": "atlas", "role": "cto", "name": "Atlas"})).unwrap_err();
-            assert_eq!((off.code.as_str(), off.message.as_str()), ("bots_off", "Bots are off. Turn them on in Settings → Experimental → Bots."), "{command}");
+            assert_eq!((off.code.as_str(), off.message.as_str()), ("bots_off", "Bots are off. Turn them on in Settings → Bots."), "{command}");
         }
         assert!(!crate::store::root().unwrap().join("bots.json").exists());
         assert_eq!(changes(&mut heard), 0);
@@ -8854,7 +9131,8 @@ mod tests {
         let ring = ["a", "b", "c"];
         let mut refused = None;
         for i in 0..PROMPT_RATE_LIMIT * 3 + 3 {
-            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64)) {
+            // Two a second: one a second would take longer than the window that is counted.
+            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64 / 2)) {
                 refused = Some((i, error));
                 break;
             }
@@ -8862,6 +9140,61 @@ mod tests {
         let (at_send, error) = refused.expect("a ring must be stopped");
         assert_eq!(at_send, PROMPT_RATE_LIMIT * 3);
         assert_eq!(error.code, "prompt_rate");
+    }
+
+    #[test]
+    fn a_conversation_on_outside_text_uses_only_what_its_task_needs() {
+        let _home = crate::store::temp_home();
+        let mut entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": "s1", "title": "Dates", "created": index::now(), "modified": index::now(), "projectPath": "/work/web", "cwd": "/work/web",
+            "tabs": [{"id": "ticket", "harness": "claude", "permissionMode": "auto", "created": index::now()}, {"id": "own", "harness": "claude", "permissionMode": "auto", "created": index::now()}],
+        })).unwrap();
+        crate::outside_work::mark(&mut entry.tabs[0], &crate::outside_work::Source::event("ticket"));
+        index::save(&[entry]).unwrap();
+        let caller = |tab: &str, placed: bool, shown: bool| Caller {
+            bot: None, name: String::new(), paused: false, access: crate::bots::BotAccess::Full, verified: false, session: None, resolved_entry: None,
+            placed: placed.then(|| crate::session::Placed { session: Some("s1".into()), tab: Some(tab.into()) }),
+            peer: None, gone: false, incomplete: false,
+            cap: shown.then(|| crate::hooks::TabCapability {
+                session_id: "s1".into(), tab_id: tab.into(), launch_id: "l1".into(), permission_mode: "auto".into(), bot_id: None, bot_access: None, orchestration_role: "standard".into(),
+            }),
+        };
+        let every: Vec<&str> = READ_ONLY_COMMANDS.iter().chain(BOT_SELF_SERVICE_COMMANDS).copied().chain([
+            "sessions.create", "send", "automations.create", "pipelines.start", "pipelines.review", "mcp.memory_write", "cloud.sessions.create", "machine.sessions.create", "browser.open", "projects.add",
+        ]).collect();
+        let itself = json!({"caller": {"session": "s1", "tab": "ticket"}});
+        for (placed, shown) in [(true, true), (true, false), (false, true)] {
+            let ticket = caller("ticket", placed, shown);
+            for command in &every {
+                assert_eq!(ticket.gate(command, &itself).is_ok(), OUTSIDE_WORK_COMMANDS.contains(command), "{command}, placed {placed}, shown {shown}");
+            }
+            for other in [json!({"caller": {"session": "s2", "tab": "ticket"}}), json!({"caller": {"session": "s1", "tab": "own"}})] {
+                assert!(ticket.gate("review.comments", &other).is_err(), "{other}");
+            }
+            for command in ["sessions.create", "send", "automations.create", "pipelines.start"] {
+                assert!(caller("own", placed, shown).gate(command, &json!({})).is_ok(), "{command} in a person's own conversation beside it");
+            }
+        }
+        assert!(caller("gone", true, true).gate("sessions.create", &json!({})).is_err());
+    }
+
+    /// Whether a person merges is the person's to say.
+    #[test]
+    fn a_tickets_own_agent_neither_merges_nor_switches_merging_on() {
+        let _home = crate::store::temp_home();
+        let mut entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": "s1", "title": "Dates", "created": index::now(), "modified": index::now(), "projectPath": "/work/web", "cwd": "/work/web",
+            "tabs": [{"id": "ticket", "harness": "claude", "permissionMode": "bypassPermissions", "created": index::now()}],
+        })).unwrap();
+        crate::outside_work::mark(&mut entry.tabs[0], &crate::outside_work::Source::event("ticket"));
+        index::save(&[entry]).unwrap();
+        let ticket = Caller {
+            bot: None, name: String::new(), paused: false, access: crate::bots::BotAccess::Full, verified: false, session: None, resolved_entry: None,
+            placed: Some(crate::session::Placed { session: Some("s1".into()), tab: Some("ticket".into()) }), peer: None, cap: None, gone: false, incomplete: false,
+        };
+        for (command, params) in [("pipelines.act", json!({"id": "p1", "action": "merge"})), ("pipelines.autoMerge", json!({"id": "p1", "on": true})), ("pipelines.resolveConflicts", json!({"id": "p1", "on": true}))] {
+            assert_eq!(ticket.gate(command, &params).unwrap_err().code, "forbidden", "{command}");
+        }
     }
 
     #[test]
@@ -9873,7 +10206,7 @@ mod tests {
         );
         assert_eq!(
             LINEAR_INTEGRATION_RECOVERY,
-            "Add an API key in TerminalX Settings → Integrations."
+            "Add an API key in TerminalX Settings → Connections."
         );
     }
 
@@ -10312,6 +10645,12 @@ mod tests {
 
         // 5. Scoped tab gates: restricted (plan) tab can read, cannot create; auto tab can create;
         //    orchestration worker cannot create.
+        let mut sessions = index::load().unwrap();
+        sessions.push(serde_json::from_value(json!({
+            "id": "s1", "projectPath": repo.path(), "cwd": repo.path(), "title": "Mine", "created": index::now(), "modified": index::now(),
+            "tabs": [{"id": "t1", "harness": "claude", "created": index::now()}],
+        })).unwrap());
+        index::save(&sessions).unwrap();
         let plan_cap = crate::hooks::TabCapability {
             session_id: "s1".into(),
             tab_id: "t1".into(),
@@ -10492,6 +10831,105 @@ mod tests {
             .unwrap();
         assert_eq!(deleted["deleted"], true);
         assert!(crate::store::automations::list().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_access_bot_can_archive_and_unarchive_other_sessions_and_stays_blocked_on_owner_walls() {
+        let marker = format!("63.{}", std::process::id());
+        let script = format!("/bin/sh -c 'sleep {marker}; true'");
+        let (_home, service, sink, _bot_id, chat, owners, pid) = bot_with_a_process(&script, &marker);
+
+        crate::hooks::TEST_CALLER_PID.with(|c| c.set(Some(pid)));
+
+        // Full-access bot can archive and unarchive another session end-to-end.
+        let archived = service
+            .execute("sessions.archive", json!({ "sessions": [owners.id] }), "bot-arch")
+            .unwrap();
+        assert_eq!(archived["sessions"][0]["archived"], true);
+        let restored = service
+            .execute("sessions.unarchive", json!({ "sessions": [owners.id] }), "bot-unarch")
+            .unwrap();
+        assert_eq!(restored["sessions"][0]["archived"], false);
+
+        // It still cannot archive its own active session while working in it.
+        assert_eq!(
+            service
+                .execute("sessions.archive", json!({ "sessions": [chat.id] }), "bot-self-arch")
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+
+        // Owner-only admin / approval / desktop quit / unguarded privileged RPCs
+        // stay forbidden even for full-access bots (default-deny).
+        for (cmd, params) in [
+            ("permissions.allow", json!({ "request": "req" })),
+            ("bots.resume", json!({ "bot": "atlas" })),
+            ("bots.delete", json!({ "bot": "atlas" })),
+            ("window.quit", json!({})),
+            ("computer.selfUi.authorize", json!({})),
+            ("computer.permissionsReset", json!({})),
+            ("local_vm.request", json!({ "method": "status", "params": {} })),
+            ("share.create", json!({ "session": owners.id })),
+            ("workstreams.portfolioManager.set", json!({ "enabled": true })),
+            ("browser.cookie.get", json!({})),
+            ("browser.storage.get", json!({})),
+            ("browser.clipboard.read", json!({})),
+            ("automations.create", json!({ "name": "x" })),
+            ("pipelines.start", json!({ "session": owners.id })),
+            ("send", json!({ "target": owners.id, "text": "escape to owner session" })),
+            ("sessions.create", json!({ "quick": true, "agent": "claude", "noParent": true, "prompt": "escape bot identity" })),
+            ("sessions.create", json!({ "quick": true, "agent": "claude", "parent": owners.id, "prompt": "escape bot identity" })),
+        ] {
+            assert_eq!(
+                service.execute(cmd, params, "bot-wall").unwrap_err().code,
+                "forbidden",
+                "full-access bot must still be refused `{cmd}`"
+            );
+        }
+
+        // Cross-bot `send` (even in the same org) and cross-org `sessions.stop` (`childrenOf`)
+        // or legacy None-org bot chats are strictly refused.
+        let peer_bot = crate::bots::chat::hire(sink.as_ref(), "watcher", "Argus").unwrap();
+        let peer_chat = crate::bots::chat::home_chat(sink.as_ref(), &peer_bot.id).unwrap();
+        assert_eq!(
+            service
+                .execute("send", json!({ "target": peer_chat.id, "text": "bypass handoff" }), "bot-cross")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "full-access bot must not send raw prompts to another bot's session"
+        );
+        // Strip org on peer chat to simulate legacy None-org bot session: must not match caller org.
+        let mut legacy_peer = peer_chat.clone();
+        legacy_peer.unknown.insert("bot".into(), json!({"id": peer_bot.id, "home": true}));
+        index::update(|all| {
+            if let Some(slot) = all.iter_mut().find(|s| s.id == legacy_peer.id) {
+                *slot = legacy_peer.clone();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            service
+                .execute("sessions.stop", json!({ "childrenOf": legacy_peer.id }), "bot-stop-legacy")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "sessions.stop must check childrenOf and reject legacy None-org cross-bot targets"
+        );
+        assert_eq!(
+            service
+                .execute("sessions.archive", json!({ "sessions": [legacy_peer.id] }), "bot-arch-legacy")
+                .unwrap_err()
+                .code,
+            "forbidden",
+            "sessions.archive must reject legacy None-org cross-bot targets"
+        );
+
+        crate::hooks::TEST_CALLER_PID.with(|c| c.set(None));
+        service.manager.terminals().kill(&chat.tabs[0].pane_id());
     }
 }
 

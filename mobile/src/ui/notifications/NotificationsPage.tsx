@@ -24,6 +24,7 @@ import { Button, Card, Screen, SectionTitle } from "../primitives";
 import { useTheme, type Palette } from "../theme";
 import { ChoiceSheet, type Choice } from "./ChoiceSheet";
 import { QUARTER_HOURS, quietSpan, timeOfDay } from "./time";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 /** The phone’s own settings, by the name its system gives them. */
 const SYSTEM_SETTINGS = () => Platform.OS === "ios" ? "iOS Settings" : "Settings";
@@ -105,7 +106,7 @@ export function NotificationsPage() {
       </View>
     </Card> : <>
       <Card><Row label="Allow notifications" first><Toggle label="Allow notifications" value={settings.allow} onChange={(on) => void allow(on)} /></Row></Card>
-      <Text style={[styles.note, { color: palette.faint }]}>{app.session ? DELIVERY_NOTE : SIGNED_OUT_DELIVERY_NOTE}</Text>
+      <Text style={[styles.note, { color: palette.muted }]}>{app.session ? DELIVERY_NOTE : SIGNED_OUT_DELIVERY_NOTE}</Text>
     </>}
 
     <View style={dimmed && styles.dimmed} pointerEvents={iosOff ? "none" : "auto"}>
@@ -177,23 +178,23 @@ function ValueRow({ label, value, disabled, first, onPress }: { label: string; v
   const { palette } = useTheme();
   return <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, styles.choiceRow, !first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border }, pressed && { backgroundColor: palette.selected }]}>
     <Text style={[styles.label, styles.flex, { color: palette.ink }]}>{label}</Text>
-    <Text style={[styles.value, { color: palette.muted }]}>{value}</Text>
+    <Text numberOfLines={1} style={[styles.value, { color: palette.muted }]}>{value}</Text>
     <ChevronRight size={18} color={palette.faint} />
   </Pressable>;
 }
 
 function Toggle({ label, value, disabled, onChange }: { label: string; value: boolean; disabled?: boolean; onChange(on: boolean): void }) {
   const { palette } = useTheme();
-  return <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: palette.accent }} />;
+  return <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} {...switchColors(palette, value)} />;
 }
 
 // 22.07's sizes: 56 pt rows of 16 pt words with a 20 pt mark, 48 pt rows for a choice or a value.
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
+  flex: { flex: 1, minWidth: 0 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   choiceRow: { minHeight: 48 },
   label: { fontSize: 16 },
-  value: { fontSize: 15 },
+  value: { fontSize: 15, flexShrink: 1 },
   detail: { fontSize: 13, lineHeight: 18 },
   note: { fontSize: 12, lineHeight: 17, paddingHorizontal: 4, marginTop: 8 },
   notice: { padding: 14, borderRadius: 14, flexDirection: "row", alignItems: "flex-start", gap: 10 },

@@ -36,14 +36,12 @@
   // `f.queue`: the runtime holds messages sent while the agent works, and they can be paused (`follow-ups/2`). A Stop
   // keeps them paused when it is asked to; `"drops"`: an older runtime, whose Stop drops them and says which.
   if (f.queue) {
-    capabilities.push("follow-ups/1", "follow-ups/2");
+    // `session/3`: the composer's button interrupts the turn, which leaves the queue as it is; Stop is in the session's menu.
+    capabilities.push("session/3", "follow-ups/1", "follow-ups/2");
     workspace.workspace.agentCommandKinds = ["send", "steer", "stop", "permission-decision", "follow-up"];
   }
   let held = [];
   let paused = false;
-  // `f.otherSwarm`: another session of the workspace runs a swarm; this one has none.
-  if (f.otherSwarm) capabilities.push("swarm/1");
-  const otherSwarm = { swarmId: "swarm-s2", title: "Billing page", goal: "Rewrite the billing page", rootDir: "/w", sessionId: "s2" };
   if (f.manualStatus) {
     session.manualStatus = f.manualStatus;
     capabilities.push("session-status/1");
@@ -144,11 +142,10 @@
         return ok({ sessionId: SESSION });
       case "session.list":
         return ok({ sessions: [session] });
-      case "swarm.list":
-        return ok({ swarms: params.sessionId === SESSION ? [] : [otherSwarm] });
-      case "swarm.getSnapshot":
-        return ok({ snapshot: { ...otherSwarm, threads: [], messages: [], tasks: [], lastReadSeq: 0, createdAt: at, updatedAt: at,
-          workers: ["billing-api", "billing-ui"].map((name, i) => ({ id: `w-${i}`, name, state: "working", model: "claude", role: "worker", sessionId: "s2", tabId: `s2-t${i}` })) } });
+      case "session.interrupt":
+        if (!f.queue) return { id: frame.id, ok: false, error: { code: "method_not_found", message: frame.method } };
+        setTimeout(() => window.__PW_RUNTIME__.finish("aborted"), 0);
+        return ok({ interrupted: true });
       case "session.update":
         if (authority !== "manage" || !capabilities.includes("session-status/1") || params.sessionId !== SESSION) return { id: frame.id, ok: false, error: { code: "forbidden", message: "Status update refused" } };
         session.manualStatus = params.manualStatus;
@@ -309,8 +306,8 @@
     /** What the runtime holds until the turn ends (`f.queue`). */
     queue: () => ({ held: held.map((message) => message.text), paused, status }),
     /** The running turn ends, and the next held message goes unless the queue is paused. */
-    finish() {
-      push({ type: "turn_completed", status: "ok", authFailed: false, durationMs: 1200 });
+    finish(ended = "ok") {
+      push({ type: "turn_completed", status: ended, authFailed: false, durationMs: 1200 });
       setStatus("idle");
       setTimeout(() => this.sendNext(), 0);
     },

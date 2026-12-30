@@ -474,6 +474,18 @@ jobs:
           restore-keys: |
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
             ci-v7-linux-rust-tests-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      # One rustc compiles the whole library with its tests and needs about
+      # 15 GB, on a runner with 16 GB and 3 GB of swap. Without more it is
+      # killed or runs into the time limit, and the library's tests are skipped.
+      # Neither fewer build jobs nor a build without incremental lowers that.
+      - name: Add swap for the compiler
+        run: |
+          sudo fallocate -l 12G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          df -h /
       - name: Archive the library's test binary
         id: build
         working-directory: src-tauri
@@ -820,6 +832,8 @@ jobs:
         run: ../target/debug/terminalx-serve --data-dir "$RUNNER_TEMP/serve" --project-root "$GITHUB_WORKSPACE" --runtime-kind cloud-workspace --self-test
       - name: Self-test under the cloud workspace unit's sandbox (ProtectHome, own user)
         run: bash scripts/remote-runtime/cloud-unit-self-test.sh src-tauri/target/debug/terminalx-serve
+      - name: A server nobody uses leaves the processor alone
+        run: bash scripts/remote-runtime/idle-processor-time.sh src-tauri/target/debug/terminalx-serve
       - name: Leave this crate's own output out of the cache
         id: clean
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !endsWith(steps.cargo-cache.outputs.cache-matched-key, hashFiles('src-tauri/Cargo.lock')) }}

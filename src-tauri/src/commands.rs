@@ -859,6 +859,301 @@ fn field_prompt(_title: &str, _text: &str, _placeholder: &str, _secure: bool) ->
     Err(ProviderPromptError::Unavailable)
 }
 
+// ------------------------------------------------- Grok Build Cloud Agents
+
+#[tauri::command]
+pub async fn grok_build_providers(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_providers(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_provider(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_provider(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_connect(
+    app: AppHandle,
+    org_id: Option<String>,
+    disclosure: crate::grok_build::GrokBuildDisclosureInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    crate::grok_build::validate_disclosure(&disclosure)?;
+    static PROMPT_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = PROMPT_GUARD
+        .try_lock()
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_operation_in_progress"))?;
+    let service = state.grok_build.clone();
+    let authorization = tauri::async_runtime::spawn_blocking(move || service.authorize_connect(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))??;
+    let organization = dialog_name(
+        state.account.organization_name(&authorization.context.organization_id),
+        &authorization.context.organization_id,
+    );
+    let text = format!(
+        "Paste a Grok Build Cloud Agents API key for {organization}. It is sent directly to TerminalX's encrypted organization store and never exposed to the webview."
+    );
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = sender.send(field_prompt("Connect Grok Build", &text, "Grok Build Cloud Agents API key", true));
+    })
+    .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?;
+    let prompt_result = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?
+        .map_err(|_| crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"))?;
+    let credential = prompt_result.map_err(|error| match error {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        ProviderPromptError::Cancelled => crate::grok_build::GrokBuildError::local("cloud_provider_entry_cancelled"),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        ProviderPromptError::Empty => crate::grok_build::GrokBuildError::local("cloud_provider_credential_invalid"),
+        ProviderPromptError::Unavailable => crate::grok_build::GrokBuildError::local("cloud_provider_secure_input_unavailable"),
+    })?;
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.connect_authorized(authorization, credential, disclosure))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_revalidate(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.revalidate(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_disconnect(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildProviderSummary, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.disconnect(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_models(
+    org_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildModelsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_models(org_id.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_environments(
+    org_id: Option<String>,
+    repository: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildEnvironmentsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_environments(org_id.as_deref(), repository.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_ensure_environment(
+    org_id: Option<String>,
+    input: crate::grok_build::GrokBuildEnsureEnvironmentInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildEnsureEnvironmentResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.ensure_environment(org_id.as_deref(), input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_launch_agent(
+    org_id: Option<String>,
+    idempotency_key: String,
+    input: crate::grok_build::GrokBuildLaunchInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildLaunchResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.launch_agent(org_id.as_deref(), &idempotency_key, input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(true))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_agents(
+    org_id: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildAgentsListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_agents(org_id.as_deref(), limit, cursor.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_get_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildAgentDetailResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_send_follow_up(
+    org_id: Option<String>,
+    agent_id: String,
+    input: crate::grok_build::GrokBuildFollowUpInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildFollowUpResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.send_follow_up(org_id.as_deref(), &agent_id, input))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_runs(
+    org_id: Option<String>,
+    agent_id: String,
+    cursor: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildRunsListResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_runs(org_id.as_deref(), &agent_id, cursor.as_deref()))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_get_run(
+    org_id: Option<String>,
+    agent_id: String,
+    run_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildRunDetailResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.get_run(org_id.as_deref(), &agent_id, &run_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_cancel_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildCancelResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.cancel_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_archive_agent(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArchiveResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.archive_agent(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_list_artifacts(
+    org_id: Option<String>,
+    agent_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArtifactsResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.list_artifacts(org_id.as_deref(), &agent_id))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_download_artifact(
+    org_id: Option<String>,
+    agent_id: String,
+    path: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::grok_build::GrokBuildArtifactDownloadResponse, crate::grok_build::GrokBuildError> {
+    let service = state.grok_build.clone();
+    tauri::async_runtime::spawn_blocking(move || service.download_artifact(org_id.as_deref(), &agent_id, &path))
+        .await
+        .map_err(|_| crate::grok_build::GrokBuildError::task_failed(false))?
+}
+
+#[tauri::command]
+pub async fn grok_build_stream_start(
+    app: AppHandle,
+    org_id: Option<String>,
+    agent_id: String,
+    run_id: String,
+    last_event_id: Option<String>,
+    stream_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<String, crate::grok_build::GrokBuildError> {
+    let stream_id = match stream_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(client_id) => crate::grok_build::validate_header_value(client_id)?.to_string(),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    let returned_id = stream_id.clone();
+    // Register cancellation handle synchronously before spawning so an
+    // immediate `grok_build_stream_stop` cannot race with thread startup.
+    let handle = state.grok_build.register_stream(stream_id);
+    let service = state.grok_build.clone();
+    std::thread::spawn(move || {
+        let _ = service.stream_run(
+            org_id.as_deref(),
+            &agent_id,
+            &run_id,
+            last_event_id.as_deref(),
+            handle,
+            |payload| {
+                let _ = app.emit(crate::grok_build::STREAM_EVENT, payload);
+            },
+        );
+    });
+    Ok(returned_id)
+}
+
+#[tauri::command]
+pub async fn grok_build_stream_stop(
+    stream_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), crate::grok_build::GrokBuildError> {
+    state.grok_build.stop_stream(&stream_id);
+    Ok(())
+}
+
 // ------------------------------------------------- agent logins (PRO-79)
 
 /// Where a login to store comes from. Either way it is collected here, in
@@ -2305,6 +2600,29 @@ pub async fn cloud_schedules_pause_all(
     cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedules_pause_all(org_id.as_deref()))
 }
 
+/// Stop one ticket's run of a cloud automation.
+#[tauri::command]
+pub async fn cloud_schedule_run_stop(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_stop(&org_id, &schedule_id, &run_id))
+}
+
+/// Start a queued ticket's run now. It starts billed compute, which the person confirmed.
+#[tauri::command]
+pub async fn cloud_schedule_run_start_now(
+    org_id: String,
+    schedule_id: String,
+    run_id: String,
+    confirm_provider_spend: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<crate::cloud_workspaces::CloudScheduleRun, crate::cloud_workspaces::CloudWorkspaceClientError> {
+    cloud_command!(state, crate::cloud_workspaces::RequestRisk::Mutation, move |service: std::sync::Arc<crate::cloud_workspaces::CloudWorkspaceService>| service.schedule_run_start_now(&org_id, &schedule_id, &run_id, confirm_provider_spend))
+}
+
 /// Switch who may see a cloud workspace: `organization` so it can be shared,
 /// `private` to hide it again (the server revokes every share with it).
 #[tauri::command]
@@ -2954,6 +3272,13 @@ pub async fn automation_delete(window: tauri::WebviewWindow, state: State<'_, Ap
     require_main_window(&window)?;
     let sessions = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || sessions.delete_automation(&id).map_err(err)).await.map_err(err)?
+}
+
+/// What this computer still needs before the automation can be switched on.
+#[tauri::command]
+pub async fn automation_readiness(state: State<'_, AppState>, input: crate::automations::AutomationInput) -> CmdResult<serde_json::Value> {
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.automation_readiness(input).map_err(err)).await.map_err(err)?
 }
 
 /// The editor's Try it for an automation's first check (PRO-484). The owner
@@ -3883,10 +4208,35 @@ pub async fn check_agent_readiness(harness: String) -> CmdResult<harness::readin
     .map_err(err)
 }
 
-/// The latest published release of an agent's CLI, or `None` when it cannot be told (PRO-377).
+/// The installed agents whose latest release is known, and how each that is
+/// behind is updated. `fresh` asks for the releases again.
 #[tauri::command]
-pub async fn agent_latest_version(harness: String) -> CmdResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || harness::readiness::latest_version(&harness)).await.map_err(err)
+pub async fn agent_updates_check(fresh: bool) -> CmdResult<Vec<harness::updates::AgentRelease>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if fresh {
+            crate::binpath::recheck_missing();
+        }
+        harness::updates::check(fresh)
+    })
+    .await
+    .map_err(err)
+}
+
+/// The last line an agent's updater printed, as `{harness, line}`.
+const AGENT_UPDATE_PROGRESS_EVENT: &str = "agent_update_progress";
+
+/// Update an agent's CLI the way it was installed. Answers when it has ended.
+#[tauri::command]
+pub async fn agent_update_run(window: tauri::WebviewWindow, harness: String) -> CmdResult<harness::updates::Outcome> {
+    require_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        harness::updates::run(&harness, |line| {
+            let _ = window.emit(AGENT_UPDATE_PROGRESS_EVENT, serde_json::json!({ "harness": harness, "line": line }));
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 // ------------------------------------------------------------------ skills
@@ -4228,6 +4578,18 @@ pub async fn load_tab_events(state: State<'_, AppState>, session_id: String, tab
 }
 
 #[tauri::command]
+pub async fn load_tab_events_tail(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    before: Option<u64>,
+    limit: Option<usize>,
+) -> CmdResult<crate::session::EventsTailPage> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.load_events_tail(&session_id, &tab_id, before, limit).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn session_share_create(state: State<'_, AppState>, session_id: String, settings: crate::local_sharing::LinkSettings, direct_only: bool) -> CmdResult<serde_json::Value> {
     state.pairing.create_share(session_id, settings, direct_only).await.map_err(err)
 }
@@ -4561,9 +4923,9 @@ pub async fn tab_status(state: State<'_, AppState>, session_id: String, tab_id: 
     tauri::async_runtime::spawn_blocking(move || m.status_of(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
-/// The picker's list. Claude and Codex depend on the signed-in account and
-/// on the CLI installed here, so both are read from their CLIs and cached; the
-/// rest is static. `refresh` is what the picker sends when it opens, so a
+/// The picker's list. Claude, Codex and Antigravity depend on the signed-in
+/// account and on the CLI installed here, so they are read from their CLIs and
+/// cached; the rest is static. `refresh` is what the picker sends when it opens, so a
 /// model added (or retired) mid-session shows up without a restart. Ordering
 /// and the hidden-harness filter both live in `models::offered`.
 #[tauri::command]
@@ -4573,7 +4935,9 @@ pub async fn list_models(state: State<'_, AppState>, refresh: Option<bool>) -> C
     // Each asks its own CLI; neither waits on the other.
     let claude = tauri::async_runtime::spawn_blocking(move || crate::harness::claude::models::get(refresh));
     let codex = tauri::async_runtime::spawn_blocking(move || cache.get(refresh));
+    let antigravity = tauri::async_runtime::spawn_blocking(crate::structured_chat::acp::read_for_pickers);
     let (claude, codex) = (claude.await.map_err(err)?, codex.await.map_err(err)?);
+    antigravity.await.map_err(err)?;
     // Reads settings and OpenCode's files (whose key file is retried while
     // OpenCode rewrites it), so off the async workers too.
     tauri::async_runtime::spawn_blocking(move || crate::models::offered(claude, codex)).await.map_err(err)
@@ -5008,7 +5372,7 @@ pub async fn git_add_remote(window: tauri::WebviewWindow, cwd: String, url: Stri
     tauri::async_runtime::spawn_blocking(move || git::add_remote(Path::new(&cwd), &url).map_err(err)).await.map_err(err)?
 }
 
-/// The GitLab CLI's sign-in, for Settings → Integrations while
+/// The GitLab CLI's sign-in, for Settings → Connections while
 /// Settings → Experimental → GitLab is on.
 #[tauri::command]
 pub async fn glab_connection_status() -> CmdResult<crate::github::ConnectionStatus> {
@@ -5770,8 +6134,8 @@ pub async fn cloud_control_set_setting(app: tauri::AppHandle, enabled: bool) -> 
     if enabled && !crate::cloud_control::enabled() {
         let answer = cloud_control_question(
             app,
-            "Let agents in local sessions control cloud workspaces?".to_string(),
-            "Agents in local sessions will be able to list your organizations' cloud workspaces, read conversations, send messages, launch sessions, and resume or create workspaces within your permissions. This authorizes billed compute without another confirmation. Agents can stop and resume workspaces without asking again. Stopping still requires the caller to acknowledge that running agent turns end.".to_string(),
+            "Let agents in local sessions control cloud VMs?".to_string(),
+            "Agents in local sessions will be able to list your organizations' cloud VMs, read conversations, send messages, launch sessions, and wake or create VMs within your permissions. This authorizes billed compute without another confirmation. Agents can stop and wake VMs without asking again. Stopping still requires the caller to acknowledge that running agent turns end.".to_string(),
             "Turn on".to_string(),
         )
         .await;
@@ -5815,7 +6179,7 @@ pub async fn team_artifacts_publish_set_setting(app: tauri::AppHandle, enabled: 
 #[tauri::command]
 pub async fn cloud_control_confirm(app: tauri::AppHandle, what: String, ok_label: String) -> String {
     let message = format!("A terminalx command (run by you or by an agent in a local session) asks to {what}");
-    cloud_control_question(app, "Cloud workspace request".to_string(), message, ok_label).await.wire()
+    cloud_control_question(app, "Cloud VM request".to_string(), message, ok_label).await.wire()
 }
 
 /// One native question, one at a time.
@@ -5899,7 +6263,7 @@ const CLOUD_CONTROL_CLOSE: &str = "Close";
 ///
 /// With two buttons the agree label would have to take the cancel slot, and
 /// every dismissal would come back as agreement.
-fn cloud_control_buttons(agree: &str) -> tauri_plugin_dialog::MessageDialogButtons {
+pub(crate) fn cloud_control_buttons(agree: &str) -> tauri_plugin_dialog::MessageDialogButtons {
     tauri_plugin_dialog::MessageDialogButtons::YesNoCancelCustom(CLOUD_CONTROL_REFUSE.to_string(), agree.to_string(), CLOUD_CONTROL_CLOSE.to_string())
 }
 
@@ -5910,7 +6274,7 @@ fn cloud_control_review_buttons(toggle: &str, agree: &str) -> tauri_plugin_dialo
 }
 
 /// Whether the dialog's result is the explicit agree button, and nothing else.
-fn cloud_control_agreed(pressed: &tauri_plugin_dialog::MessageDialogResult, agree: &str) -> bool {
+pub(crate) fn cloud_control_agreed(pressed: &tauri_plugin_dialog::MessageDialogResult, agree: &str) -> bool {
     matches!(pressed, tauri_plugin_dialog::MessageDialogResult::Custom(label)
         if label == agree && label != CLOUD_CONTROL_REFUSE && label != CLOUD_CONTROL_CLOSE)
 }
@@ -6372,6 +6736,19 @@ pub async fn issue_set_description(project_path: String, provider: crate::issue_
 #[tauri::command]
 pub async fn issue_create(project_path: String, provider: crate::issue_ops::Provider, input: crate::issue_ops::IssueCreate) -> IssueOpResult<crate::issue_ops::IssueDetails> {
     issue_op(project_path, provider, move |target| crate::issue_ops::create(target, &input)).await
+}
+
+/// Make sure a repository has these labels, with this computer's own `gh`:
+/// also for a project on another machine, whose folder is not here.
+#[tauri::command]
+pub async fn issue_labels_ensure(project_path: String, repo: String, labels: Vec<String>) -> IssueOpResult<()> {
+    github_work(move || {
+        let path = Path::new(&project_path);
+        let cwd = if path.is_dir() { path.to_path_buf() } else { std::env::temp_dir() };
+        crate::issue_ops::github::ensure_labels(&cwd, &repo, &labels)
+    })
+    .await
+    .map_err(|_| crate::issue_ops::IssueOpError::new(crate::issue_ops::IssueOpErrorKind::Other, crate::issue_ops::Provider::Github))?
 }
 
 /// The project's Markdown issue templates (`.github/ISSUE_TEMPLATE/*.md`), from its checkout or cloud repository.
@@ -8350,6 +8727,17 @@ pub fn work_claims_set_cloud(sessions: Vec<crate::work_claims::claims::CloudSess
     state.work_claims.set_cloud(sessions);
 }
 
+/// Take a GitHub ticket for this computer before a session starts on it by
+/// hand. Answers who has it when that is somebody else, and in what words;
+/// nothing else keeps the person from starting.
+#[tauri::command]
+pub async fn ticket_claim_take(issue: index::IssueRef, state: tauri::State<'_, crate::AppState>) -> CmdResult<Option<String>> {
+    let account = state.account.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::automations::ticket_claims::take_by_hand(account.as_ref(), &issue, chrono::Utc::now()).map(|holder| holder.words()))
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 pub async fn work_status_settings() -> CmdResult<crate::store::settings::WorkStatusSettings> {
     tauri::async_runtime::spawn_blocking(|| store::settings::load().work_status)
@@ -9105,18 +9493,9 @@ pub async fn structured_chat_discover_models(
 ) -> CmdResult<Vec<crate::structured_chat::provider::DiscoveredModel>> {
     tauri::async_runtime::spawn_blocking(move || {
         let kind = crate::structured_chat::provider::ProviderKind::from_harness(&harness);
-        let auth_cfg = if kind == crate::structured_chat::provider::ProviderKind::Antigravity {
-            Some(crate::agent_accounts::antigravity_login::load_auth_config(
-                account_key.as_deref().unwrap_or("local"),
-            ))
-        } else {
-            None
-        };
         crate::structured_chat::acp::discover_acp_models(
             &kind,
             account_key.as_deref(),
-            auth_cfg.as_ref().map(|c| c.auth_method.as_str()),
-            None,
             force_refresh.unwrap_or(false),
         )
         .map_err(err)
@@ -9295,7 +9674,7 @@ pub async fn acp_registry_list(
 // ---------------------------------------------------------------- bots (PRO-466)
 
 // The runtime owns the bots' store and announces each change (`bots_changed`).
-// With Settings → Experimental → Bots off it refuses every one of these.
+// With Settings → Bots off it refuses every one of these.
 
 async fn bots_call<T: serde::de::DeserializeOwned + Send + 'static>(state: State<'_, AppState>, operation: &'static str, params: serde_json::Value) -> CmdResult<T> {
     // Through the window's own path: what gives a bot more carries its proof (PRO-468).
@@ -9679,7 +10058,7 @@ pub async fn bot_quiet_hours(state: State<'_, AppState>, id: String, quiet_hours
 
 // ---------------------------------------------------------------- orchestration runs (PRO-274)
 
-/// Settings → Orchestrator: the app-wide values and each project's own.
+/// Settings → Runs: the app-wide values and each project's own.
 #[tauri::command]
 pub async fn orchestrator_settings() -> CmdResult<crate::store::settings::OrchestratorSettings> {
     tauri::async_runtime::spawn_blocking(|| store::settings::load().orchestrator)

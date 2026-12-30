@@ -24,7 +24,7 @@ const SVG_MOST = 2 * 1024 * 1024;
 export function ChatMedia({ paths, context }: { paths: string[]; context: ChatLinkContext }) {
   if (!paths.length) return null;
   return (
-    <div className="mt-2 flex flex-col items-start gap-2" data-testid="chat-media">
+    <div className="mt-2 flex flex-col items-start gap-2 empty:hidden" data-testid="chat-media">
       {paths.map((path) => <MediaItem key={path} path={path} context={context} />)}
     </div>
   );
@@ -131,7 +131,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
               <button
                 type="button"
                 onClick={openInSidePanel}
-                aria-label={`Open ${name} in Right Sidebar`}
+                aria-label={`Open ${name} in right panel`}
                 className="max-w-full truncate text-left transition-colors hover:text-foreground hover:underline"
               >
                 {name}
@@ -141,7 +141,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
         </figure>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={openInSidePanel}>Open in Right Sidebar</ContextMenuItem>
+        <ContextMenuItem onSelect={openInSidePanel}>Open in right panel</ContextMenuItem>
         {localPath && (
           <>
             {!isBlockedExternalPath(localPath) && (

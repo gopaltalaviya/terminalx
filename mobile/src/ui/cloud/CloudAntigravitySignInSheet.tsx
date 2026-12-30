@@ -8,7 +8,7 @@ import { Notice } from "@mobile/ui/Notice";
 import { Button } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { TextField, type TextFieldHandle } from "@mobile/ui/TextField";
-import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
+import { keyboardAvoidingBehavior, useKeyboardShown } from "@mobile/ui/keyboard";
 import { useTheme } from "@mobile/ui/theme";
 
 export interface AntigravityWorkspaceRpc {
@@ -31,7 +31,7 @@ const MAX_START_WAIT_MS = 20_000;
 
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return "Could not reach this workspace. Try again in a moment.";
+  return "Could not reach this VM. Try again in a moment.";
 }
 
 /**
@@ -47,6 +47,7 @@ export function CloudAntigravitySignInSheet({
 }: CloudAntigravitySignInSheetProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboardShown = useKeyboardShown();
   const field = useRef<TextFieldHandle>(null);
 
   const [loading, setLoading] = useState(false);
@@ -224,7 +225,7 @@ export function CloudAntigravitySignInSheet({
   const cliAvailable = status?.cliAvailable ?? true;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="Close Antigravity sign-in" />
         <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.sheetWrap}>
@@ -235,14 +236,14 @@ export function CloudAntigravitySignInSheet({
               {
                 backgroundColor: palette.page,
                 borderColor: palette.border,
-                paddingBottom: Math.max(insets.bottom, 16),
+                paddingBottom: keyboardShown ? 12 : Math.max(insets.bottom, 16),
               },
             ]}
           >
             <View style={[styles.header, { borderBottomColor: palette.border }]}>
               <View style={styles.headerTitleWrap}>
                 <Sparkles size={18} color={palette.accent} />
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={[styles.title, { color: palette.ink }]} numberOfLines={1}>
                     Antigravity sign-in
                   </Text>
@@ -256,16 +257,16 @@ export function CloudAntigravitySignInSheet({
               </Pressable>
             </View>
 
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+            <ScrollView style={styles.bodyScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
               {loading && !status ? (
                 <View style={styles.center}>
                   <Spinner size={20} color={palette.accent} />
-                  <Text style={[styles.detail, { color: palette.muted }]}>Checking Antigravity on this workspace…</Text>
+                  <Text style={[styles.detail, { color: palette.muted }]}>Checking Antigravity on this VM…</Text>
                 </View>
               ) : !cliAvailable ? (
                 <Notice
                   tone="warning"
-                  text="Antigravity CLI (agy) is not installed on this workspace yet."
+                  text="Antigravity CLI (agy) is not installed on this VM yet."
                   testID="antigravity-cli-missing"
                 />
               ) : phase === "starting" ? (
@@ -297,7 +298,7 @@ export function CloudAntigravitySignInSheet({
                     paste
                     disabled={submitting || canceling}
                     mono
-                    helper="Sent directly to agy acp --login inside this workspace."
+                    helper="Sent directly to agy acp --login inside this VM."
                     onFilledChange={(value) => {
                       setFilled(value);
                       if (value) setError(null);
@@ -322,7 +323,7 @@ export function CloudAntigravitySignInSheet({
                 </View>
               ) : (
                 <Text style={[styles.detail, { color: palette.muted }]}>
-                  Sign in with your Google subscription directly on {workspaceName} using its own Antigravity CLI (agy acp --login). Credentials stay inside this workspace.
+                  Sign in with your Google subscription directly on {workspaceName} using its own Antigravity CLI (agy acp --login). Credentials stay inside this VM.
                 </Text>
               )}
 
@@ -383,14 +384,15 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.45)" },
   scrim: { flex: 1 },
   sheetWrap: { maxHeight: "88%" },
-  sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  sheet: { maxHeight: "100%", flexShrink: 1, borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, gap: 12 },
-  headerTitleWrap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
+  headerTitleWrap: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   title: { fontSize: 16, fontWeight: "600" },
   subtitle: { fontSize: 12, lineHeight: 16 },
+  bodyScroll: { flexGrow: 0, flexShrink: 1 },
   body: { padding: 16, gap: 14 },
   center: { alignItems: "center", gap: 8, paddingVertical: 20, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 16, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 14, lineHeight: 20, textAlign: "center" },
+  detail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
   footer: { paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth },
 });

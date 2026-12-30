@@ -1,34 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft,
   ArrowLeftRight,
-  ArrowRight,
   CalendarClock,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Circle,
-  CircleAlert,
   Github,
   Hash,
   Home,
   MessageSquare,
+  MessageSquarePlus,
   Pause,
   Play,
-  Plus,
   Send,
   SquareKanban,
   X,
 } from "@/icons";
 import { BotDuties } from "@/components/bots/BotDuties";
-import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { Notice, StateWord } from "@/components/ui/page";
+import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { BotRoleMemory } from "@/components/bots/BotRoleMemory";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { HEADER_ICON_BUTTON } from "@/components/layout/HeaderChrome";
+import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { WindowControls } from "@/components/layout/WindowControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { SessionView } from "@/components/session/SessionView";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { PanelToggleButton } from "@/components/ui/PanelToggleButton";
@@ -40,42 +37,47 @@ import { unscaledTitlebarInset } from "@/lib/appZoom";
 import {
   botChats,
   botDoing,
+  botOf,
   botPlaces,
   botSessionSource,
   openHomeChat,
   startBotChat,
-  type BotPlace,
   type BotSessionSource,
 } from "@/lib/botChats";
 import {
   answerBotItem,
+  entryAsks,
   needsYouCount,
   needsYouOf,
   needsYouTrouble,
   questionKey,
   tookOpening,
+  useBotItems,
   useNeedsYou,
   useNeedsYouError,
   useOpeningItem,
 } from "@/lib/botItems";
 import { heldLine, pausedBySentence, usePauseHeld } from "@/lib/botPause";
-import { dismissResume, resumeBot, useBotStore } from "@/lib/bots";
+import { dismissResume, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
 import { clearBotInspectorRequest, showBotsTeam, useBotInspectorRequest, type BotInspectorTab } from "@/lib/botsPage";
+import { runQuestionsIn } from "@/lib/botRuns";
 import { cn } from "@/lib/cn";
-import { goBack, goForward, useNavigationHistory } from "@/lib/navigationHistory";
-import { selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { appendToDraftAndFocus } from "@/lib/drafts";
+import { restartRequired } from "@/lib/machines";
+import { showBotPanel } from "@/lib/panelTab";
+import { openBot, openTarget, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { checkForUpdate } from "@/lib/updates";
 import type { Bot } from "@/types/bots";
 import type { NeedsYouEntry } from "@/types/botItems";
 import type { SessionEntry } from "@/types/session";
 import { BotAvatar } from "./BotAvatar";
 import { BotMascotAvatar } from "./BotMascotAvatar";
-import { botChatTitle } from "./BotChatRow";
 import { HandoffStrip, TeamBriefEditor } from "./BotHandoffs";
 import { BotInspectorPanel, startedRows, type InspectorDrawer } from "./BotInspectorPanel";
 import { BotItemPage } from "./BotItemPage";
 import { BotMenu } from "./BotMenu";
 import { RunPlanCards } from "./BotRuns";
-import { BotDetailSettings } from "@/components/settings/BotDetailSettings";
+import { BotDetailSettings, type BotSettingsPart } from "@/components/settings/BotDetailSettings";
 import { waited } from "./NeedsYou";
 
 export { startedRows };
@@ -91,11 +93,31 @@ const SOURCE_META: Record<BotSessionSource, { label: string; icon: typeof Home }
   chat: { label: "Chat", icon: MessageSquare },
 };
 
+/** How long a read may take before the page says so and offers to ask again. */
+const SLOW_MS = 8_000;
+
+/** Whether `waiting` has gone on for long. A new `round` starts the wait over. */
+function useSlow(waiting: boolean, round: number | string): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [waiting, round]);
+  return slow;
+}
+
+/** What failed, with the way to do it again when there is one. */
+interface Failure { message: string; retry?: () => void }
+
+/** The class of the main slot, as any session's view has it. */
+const MAIN = "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip";
+
 /**
- * Chat-First Bot Workspace (SuperDesign 45.01–45.03 & 45.05):
- * slim single-row header (`← Bots`, BotAvatar, name / session title + source pill, subtle mono metadata,
- * `+ New chat`, `Pause/Resume`, `BotMenu`, `Inspector` toggle), full-bleed chat canvas with collapsible
- * top `Needs you` bar, and toggleable 312px contextual Right Inspector (`Work` · `Duties` · `Setup`).
+ * One bot, on one of its chats. The chat is drawn by the ordinary session view, with its header, right panel, terminal
+ * and shortcuts; the bot adds its name and New chat to that header, what needs the person above the chat, and the
+ * panel's Bot tab. The sessions a bot started are not shown here: each opens as itself.
  */
 export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarInset }: {
   botId: string;
@@ -108,228 +130,214 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const bots = useBotStore();
   const store = useSessionStore();
   const bot = bots.bots.find((value) => value.id === botId) ?? null;
-  const { chats, startedBy, dutyRuns } = useMemo(() => botChats(store.sessions, botId), [store.sessions, botId]);
+  const { chats } = useMemo(() => botChats(store.sessions, botId), [store.sessions, botId]);
 
-  // A session one of the bot's chats started, opened here rather than in its project.
-  const [startedId, setStartedId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
-  const [inspectorTab, setInspectorTab] = useState<BotInspectorTab>("home");
+  const [page, setPage] = useState<BotInspectorTab>("home");
   const [openItem, setOpenItem] = useState<number | null>(null);
-  const [drawer, setDrawer] = useState<InspectorDrawer | null>(null);
+  const [drawer, setDrawerState] = useState<{ which: InspectorDrawer; part: BotSettingsPart } | null>(null);
+  const setDrawer = useCallback((which: InspectorDrawer | null, part: BotSettingsPart = null) => setDrawerState(which && { which, part }), []);
   const activeBotId = useRef(botId);
   activeBotId.current = botId;
+  const shownChatId = useRef(chatId);
+  shownChatId.current = chatId;
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    let wasWide = window.innerWidth >= 1024;
-    let collapsedByWidth = false;
-    const onResize = () => {
-      const isWide = window.innerWidth >= 1024;
-      if (wasWide && !isWide) {
-        setInspectorOpen((prev) => {
-          collapsedByWidth = prev;
-          return false;
-        });
-      } else if (!wasWide && isWide && collapsedByWidth) {
-        collapsedByWidth = false;
-        setInspectorOpen(true);
-      }
-      wasWide = isWide;
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
-    setError(null);
+    setFailure(null);
     setBusy(false);
     setOpenItem(null);
     setDrawer(null);
-  }, [botId]);
-  useEffect(() => setStartedId(null), [chatId]);
+    setPage("home");
+  }, [botId, setDrawer]);
 
-  // Respond to contextual inspector navigation requests (e.g. from fleet table or notifications).
-  const inspectorRequest = useBotInspectorRequest?.() ?? null;
+  // Something elsewhere asked for one of the bot's pages (the team page, Settings, the sidebar).
+  const inspectorRequest = useBotInspectorRequest();
   useEffect(() => {
     if (!inspectorRequest || inspectorRequest.botId !== botId) return;
-    setInspectorOpen(true);
-    setInspectorTab(inspectorRequest.tab);
+    showBotPanel();
+    setPage(inspectorRequest.tab);
     if (inspectorRequest.subSection === "role" || inspectorRequest.subSection === "memory") setDrawer("role");
     else if (inspectorRequest.subSection === "settings") setDrawer("settings");
     else if (inspectorRequest.subSection === "brief") setDrawer("brief");
     else if (inspectorRequest.subSection === "duties") setDrawer("duties");
     clearBotInspectorRequest(inspectorRequest.seq);
-  }, [inspectorRequest, botId]);
+  }, [inspectorRequest, botId, setDrawer]);
 
-  // Respond to external item-opening requests (e.g. Needs you queue Open button).
+  // An item opened here stands over the chat, with the bot's work beside it once it is closed.
+  const showItem = useCallback((number: number) => {
+    showBotPanel();
+    setPage("home");
+    setOpenItem(number);
+  }, []);
   const opening = useOpeningItem(botId);
   useEffect(() => {
     if (opening === null) return;
-    setInspectorOpen(true);
-    setInspectorTab("home");
-    setOpenItem(opening);
+    showItem(opening);
     tookOpening();
-  }, [opening]);
+  }, [opening, showItem]);
 
   const needs = useNeedsYou();
   const asking = needsYouCount(needs, botId);
   const askingEntries = useMemo(() => needsYouOf(needs, botId), [needs, botId]);
+  const { list: botItems } = useBotItems(botId);
   const trouble = needsYouTrouble(needs, useNeedsYouError(), botId);
   const doing = useMemo(() => (bot?.paused ? null : botDoing(store.sessions, botId)), [bot?.paused, store.sessions, botId]);
   const working = (needs?.counts.find((count) => count.botId === botId)?.inProgress ?? 0) > 0 || doing?.state === "working";
 
   // The home chat is made at hire; a bot hired before, or whose home chat was archived, gets one when it is opened.
   const hasHome = chats.some((chat) => chat.bot?.home);
-  const [homeFailed, setHomeFailed] = useState(false);
-  useEffect(() => setHomeFailed(false), [botId]);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [homeRound, setHomeRound] = useState(0);
+  const openHomeAgain = useCallback(() => setHomeRound((round) => round + 1), []);
   const botKnown = !!bot;
   useEffect(() => {
+    setHomeError(null);
     if (!botKnown || hasHome) return;
     let live = true;
     openHomeChat(botId).then(
-      (chat) => { if (live) upsertSession(chat); },
-      (cause) => { if (live) { setError(errorMessage(cause)); setHomeFailed(true); } },
+      (chat) => {
+        if (!live) return;
+        upsertSession(chat);
+        // Nothing of the bot's was selected: this chat is, so the window's shortcuts act on it.
+        if (shownChatId.current === null) openBot(botId);
+      },
+      (cause) => { if (live) setHomeError(errorMessage(cause)); },
     );
     return () => { live = false; };
-  }, [botId, botKnown, hasHome]);
+  }, [botId, botKnown, hasHome, homeRound]);
+  const homeSlow = useSlow(botKnown && !hasHome && homeError === null, `${botId}:${homeRound}`);
 
-  const open = startedBy.find((chat) => chat.id === startedId) ?? [...chats, ...dutyRuns].find((chat) => chat.id === chatId) ?? chats[0] ?? null;
-  const select = (chat: SessionEntry) => {
-    if (chats.includes(chat) || dutyRuns.includes(chat)) selectSession(chat.id);
-    else setStartedId(chat.id);
-  };
+  // Any session of the bot's that was selected, one opened from the archive too.
+  const open = (chatId ? store.sessions.find((chat) => chat.id === chatId && botOf(chat) === botId) : undefined) ?? chats[0] ?? null;
+  const openId = open?.id ?? null;
 
-  if (!bot) {
-    return (
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-chat">
-        <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset} />
-        <p className="px-6 py-8 text-sm text-muted-foreground">
-          {!bots.loaded ? "Reading the bots…" : bots.error ? `The bots cannot be read: ${bots.error}` : bots.unreadable > 0 ? "This bot cannot be read by this version of TerminalX." : "This bot is no longer here."}
-        </p>
-      </main>
-    );
-  }
-
-  const act = (action: () => Promise<unknown>) => {
-    const forBot = bot.id;
-    setBusy(true);
-    action()
-      .then(
-        () => { if (activeBotId.current === forBot) setError(null); },
-        (cause) => { if (activeBotId.current === forBot) setError(errorMessage(cause)); },
-      )
-      .finally(() => { if (activeBotId.current === forBot) setBusy(false); });
-  };
-  const newChat = (org?: string) => act(async () => {
-    const chat = await startBotChat(bot.id, org);
+  const act = useCallback((action: () => Promise<unknown>) => {
+    const forBot = activeBotId.current;
+    const run = () => {
+      setBusy(true);
+      setFailure(null);
+      action()
+        .catch((cause) => { if (activeBotId.current === forBot) setFailure({ message: errorMessage(cause), retry: run }); })
+        .finally(() => { if (activeBotId.current === forBot) setBusy(false); });
+    };
+    run();
+  }, []);
+  const newChat = useCallback((org?: string) => act(async () => {
+    const chat = await startBotChat(botId, org);
     upsertSession(chat);
     selectSession(chat.id);
-  });
+  }), [act, botId]);
+  const openSession = useCallback((chat: SessionEntry) => selectSession(chat.id), []);
+  const onMenuError = useCallback((message: string | null) => setFailure(message === null ? null : { message }), []);
+
+  const all = bots.bots;
+  const panelPage = useMemo(() => bot && (
+    <ErrorBoundary label="the bot's page" resetKey={bot.id}>
+      <BotInspectorPanel
+        bot={bot}
+        bots={all}
+        tab={page}
+        onTabChange={setPage}
+        openSessionId={openId}
+        onOpenSession={openSession}
+        onNewChat={newChat}
+        busy={busy}
+        onOpenItem={setOpenItem}
+        onOpenDrawer={setDrawer}
+      />
+    </ErrorBoundary>
+  ), [bot, all, page, openId, openSession, newChat, busy, setDrawer]);
+
+  if (!bot) return <NoBot sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset} />;
 
   const harnessName = store.harnesses.find((harness) => harness.id === bot.harness)?.name ?? bot.harness;
+  // A run plan drawn in this chat already asks its own question under the plan, and so does a question card of the tab
+  // on screen, so the band leaves them out.
+  const openTab = open?.activeTab ?? open?.tabs[0]?.id ?? null;
+  const planned = open ? runQuestionsIn(botItems?.items ?? [], open.id, !!open.bot?.home, chats).map((item) => item.number) : [];
+  const bandEntries = askingEntries.filter((entry) => (entry.kind === "item" ? !planned.includes(entry.item.number) : entry.sessionId !== openId || entry.tabId !== openTab));
+
+  const notices = (
+    <>
+      {failure && <FailureStrip failure={failure} onDismiss={() => setFailure(null)} onFailed={(message) => setFailure({ ...failure, message })} />}
+      {open && homeError !== null && <FailureStrip failure={{ message: `The home chat could not be opened: ${homeError}`, retry: openHomeAgain }} />}
+      {bot.paused && (
+        <PausedBanner
+          bot={bot}
+          busy={busy}
+          onResume={() => act(() => resumeBot(bot.id))}
+          onDismiss={() => act(() => dismissResume(bot.id))}
+        />
+      )}
+      {bandEntries.length > 0 && <NeedsYouTopBar bot={bot} entries={bandEntries} onInspectItem={showItem} />}
+      {open && (
+        <ErrorBoundary label="what stands above the chat" resetKey={open.id}>
+          <HandoffStrip bot={bot} chatId={open.id} />
+          <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
+        </ErrorBoundary>
+      )}
+    </>
+  );
+  const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
+  const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[430px]/session-header:hidden">Paused</StateWord>
+    : working ? <span className="ms-1 flex shrink-0 @max-[430px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null;
+  const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
   return (
-    <main className="@container/bot-chat flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-chat" aria-label={`${bot.name}, ${bot.roleTitle}`}>
-      <BotHeader
-        bot={bot}
-        openSession={open}
-        working={working}
-        asking={asking}
-        trouble={trouble}
-        busy={busy}
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={onToggleSidebar}
-        titlebarInset={titlebarInset}
-        inspectorOpen={inspectorOpen}
-        onToggleInspector={() => setInspectorOpen((value) => !value)}
-        onNewChat={newChat}
-      />
-      {error && <MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} className="shrink-0 px-4 py-2 text-xs" />}
-
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @[720px]/bot-chat:flex-row">
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" aria-label="Chat">
-          {bot.paused && (
-            <PausedBanner
-              bot={bot}
-              busy={busy}
-              onResume={() => act(() => resumeBot(bot.id))}
-              onDismiss={() => act(() => dismissResume(bot.id))}
-            />
-          )}
-          {askingEntries.length > 0 && (
-            <NeedsYouTopBar
-              bot={bot}
-              entries={askingEntries}
-              onInspectItem={(number) => {
-                setInspectorOpen(true);
-                setInspectorTab("home");
-                setOpenItem(number);
-              }}
-              onInspectWork={() => {
-                setInspectorOpen(true);
-                setInspectorTab("home");
-              }}
-              onOpenSessionId={(sessionId) => selectSession(sessionId)}
-            />
-          )}
-          {open ? (
-            <ErrorBoundary key={open.id} label="the chat">
-              <HandoffStrip bot={bot} chatId={open.id} />
-              <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
-              <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <SessionView
-                  session={open}
-                  sidebarOpen
-                  onToggleSidebar={onToggleSidebar}
-                  chrome={{
-                    compact: true,
-                    noNewTab: true,
-                    hideHeader: true,
-                    emptyState: (
-                      <BotHomeEmptyState
-                        bot={bot}
-                        harnessName={harnessName}
-                        working={working}
-                      />
-                    ),
-                  }}
+    <main className={MAIN} aria-label={`${bot.name}, ${bot.roleTitle}`}>
+      {open ? (
+        // Not drawn anew for another chat of the bot: the panel stays, and its page of the bot with it.
+        <ErrorBoundary label="the chat" resetKey={open.id}>
+          <SessionView
+            session={open}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={onToggleSidebar}
+            chrome={{
+              noNewTab: true,
+              emptyState: (
+                <BotHomeEmptyState
+                  bot={bot}
+                  harnessName={harnessName}
+                  yields={bandEntries.length > 0}
+                  onStart={openTab && askingEntries.length === 0 ? (text) => appendToDraftAndFocus(openTab, text) : undefined}
                 />
-              </div>
-            </ErrorBoundary>
-          ) : homeFailed ? (
-            <p className="px-6 py-8 text-sm text-muted-foreground">The home chat could not be opened. Start a new chat, or open the bot again.</p>
-          ) : (
-            <p className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground">
-              <ProcessingMark tone="current" decorative className="size-4" /> Opening the home chat…
-            </p>
-          )}
-        </section>
-
-        {inspectorOpen && (
-          <BotInspectorPanel
-            bot={bot}
-            bots={bots.bots}
-            working={working}
-            tab={inspectorTab}
-            onTabChange={setInspectorTab}
-            onClose={() => setInspectorOpen(false)}
-            onDeleted={() => showBotsTeam(true)}
-            sessions={store.sessions}
-            chats={chats}
-            startedBy={startedBy}
-            dutyRuns={dutyRuns}
-            openSessionId={open?.id ?? null}
-            onOpenSession={select}
-            onSelectSessionId={(sessionId) => selectSession(sessionId)}
-            onNewChat={newChat}
-            busy={busy}
-            onOpenItem={(number) => setOpenItem(number)}
-            onOpenDrawer={(next) => setDrawer(next)}
+              ),
+              bot: { place, state, actions, badge: <NeedsBadge asking={asking} trouble={trouble} />, notices, page: panelPage },
+            }}
           />
-        )}
-      </div>
+        </ErrorBoundary>
+      ) : (
+        <>
+          <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={titlebarInset}>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm">{place}{state}</div>
+            {actions}
+          </TitleStrip>
+          {notices}
+          {homeError !== null ? (
+            <PageNotice tone="failed" title="The home chat could not be opened">
+              <MachineHostError error={homeError} onRestarted={openHomeAgain} onFailed={setHomeError} />
+              <p className="mt-1">Nothing is lost. Try again, or start a new chat with {bot.name}.</p>
+              <PageActions>
+                <Button size="sm" variant="secondary" onClick={openHomeAgain} data-testid="bot-home-retry">Try again</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => newChat()}>New chat</Button>
+              </PageActions>
+            </PageNotice>
+          ) : homeSlow ? (
+            <PageNotice title="Opening the home chat takes longer than usual">
+              <p>TerminalX is still working on it. You can ask again, or start a new chat with {bot.name}.</p>
+              <PageActions>
+                <Button size="sm" variant="secondary" onClick={openHomeAgain} data-testid="bot-home-retry">Try again</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => newChat()}>New chat</Button>
+              </PageActions>
+            </PageNotice>
+          ) : (
+            <Waiting>Opening the home chat…</Waiting>
+          )}
+          {/* With no chat there is no panel beside it: the bot's work and setup are reached here all the same. */}
+          {(homeError !== null || homeSlow) && <div className="@container min-h-0 w-full max-w-xl flex-1 border-t border-hairline">{panelPage}</div>}
+        </>
+      )}
 
       {/* Item detail sheet (BotItemPage) */}
       {openItem !== null && (
@@ -344,13 +352,14 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
         </Dialog>
       )}
 
-      {/* Deep editor sheets opened from Inspector tabs */}
+      {/* What the Bot tab's rows open to read and change */}
       {drawer !== null && (
         <InspectorDrawerDialog
           bot={bot}
           bots={bots.bots}
           unreadable={bots.unreadable}
-          drawer={drawer}
+          drawer={drawer.which}
+          part={drawer.part}
           onClose={() => setDrawer(null)}
           onOpenSession={(sessionId) => {
             setDrawer(null);
@@ -362,270 +371,174 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   );
 }
 
-function TitleStrip({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number }) {
-  if (sidebarOpen) return null;
+/** The bot is not in the list: still being read, unreadable, or gone. Each says so, and what to do. */
+function NoBot({ sidebarOpen, onToggleSidebar, inset }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number }) {
+  const bots = useBotStore();
+  const [reading, setReading] = useState(false);
+  const [round, setRound] = useState(0);
+  const slow = useSlow(!bots.loaded, round);
+  const again = () => {
+    setReading(true);
+    setRound((value) => value + 1);
+    void reloadBots().finally(() => setReading(false));
+  };
+  const retry = <Button size="sm" variant="secondary" busy={reading} onClick={again} data-testid="bots-read-again">Try again</Button>;
+  const team = <Button size="sm" variant="ghost" onClick={() => showBotsTeam()} data-testid="bot-all-bots">All bots</Button>;
   return (
-    <header data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center px-2" style={{ paddingLeft: unscaledTitlebarInset(inset) }}>
-      <PanelToggleButton side="left" open={false} label="sidebar" shortcut="app.toggleSidebar" onToggle={onToggleSidebar} />
+    <main className={MAIN} aria-label="Bot">
+      <TitleStrip sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} inset={inset} />
+      {!bots.loaded && !slow ? <Waiting>Reading the bots…</Waiting>
+        : !bots.loaded ? (
+          <PageNotice title="Reading the bots takes longer than usual">
+            <p>The background runtime may still be starting. The bots show here as soon as they are read.</p>
+            <PageActions>{retry}</PageActions>
+          </PageNotice>
+        ) : bots.error ? (
+          <PageNotice tone="failed" title="The bots cannot be read">
+            <MachineHostError error={bots.error} onRestarted={again} />
+            <PageActions>{retry}{team}</PageActions>
+          </PageNotice>
+        ) : bots.unreadable > 0 ? (
+          <PageNotice tone="attention" title="This bot cannot be read by this version of TerminalX">
+            <p>A newer TerminalX saved it. Nothing is lost: update the app to see it.</p>
+            <PageActions><Button size="sm" variant="secondary" onClick={() => void checkForUpdate()} data-testid="bot-check-update">Check for updates</Button>{team}</PageActions>
+          </PageNotice>
+        ) : (
+          <PageNotice title="This bot is no longer here">
+            <p>Its chats are in the archive, where you can still read them.</p>
+            <PageActions>{team}</PageActions>
+          </PageNotice>
+        )}
+    </main>
+  );
+}
+
+function Waiting({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="flex items-center gap-2 px-6 py-8 text-sm text-muted-foreground">
+      <ProcessingMark tone="current" decorative className="size-4" /> {children}
+    </p>
+  );
+}
+
+function PageNotice({ children, ...notice }: { tone?: "attention" | "failed"; title: string; children: ReactNode }) {
+  return <Notice {...notice} className="m-4 max-w-xl">{children}</Notice>;
+}
+
+function PageActions({ children }: { children: ReactNode }) {
+  return <div className="mt-3 flex flex-wrap items-center gap-1.5">{children}</div>;
+}
+
+/** Something the person asked for failed: why, and the way to ask again. */
+function FailureStrip({ failure, onDismiss, onFailed }: { failure: Failure; onDismiss?: () => void; onFailed?: (message: string) => void }) {
+  return (
+    <div className="flex shrink-0 items-start gap-2 border-b border-hairline px-4 py-2" data-testid="bot-failure">
+      <MachineHostError error={failure.message} onRestarted={() => (failure.retry ? failure.retry() : onDismiss?.())} onFailed={onFailed} className="min-w-0 flex-1 py-1 text-xs break-words" />
+      {failure.retry && !restartRequired(failure.message) && <Button size="xs" variant="secondary" onClick={failure.retry} data-testid="bot-failure-retry">Try again</Button>}
+      {onDismiss && <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}><X /></Button>}
+    </div>
+  );
+}
+
+/** The title row while there is no chat to draw one: the same height and places as a session's. */
+function TitleStrip({ sidebarOpen, onToggleSidebar, inset, children }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number; children?: ReactNode }) {
+  if (sidebarOpen && !children) return null;
+  return (
+    <header data-tauri-drag-region="deep" className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(inset) }}>
+      {!sidebarOpen && <PanelToggleButton side="left" open={false} label="sidebar" shortcut="app.toggleSidebar" onToggle={onToggleSidebar} />}
+      {!sidebarOpen && <NavigationButtons />}
+      {children}
       <WindowControls />
     </header>
   );
 }
 
 /**
- * Single-row top header (`h-10`):
- * Left: sidebar toggle (when closed), `←` / `→` nav arrows, `[● avatar Home]` tab pill with hover info card, `+` new chat.
- * Right: right-panel toggle (with amber badge when `asking > 0`) and window controls (when sidebar closed).
+ * Whose chat this is, where a session's header names its project. The name opens what can be done with the bot; ⋮ at
+ * the right is the chat's own menu, as in any session. A chat that came from elsewhere says from where by its mark.
  */
-function BotHeader({
-  bot,
-  openSession,
-  working,
-  asking,
-  trouble,
-  busy,
-  sidebarOpen,
-  onToggleSidebar,
-  titlebarInset,
-  inspectorOpen,
-  onToggleInspector,
-  onNewChat,
-}: {
-  bot: Bot;
-  openSession: SessionEntry | null;
-  working: boolean;
-  asking: number;
-  trouble: string | null;
-  busy: boolean;
-  sidebarOpen: boolean;
-  onToggleSidebar: () => void;
-  titlebarInset: number;
-  inspectorOpen: boolean;
-  onToggleInspector: () => void;
-  onNewChat: (org?: string) => void;
-}) {
-  const { status } = useAccount();
-  const { canGoBack, canGoForward } = useNavigationHistory();
-  const [tabHoverOpen, setTabHoverOpen] = useState(false);
-  const places = botPlaces(bot, namedOrganizations(status));
-  const isHome = !openSession || !!openSession.bot?.home;
-  const sessionTitle = openSession ? botChatTitle(openSession, !!openSession.bot?.home) : "Home chat";
-  const tabLabel = isHome ? "Home" : sessionTitle;
-  const sourceKind: BotSessionSource = openSession ? botSessionSource(openSession) : "home";
-  const sourceMeta = SOURCE_META[sourceKind];
-  const SourceIcon = sourceMeta.icon;
-  const statusDotClass = bot.paused
-    ? "bg-warning"
-    : working
-      ? "bg-info"
-      : "bg-muted-foreground/75";
-
+function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | null; onError: (error: string | null) => void }) {
+  const source: BotSessionSource = chat ? botSessionSource(chat) : "home";
+  const { label, icon: SourceIcon } = SOURCE_META[source];
   return (
-    <header
-      data-tauri-drag-region="deep"
-      data-testid="bot-header"
-      className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline bg-chat pr-2.5"
-      style={{ paddingLeft: sidebarOpen ? 10 : unscaledTitlebarInset(titlebarInset) }}
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {!sidebarOpen && (
-          // The sidebar's own header has its Hide; this Show is here only while the sidebar is closed.
-          <PanelToggleButton side="left" open={false} compact label="sidebar" shortcut="app.toggleSidebar" className="shrink-0" onToggle={onToggleSidebar} />
-        )}
-
-        {/* Back & forward navigation arrows */}
-        <div className="flex shrink-0 items-center gap-0.5">
-          <WithTooltip label={canGoBack ? "Back" : "Back to Bots"}>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Bots"
-              onClick={() => (canGoBack ? goBack() : showBotsTeam())}
-              className="text-muted-foreground hover:text-foreground"
-              data-testid="bot-back-team"
-            >
-              <ArrowLeft className="size-3.5" />
-            </Button>
-          </WithTooltip>
-          <WithTooltip label="Forward">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Forward"
-              disabled={!canGoForward}
-              onClick={() => goForward()}
-              className="text-muted-foreground hover:text-foreground disabled:opacity-35"
-              data-testid="bot-nav-forward"
-            >
-              <ArrowRight className="size-3.5" />
-            </Button>
-          </WithTooltip>
-        </div>
-
-        <h1 className="sr-only">{bot.name}</h1>
-
-        {/* [● avatar Home] tab pill with hover info card */}
-        <div
-          className="relative"
-          onMouseEnter={() => setTabHoverOpen(true)}
-          onMouseLeave={() => setTabHoverOpen(false)}
-          onFocus={() => setTabHoverOpen(true)}
-          onBlur={() => setTabHoverOpen(false)}
-        >
-          <button
-            type="button"
-            data-testid="bot-home-tab-pill"
-            className="flex h-7 min-w-[112px] max-w-[240px] items-center gap-2 rounded-lg bg-veil-strong px-2.5 text-left transition-colors outline-none hover:bg-veil-strong/90 focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", statusDotClass)} />
-            <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
-            <span
-              className="min-w-0 truncate text-xs font-medium text-foreground"
-              data-testid="bot-header-session"
-            >
-              {tabLabel}
-            </span>
-            {sourceKind !== "home" && (
-              <Chip className="shrink-0" data-testid="bot-header-source">
-                <SourceIcon className="size-3" />
-                <span>{sourceMeta.label}</span>
-              </Chip>
-            )}
-            {working && !bot.paused && (
-              <WorkingIndicator label="Working" data-testid="bot-header-working" />
-            )}
+    <span className="flex max-w-[60%] min-w-16 shrink items-center gap-1.5" data-testid="bot-header">
+      <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} className="size-5 shrink-0" />
+      <BotMenu
+        bot={bot}
+        places
+        onError={onError}
+        onDeleted={() => showBotsTeam(true)}
+        trigger={
+          <button type="button" title={`More for ${bot.name}`} className="-mx-1 flex h-6 min-w-0 items-center gap-1 rounded-md px-1 text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground" data-testid="bot-menu">
+            <span className="truncate">{bot.name}</span>
+            <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
           </button>
-
-          {tabHoverOpen && (
-            <div
-              role="tooltip"
-              data-testid="bot-home-tab-popover"
-              className="pointer-events-none absolute top-full left-0 z-50 mt-1.5 w-[268px] rounded-xl border border-hairline-strong bg-popover p-3.5 text-left shadow-xl"
-            >
-              <p className="text-sm font-semibold text-foreground">{tabLabel}</p>
-              <div className="mt-2.5 flex items-start gap-2">
-                <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", statusDotClass)} />
-                <div className="mt-0.5 shrink-0">
-                  <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
-                </div>
-                <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                  {isHome
-                    ? "Home: the bot's main chat. Its memory, automations and requests from others land here."
-                    : `${bot.name}'s ${sourceMeta.label.toLowerCase()} chat.`}
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Inline '+' new chat button beside tab pill */}
-        {places.length > 1 ? (
-          <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} />
-        ) : (
-          <WithTooltip label={`New chat with ${bot.name}`}>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => onNewChat()}
-              aria-label={`New chat with ${bot.name}`}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-              data-testid="bot-new-chat"
-            >
-              <Plus className="size-3.5" />
-            </Button>
-          </WithTooltip>
-        )}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1">
-        {!inspectorOpen && <BotMenu bot={bot} onDeleted={() => showBotsTeam(true)} />}
-
-        <PanelToggleButton
-          side="right"
-          compact
-          open={inspectorOpen}
-          label="right panel"
-          onToggle={onToggleInspector}
-          data-testid="bot-inspector-toggle"
-          badge={trouble ? (
-            <span className="rounded-full bg-destructive/15 px-1 text-2xs font-medium text-destructive" title={`Couldn't read what needs you: ${trouble}`} data-testid="bot-inspector-count-error">!</span>
-          ) : asking > 0 ? (
-            <span className="rounded-full bg-warning/15 px-1.5 text-2xs font-medium tabular-nums text-warning" aria-label={`${asking} need you`} data-testid="bot-inspector-count">
-              {asking}
-            </span>
-          ) : null}
-        />
-
-        {!sidebarOpen && <WindowControls />}
-      </div>
-    </header>
+        }
+      />
+      {chat && <span aria-hidden className="shrink-0 text-faint">/</span>}
+      {chat && source !== "home" && source !== "chat" && (
+        <span role="img" aria-label={`From ${label}`} title={label} className="flex shrink-0 text-muted-foreground" data-testid="bot-header-source" data-source={source}><SourceIcon aria-hidden className="size-3.5" /></span>
+      )}
+    </span>
   );
 }
 
-/**
- * Centered empty state for a bot's chat before the first message:
- * illustrated character avatar, bot name, harness caption, and 3-step startup checklist card.
- */
-function BotHomeEmptyState({ bot, harnessName, working }: { bot: Bot; harnessName: string; working: boolean }) {
+/** What needs the person, where the panel that lists it is closed: pressed, it opens there. */
+function NeedsBadge({ asking, trouble }: { asking: number; trouble: string | null }) {
+  if (!trouble && asking === 0) return null;
+  const label = trouble ? "Couldn't read what needs you" : `${asking} ${asking === 1 ? "needs" : "need"} you`;
   return (
-    <div
-      className="flex w-full max-w-[360px] flex-col items-center px-4 text-center"
-      data-testid="bot-home-empty-state"
-    >
-      <BotMascotAvatar
-        botId={bot.id}
-        roleTemplateId={bot.roleTemplateId}
-        size="xl"
-        className="size-[72px] rounded-2xl shadow-sm"
-      />
-      <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">{bot.name}</h2>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Your new bot · runs your {harnessName}
-      </p>
+    <WithTooltip label={label}>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={showBotPanel}
+        className={cn("h-5 min-w-5 shrink-0 rounded-full px-1.5 text-xs font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/50", trouble ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning")}
+        data-testid={trouble ? "bot-inspector-count-error" : "bot-inspector-count"}
+      >
+        {trouble ? "!" : asking}
+      </button>
+    </WithTooltip>
+  );
+}
 
-      <div className="mt-5 w-full rounded-xl border border-hairline bg-card/40 px-4 py-3.5 text-left">
-        <ul className="flex flex-col gap-2.5 text-xs">
-          <li className="flex items-center gap-2.5 text-foreground">
-            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
-            <span>Create bot</span>
-          </li>
-          <li className="flex items-center gap-2.5 text-foreground">
-            <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
-            <span>Start {harnessName}</span>
-          </li>
-          <li className="flex items-center gap-2.5 text-foreground">
-            {working ? (
-              <ProcessingMark size="icon" tone="current" decorative className="size-4 shrink-0 text-muted-foreground" />
-            ) : (
-              <Circle className="size-4 shrink-0 text-muted-foreground/60" />
-            )}
-            <span>First message</span>
-          </li>
-        </ul>
-      </div>
+const STARTERS = ["What can you do for me here?", "Look around and tell me what needs doing", "Every weekday at 9, send me a short status"];
+
+/**
+ * A chat with nothing in it yet: whose it is and something to begin with. A starter is put in the message box, not
+ * sent, so it can be changed first. Short on purpose: the chat gives it little height in a small window, and none when
+ * something above the chat already waits for the person (`yields`).
+ */
+function BotHomeEmptyState({ bot, harnessName, yields, onStart }: { bot: Bot; harnessName: string; yields: boolean; onStart?: (text: string) => void }) {
+  return (
+    <div className={cn("flex w-full max-w-md flex-col items-center px-4 text-center", yields && "[@media(max-height:600px)]:hidden")} data-testid="bot-home-empty-state">
+      <BotMascotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="lg" className="mb-3 rounded-2xl [@media(max-height:600px)]:hidden" />
+      <h2 className="text-base font-medium text-foreground">Tell {bot.name} what you need</h2>
+      <p className="mt-0.5 text-xs text-muted-foreground">{bot.name.trim().toLowerCase() === bot.roleTitle.trim().toLowerCase() ? "" : `${bot.roleTitle}, `}running on {harnessName}. It remembers what you teach it.</p>
+      {onStart && (
+        <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+          {STARTERS.map((text) => <Button key={text} variant="secondary" size="sm" onClick={() => onStart(text)} data-testid="bot-starter">{text}</Button>)}
+        </div>
+      )}
     </div>
   );
 }
 
 /**
- * Compact collapsible top `Needs you` bar above the chat canvas when `asking > 0`:
- * offers a 1-click recommended answer and `Inspect` to open the item in the Inspector/overlay.
+ * What needs the person, in a band over the chat: the question, the answer the bot recommends, and the item it is
+ * about. It can be folded to one line while they read the chat first.
  */
 function NeedsYouTopBar({
   bot,
   entries,
   onInspectItem,
-  onInspectWork,
-  onOpenSessionId,
 }: {
   bot: Bot;
   entries: NeedsYouEntry[];
   onInspectItem: (number: number) => void;
-  onInspectWork: () => void;
-  onOpenSessionId: (sessionId: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [all, setAll] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const first = entries[0];
@@ -644,14 +557,14 @@ function NeedsYouTopBar({
   };
 
   const renderEntryRow = (entry: NeedsYouEntry, isLead: boolean) => {
-    if (entry.kind === "agentQuestion") {
-      const prompt = entry.questions[0]?.question ?? `${bot.name} asks a question`;
+    if (entry.kind !== "item") {
+      // Answered in its session, on the tab that asks: this line can be cut, and a permission is given on the whole command.
+      const prompt = entryAsks(entry, bot.name);
       return (
-        <div key={entry.requestId} className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate text-foreground" title={prompt}>{prompt}</span>
-          <span className="shrink-0 text-2xs text-faint">{waited(entry.at)}</span>
-          <Button size="xs" variant="outline" onClick={() => onOpenSessionId(entry.sessionId)}>Open session</Button>
-          {isLead && <Button size="xs" variant="ghost" onClick={onInspectWork} data-testid="bot-needs-you-inspect">Inspect</Button>}
+        <div key={entry.requestId} className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 basis-40 truncate text-sm text-foreground" title={prompt}>{prompt}</span>
+          <span className="shrink-0 text-xs text-faint">{waited(entry.at)}</span>
+          <Button size="xs" variant={isLead ? "accent" : "secondary"} onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })}>Answer</Button>
         </div>
       );
     }
@@ -661,26 +574,21 @@ function NeedsYouTopBar({
     const recLabel = rec != null ? question?.answers[rec] : undefined;
     const key = `item-${item.number}`;
     return (
-      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-        <span className="min-w-0 flex-1 truncate text-foreground" title={question?.text ?? item.title}>
-          <span className="font-medium text-warning">#{item.number}</span> {question?.text ?? item.title}
-        </span>
-        {question && <span className="shrink-0 text-2xs text-faint">{waited(question.asked)}</span>}
+      <div key={key} className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="line-clamp-2 min-w-0 flex-1 basis-40 text-sm text-foreground" title={`#${item.number} ${item.title}`}>{question?.text ?? item.title}</span>
+        {question && <span className="shrink-0 text-xs text-faint">{waited(question.asked)}</span>}
         {recLabel && (
           <Button
             size="xs"
-            variant="accent"
-            disabled={busyKey === key}
+            variant={isLead ? "accent" : "secondary"}
+            busy={busyKey === key}
             onClick={() => answerRecommended(entry)}
             data-testid="bot-needs-you-quick-answer"
           >
-            {busyKey === key && <ProcessingMark size="icon" tone="current" decorative />}
-            <span className="max-w-[180px] truncate">{recLabel}</span>
+            <span className="max-w-44 truncate">{recLabel}</span>
           </Button>
         )}
-        <Button size="xs" variant="outline" onClick={() => onInspectItem(item.number)} data-testid="bot-needs-you-inspect">
-          Inspect
-        </Button>
+        <Button size="xs" variant="ghost" onClick={() => onInspectItem(item.number)} aria-label={`Open #${item.number} ${item.title}`} data-testid="bot-needs-you-inspect">Open</Button>
       </div>
     );
   };
@@ -690,16 +598,13 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex shrink-0 flex-col gap-1.5 border-b border-warning/30 bg-warning/[0.06] px-4 py-1.5"
+      className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <CircleAlert className="size-3.5 shrink-0 text-warning" />
-        <span className="shrink-0 text-xs font-medium text-warning">
-          {entries.length === 1 ? "Needs you" : `${entries.length} need you`}
-        </span>
+        <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
         {collapsed ? (
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            {first.kind === "item" ? (first.item.question?.text ?? first.item.title) : (first.questions[0]?.question ?? "Waiting for your reply")}
+            {entryAsks(first, bot.name)}
           </span>
         ) : (
           <div className="min-w-0 flex-1">{renderEntryRow(first, true)}</div>
@@ -707,8 +612,9 @@ function NeedsYouTopBar({
         <Button
           size="icon-xs"
           variant="ghost"
+          className="shrink-0"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? "Expand needs you bar" : "Collapse needs you bar"}
+          aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
           data-testid="bot-needs-you-collapse"
         >
@@ -716,16 +622,14 @@ function NeedsYouTopBar({
         </Button>
       </div>
       {!collapsed && entries.length > 1 && (
-        <div className="flex flex-col gap-1 border-t border-warning/20 pt-1.5 pl-5">
-          {entries.slice(1, 3).map((entry) => renderEntryRow(entry, false))}
+        <div className="flex flex-col gap-1.5">
+          {entries.slice(1, all ? undefined : 3).map((entry) => renderEntryRow(entry, false))}
           {entries.length > 3 && (
-            <button type="button" onClick={onInspectWork} className="w-fit text-2xs font-medium text-warning hover:underline">
-              +{entries.length - 3} more in Inspector
-            </button>
+            <Button size="xs" variant="ghost" className="w-fit" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${entries.length - 3} more`}</Button>
           )}
         </div>
       )}
-      {error && <p role="alert" className="pl-5 text-2xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
@@ -745,46 +649,53 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
     <div
       role="status"
       className={cn(
-        "mx-4 mt-3 flex shrink-0 items-center gap-3 rounded-lg border px-3 py-2",
-        asked ? "border-warning/40 bg-warning/10" : "border-hairline-strong bg-card",
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-4 py-2",
       )}
     >
       <Pause className={cn("size-4 shrink-0", asked ? "text-warning" : "text-muted-foreground")} />
-      <p className="min-w-0 flex-1 text-xs text-foreground">
+      <p className="min-w-0 flex-1 basis-60 text-xs text-muted-foreground">
         {asked ? (
           <>
-            <span className="font-medium">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
+            <span className="font-medium text-foreground">Resume {bot.name}?</span> The terminalx command line asked to resume it. Only you can, here.
           </>
         ) : (
           <>
-            <span className="font-medium text-muted-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
+            <span className="font-medium text-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
             {was && was !== "was quiet" ? ` It ${was}.` : ""}
-            {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} {bot.name} still answers you here, in plan mode, and
-            says it is paused: it changes nothing and starts no sessions or runs until you resume it.
+            {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} It still answers you here, but changes and starts nothing until you resume it.
           </>
         )}
       </p>
       {asked && <Button size="xs" variant="ghost" disabled={busy} onClick={onDismiss}>Not now</Button>}
-      <Button size="xs" variant="outline" disabled={busy} onClick={onResume}><Play /> Resume</Button>
+      <Button size="xs" variant="secondary" disabled={busy} onClick={onResume}><Play /> Resume</Button>
     </div>
   );
 }
 
 /**
- * New chat, for a bot that works in more than one place (PRO-483): the chat is started in the place chosen, and is
- * given that place's notes, work items and cloud workspaces only.
+ * New chat. For a bot that works in more than one place (PRO-483) it asks which: the chat is given that place's notes,
+ * work items and cloud workspaces only.
  */
-function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlace[]; busy: boolean; onNewChat: (org?: string) => void }) {
+function NewChatButton({ bot, busy, onNewChat }: { bot: Bot; busy: boolean; onNewChat: (org?: string) => void }) {
+  const { status } = useAccount();
+  const places = botPlaces(bot, namedOrganizations(status));
+  const label = `New chat with ${bot.name}`;
+  if (places.length < 2) {
+    return (
+      <WithTooltip label="New chat">
+        <Button size="icon-sm" variant="ghost" className={HEADER_ICON_BUTTON} disabled={busy} onClick={() => onNewChat()} aria-label={label} data-testid="bot-new-chat"><MessageSquarePlus /></Button>
+      </WithTooltip>
+    );
+  }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="xs" aria-label={`New chat with ${bot.name}`} disabled={busy} data-testid="bot-new-chat">
-          <Plus />
-          <span className="hidden sm:inline">New chat</span>
-        </Button>
-      </DropdownMenuTrigger>
+      <WithTooltip label="New chat">
+        <DropdownMenuTrigger asChild>
+          <Button size="icon-sm" variant="ghost" className={HEADER_ICON_BUTTON} disabled={busy} aria-label={label} data-testid="bot-new-chat"><MessageSquarePlus /></Button>
+        </DropdownMenuTrigger>
+      </WithTooltip>
       <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel>New session, working in</DropdownMenuLabel>
+        <DropdownMenuLabel>New chat, working in</DropdownMenuLabel>
         {places.map((place) => (
           <DropdownMenuItem key={place.key} onSelect={() => onNewChat(place.key)} data-testid="bot-new-chat-in">
             <span className="truncate" title={place.name}>{place.name}</span>
@@ -798,8 +709,8 @@ function NewChatIn({ bot, places, busy, onNewChat }: { bot: Bot; places: BotPlac
 const DRAWER_META: Record<InspectorDrawer, { title: string; width: string }> = {
   duties: { title: "Duties", width: "max-w-[60rem]" },
   role: { title: "Role and memory", width: "max-w-[58rem]" },
-  brief: { title: "Team brief", width: "max-w-[46rem]" },
-  settings: { title: "Settings", width: "max-w-[54rem]" },
+  brief: { title: "Team brief", width: "max-w-[40rem]" },
+  settings: { title: "Settings", width: "max-w-[42rem]" },
 };
 
 function InspectorDrawerDialog({
@@ -807,6 +718,7 @@ function InspectorDrawerDialog({
   bots,
   unreadable,
   drawer,
+  part,
   onClose,
   onOpenSession,
 }: {
@@ -814,6 +726,7 @@ function InspectorDrawerDialog({
   bots: Bot[];
   unreadable: number;
   drawer: InspectorDrawer;
+  part: BotSettingsPart;
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
 }) {
@@ -828,9 +741,9 @@ function InspectorDrawerDialog({
         showClose={false}
         data-testid={`bot-drawer-${drawer}`}
       >
-        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-hairline px-5">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">
-            {bot.name} · {meta.title}
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-5">
+          <DialogTitle className="truncate text-sm font-medium text-foreground">
+            {drawer === "brief" ? meta.title : `${bot.name} · ${meta.title}`}
           </DialogTitle>
           <DialogDescription className="sr-only">{bot.name}'s {meta.title.toLowerCase()}</DialogDescription>
           <Button variant="ghost" size="icon-xs" aria-label={`Close ${meta.title}`} onClick={onClose} data-testid="bot-drawer-close">
@@ -848,16 +761,16 @@ function InspectorDrawerDialog({
             </ErrorBoundary>
           ) : drawer === "brief" ? (
             <ErrorBoundary label="the team brief">
-              <TeamBriefEditor />
+              <TeamBriefEditor hideHeading />
             </ErrorBoundary>
           ) : (
-            <div className="px-6 py-4" data-testid="bot-view-settings">
+            <div className="px-5 pt-1 pb-4" data-testid="bot-view-settings">
               <ErrorBoundary key={bot.id} label="the settings">
                 <BotDetailSettings
                   key={bot.id}
                   bot={bot}
+                  part={part}
                   onBack={onClose}
-                  onOpenChat={() => onClose()}
                 />
               </ErrorBoundary>
             </div>

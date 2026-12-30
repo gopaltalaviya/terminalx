@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { organizationDeletionOffered, organizationDeletionError, organizationDeletionText as text, organizationNameConfirmed } from "@terminalx/portable/organizationDeletion";
-import { Check, Copy } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { api, type OrganizationSummary } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
@@ -12,8 +13,7 @@ export interface OrganizationDeleteConfirmation {
   confirmationName: string;
 }
 
-/** Account authentication and server authority stay in the native deletion bridge. */
-export function OrganizationDelete({ organization, contextRevision, unavailableReason, pending = false, remove, onDeleted }: {
+interface Props {
   organization: OrganizationSummary;
   contextRevision: string;
   unavailableReason?: string;
@@ -21,8 +21,19 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   pending?: boolean;
   remove: (confirmation: OrganizationDeleteConfirmation) => Promise<void>;
   onDeleted: () => void;
-}) {
-  if (organization.isPersonal && !unavailableReason) unavailableReason = "Personal organizations cannot be deleted.";
+}
+
+/** Account authentication and server authority stay in the native deletion bridge. */
+export function OrganizationDelete(props: Props) {
+  const { organization, contextRevision } = props;
+  const unavailableReason = props.unavailableReason || (organization.isPersonal ? "Personal organizations cannot be deleted." : undefined);
+  // Another organization, name, role or context starts over: an open confirmation never carries across.
+  // A key and not an effect: an effect also ran after the first appearance and could undo a press made by then.
+  return <Confirmation key={JSON.stringify([organization.id, organization.name, organization.role, contextRevision, unavailableReason ?? null])}
+    {...props} unavailableReason={unavailableReason} />;
+}
+
+function Confirmation({ organization, contextRevision, unavailableReason, pending = false, remove, onDeleted }: Props) {
   const [confirmation, setConfirmation] = useState<OrganizationDeleteConfirmation | null>(null);
   const [typed, setTyped] = useState("");
   const [cleanupQueued, setCleanupQueued] = useState(false);
@@ -35,18 +46,8 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   // Read on submit as well as render: an old confirmation never authorizes a new context.
   const current = useRef({ organization, contextRevision, unavailableReason, pending });
   current.current = { organization, contextRevision, unavailableReason, pending };
-  useEffect(() => {
-    epoch.current += 1;
-    setConfirmation(null);
-    setTyped("");
-    setError(null);
-    setShowCleanup(false);
-    setCopied(false);
-    setBusy(false);
-    setCleanupQueued(false);
-    flight.current = false;
-    return () => { epoch.current += 1; };
-  }, [organization.id, organization.name, organization.role, contextRevision, unavailableReason]);
+  // What is still under way when this one goes must not show up in the next.
+  useEffect(() => () => { epoch.current += 1; }, []);
 
   if (organization.role !== "owner" && organization.role !== "admin") return null;
   if (!unavailableReason && !organizationDeletionOffered(organization)) return null;
@@ -104,20 +105,19 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
             <p className="text-xs">{text.prompt}</p>
             <div className="flex items-center gap-2">
               {/* The body is not selectable (app.css); the name is, so it can be copied by hand too. */}
-              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all rounded bg-well px-1.5 py-0.5 text-xs font-medium">{confirmation.confirmationName}</span>
-              <Button type="button" size="sm" variant="outline" aria-label={text.copy} title={text.copy} disabled={working}
+              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all text-sm font-medium">{confirmation.confirmationName}</span>
+              <Button type="button" size="sm" variant="ghost" aria-label={text.copy} title={text.copy} disabled={working}
                 onClick={() => copyName(confirmation.confirmationName)}>
-                {copied ? <Check /> : <Copy />} {copied ? text.copied : text.copy}
+                <CopySwap copied={copied} /> {copied ? text.copied : text.copy}
               </Button>
             </div>
-            <input aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={working}
-              value={typed} onChange={(event) => setTyped(event.target.value)}
-              className="block h-8 w-full rounded-md border border-hairline bg-well px-2 text-sm" />
+            <TextField aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={working}
+              value={typed} onChange={(event) => setTyped(event.target.value)} />
             <div className="flex gap-2">
-              <Button type="submit" variant="destructive" size="sm" disabled={working || !confirmed}>
+              <Button type="submit" variant="danger" size="sm" disabled={working || !confirmed}>
                 {working && <ProcessingMark size="icon" tone="current" decorative />} {text.confirm(confirmation.confirmationName)}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
+              <Button type="button" size="sm" variant="ghost" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
             </div>
           </form>
         ) : <Button className="mt-3" variant="destructive" size="sm" disabled={working || !contextRevision || !organization.name}

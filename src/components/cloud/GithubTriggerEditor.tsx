@@ -4,15 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
 import { AUTOMATION_INPUT, AUTOMATION_LABEL, AUTOMATION_WARNING_NOTE } from "@/components/automations/automationFormStyles";
-import { githubTriggerError } from "@/lib/cloudSchedules";
+import { GITHUB_EVENTS, githubTriggerError } from "@/lib/cloudSchedules";
+import { TICKET_EVENT, withSaved } from "@/lib/cloudTicketRuns";
 
-export function GithubTriggerEditor({ value, repositories, onChange }: {
-  value: CloudScheduleGithubTrigger;
-  repositories: CloudSelectedRepository[];
-  onChange: (value: CloudScheduleGithubTrigger) => void;
-}) {
-  const error = githubTriggerError(value, repositories);
-  const repositoryOptions = [
+export function repositoryOptions(repositories: CloudSelectedRepository[]) {
+  return [
     { value: "", label: "Choose a selected repository" },
     ...repositories.map((repo, index) => ({
       value: repo.id ?? `__unavailable_repo_${index}`,
@@ -20,10 +16,20 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
       disabled: repo.state !== "accessible" || !repo.id,
     })),
   ];
+}
+
+export function GithubTriggerEditor({ value, repositories, savedEvent = null, onChange }: {
+  value: CloudScheduleGithubTrigger;
+  repositories: CloudSelectedRepository[];
+  /** The event the automation was saved with. One of a newer server stays on offer, so a save does not change it. */
+  savedEvent?: string | null;
+  onChange: (value: CloudScheduleGithubTrigger) => void;
+}) {
+  const error = githubTriggerError(value, repositories, savedEvent);
 
   return (
     <fieldset
-      className="flex min-w-0 flex-col gap-3 rounded-xl border border-hairline bg-well/60 p-3.5 text-xs"
+      className="flex min-w-0 flex-col gap-3 text-xs"
       aria-label="GitHub event trigger"
     >
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
@@ -33,7 +39,7 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
             aria-label="GitHub repository"
             value={value.repositoryId}
             onValueChange={(repositoryId) => onChange({ ...value, repositoryId })}
-            options={repositoryOptions}
+            options={repositoryOptions(repositories)}
           />
         </div>
         <div className={AUTOMATION_LABEL}>
@@ -41,12 +47,8 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
           <OnyxSelect
             aria-label="GitHub event"
             value={value.event}
-            onValueChange={(event) => onChange({ ...value, event: event as CloudScheduleGithubTrigger["event"] })}
-            options={[
-              { value: "opened", label: "PR opened" },
-              { value: "pushed", label: "PR or branch pushed" },
-              { value: "merged", label: "PR merged" },
-            ]}
+            onValueChange={(event) => onChange({ ...value, event })}
+            options={withSaved(GITHUB_EVENTS, savedEvent && savedEvent !== TICKET_EVENT ? savedEvent : "opened")}
           />
         </div>
       </div>
@@ -64,11 +66,11 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
             <Plus /> Add filter
           </Button>
         </div>
-        <p className="text-2xs leading-relaxed text-faint">
+        <p className="text-xs leading-relaxed text-faint">
           All filters must match (up to five). Label and author ignore case; base branch matches exactly. Author means PR author or push sender. Base branch means PR target or pushed branch. Both label operators exclude pushes because pushes have no PR labels.
         </p>
         {value.filters.map((filter, index) => (
-          <div key={index} className="grid grid-cols-1 gap-1.5 rounded-lg border border-hairline bg-card/60 p-2 @[440px]:grid-cols-[minmax(0,7.5rem)_minmax(0,5.5rem)_minmax(0,1fr)_auto] @[440px]:items-center">
+          <div key={index} className="grid grid-cols-1 gap-1.5 @[440px]:grid-cols-[minmax(0,7.5rem)_minmax(0,5.5rem)_minmax(0,1fr)_auto] @[440px]:items-center">
             <OnyxSelect
               aria-label={`Filter ${index + 1} field`}
               className="h-8 text-xs"
@@ -121,17 +123,17 @@ export function GithubTriggerEditor({ value, repositories, onChange }: {
         >
           Allow pull requests from forks
         </Checkbox>
-        <p className="text-2xs leading-relaxed text-faint">
+        <p className="text-xs leading-relaxed text-faint">
           Opting in lets untrusted fork PR metadata reach the agent under this automation's credentials and approval policy.
         </p>
       </div>
 
       {error && (
-        <p role="status" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive">
+        <p role="status" className="text-xs text-destructive">
           {error}
         </p>
       )}
-      <p className={`${AUTOMATION_WARNING_NOTE} col-span-1 text-2xs`}>
+      <p className={`${AUTOMATION_WARNING_NOTE} col-span-1 text-xs`}>
         GitHub App event access and real delivery still require operator acceptance. Saving an automation does not approve installation changes or enable delivery.
       </p>
     </fieldset>

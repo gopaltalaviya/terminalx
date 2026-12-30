@@ -1,3 +1,4 @@
+import { StateWord } from "@/components/ui/page";
 import type { ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
@@ -142,6 +143,11 @@ export const Chat = memo(function Chat({
   loading = false,
   loadError = null,
   onRetryLoad,
+  hasMoreOlder = false,
+  loadingOlder = false,
+  olderLoadError = null,
+  onLoadOlder,
+  onEnsureAllLoaded,
   footer,
   onSendQueuedNow,
   sending = null,
@@ -222,6 +228,16 @@ export const Chat = memo(function Chat({
   loadError?: string | null;
   /** Read the saved conversation again, offered once a load fails or runs long. */
   onRetryLoad?: () => void;
+  /** Whether older saved turns remain before the currently loaded tail. */
+  hasMoreOlder?: boolean;
+  /** True while an older page of saved turns is currently loading. */
+  loadingOlder?: boolean;
+  /** Error from the last older-page fetch, offered with a Retry button. */
+  olderLoadError?: string | null;
+  /** Fetch the next older page of saved turns (on upward scroll near top or button click). */
+  onLoadOlder?: () => void;
+  /** Fetch all remaining older turns on demand (e.g. when Find in chat opens). */
+  onEnsureAllLoaded?: () => void;
   footer: React.ReactNode;
   /** Send a message queued behind the running turn now, where the backend can (local). */
   onSendQueuedNow?: (seq: number) => void;
@@ -310,7 +326,10 @@ export const Chat = memo(function Chat({
   const pinned = useRef(true);
   /** The scrollTop last seen or set; a scroll event's change from it is the reader's own movement. */
   const lastTop = useRef(0);
-  const [atBottom, setAtBottom] = useState(true);
+  const [following, setFollowing] = useState(true);
+  /** The end of the chat is on screen, followed or not: a jump to a turn stops following, though a short chat cannot scroll away from its end. */
+  const [endInView, setEndInView] = useState(true);
+  const atBottom = following || endInView;
   const [hasUnread, setHasUnread] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
@@ -341,6 +360,8 @@ export const Chat = memo(function Chat({
   const heights = useRef(new Map<string, number>());
   /** The turns drawn while the reader is off the bottom, and the scroller's height. */
   const [band, setBand] = useState({ start: 0, end: 0, height: 0 });
+  const beforeTurnsRef = useRef<HTMLDivElement>(null);
+  const beforeTurnsHeight = useRef(0);
   const topSpacer = useRef<HTMLDivElement>(null);
   /** Each turn's top and the list's end, on the heights in `heights`: worked out again whenever one changes. */
   const tops = useRef<number[]>([0]);
@@ -358,11 +379,14 @@ export const Chat = memo(function Chat({
   const [seeking, setSeeking] = useState<{ id: string; turnKey?: string } | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [footerHeight, setFooterHeight] = useState(0);
-  const find = useChatFind({ root, scroller, transcript, footerHeight });
+  const find = useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder, onEnsureAllLoaded });
+  const olderState = useRef({ hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder });
+  olderState.current = { hasMoreOlder, loadingOlder, olderLoadError, onLoadOlder };
+  const prevHeadTurn = useRef<{ key: string | undefined; top: number }>({ key: undefined, top: 0 });
 
   const follow = useCallback((on: boolean) => {
     pinned.current = on;
-    setAtBottom(on);
+    setFollowing(on);
     if (on) {
       setHasUnread(false);
       setUnreadCount(0);
@@ -407,10 +431,13 @@ export const Chat = memo(function Chat({
   const { start, end } = seeking != null
     ? soughtTurn >= 0 ? { start: soughtTurn, end: soughtTurn + 1 } : { start: 0, end: turns.length }
     : tail || !known ? visibleTurns(turnTops, 0, band.height, true) : band;
+  const startRef = useRef(start);
+  startRef.current = start;
 
   /** Which turns the view needs drawn, from where it is over the list now. */
   const readView = useCallback(() => {
     const el = scroller.current;
+    if (el) setEndInView(el.scrollHeight - el.scrollTop - el.clientHeight <= 1);
     const spacer = topSpacer.current;
     if (!el || !spacer) return;
     // The list starts below the content's padding and anything drawn ahead of it.
@@ -435,8 +462,27 @@ export const Chat = memo(function Chat({
     const c = content.current;
     if (!el || !c) return false;
     const box = el.getBoundingClientRect();
-    let shift = 0;
+    let beforeShift = 0;
     let changed = false;
+    const beforeNode = beforeTurnsRef.current;
+    if (beforeNode) {
+      const beforeRect = beforeNode.getBoundingClientRect();
+      const prevHeight = beforeTurnsHeight.current;
+      if (beforeRect.height !== prevHeight) {
+        beforeTurnsHeight.current = beforeRect.height;
+        // Compare the pre-growth bottom against the scroller's top so mounting
+        // or growing above the viewport anchors scrollTop even when the new
+        // height exceeds the remaining scrollTop.
+        if (beforeRect.top + prevHeight <= box.top) beforeShift = beforeRect.height - prevHeight;
+      }
+    } else if (beforeTurnsHeight.current !== 0) {
+      const prevHeight = beforeTurnsHeight.current;
+      beforeTurnsHeight.current = 0;
+      // When start moved past 0, beforeTurns unmounted strictly above the
+      // viewport; subtract its removed height so scrollTop stays anchored.
+      if (startRef.current > 0) beforeShift = -prevHeight;
+    }
+    let shift = beforeShift;
     let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
@@ -446,15 +492,37 @@ export const Chat = memo(function Chat({
       heights.current.set(key, rect.height);
       changed = true;
       firstChanged = Math.min(firstChanged, turnIndices.current.get(key) ?? turnList.current.length);
-      if (rect.bottom <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
+      // Account for pending beforeShift so newly mounted turns are classified against their anchored viewport position.
+      if (rect.bottom - beforeShift <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
     }
     if (changed) topsOf(turnList.current, heights.current, tops.current, firstChanged);
     if (shift && !pinned.current) {
-      el.scrollTop += shift;
+      el.scrollTop = Math.max(0, el.scrollTop + shift);
       lastTop.current = el.scrollTop;
     }
     return changed;
   }, []);
+
+  // Anchor viewport when older turns prepend at the top while unpinned so scrollTop
+  // stays on the exact message the user was reading and does not re-trigger top loads.
+  useLayoutEffect(() => {
+    const prev = prevHeadTurn.current;
+    const headKey = turns[0]?.key;
+    const headTop = turnTops[0] ?? 0;
+    if (prev.key && headKey && prev.key !== headKey && !pinned.current) {
+      const shiftedIndex = turnIndices.current.get(prev.key);
+      const el = scroller.current;
+      if (shiftedIndex !== undefined && shiftedIndex > 0 && el) {
+        const delta = (turnTops[shiftedIndex] ?? 0) - prev.top;
+        if (delta > 0) {
+          el.scrollTop += delta;
+          lastTop.current = el.scrollTop;
+          readView();
+        }
+      }
+    }
+    prevHeadTurn.current = { key: headKey, top: headTop };
+  }, [turns, turnTops, readView]);
 
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
@@ -545,6 +613,13 @@ export const Chat = memo(function Chat({
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
+      // User scrolled upward near the top of a tail-loaded conversation: fetch the next older page.
+      if (moved < 0 && !pinned.current && top < 240) {
+        const older = olderState.current;
+        if (older.hasMoreOlder && !older.loadingOlder && !older.olderLoadError && older.onLoadOlder) {
+          older.onLoadOlder();
+        }
+      }
       readView();
     };
     const keyHost = root.current ?? el;
@@ -942,12 +1017,32 @@ export const Chat = memo(function Chat({
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading remote={remote} onRetry={onRetryLoad} />
           )}
-          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
+          {!turns.length && !hideEmptyState && !live && !sending && !pending && !firstMessage && loadError == null && !loading && !hasMoreOlder && !loadingOlder && !olderLoadError && (
             <div className="flex h-[52vh] min-h-[220px] flex-col items-center justify-center" data-testid="empty-chat-state">
               {emptyState ?? <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
-          {beforeTurns}
+          {start === 0 && beforeTurns ? <div ref={beforeTurnsRef} data-before-turns>{beforeTurns}</div> : null}
+          {!loading && loadError == null && (loadingOlder ? (
+            <div role="status" data-testid="chat-load-earlier-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+              <ProcessingMark tone="current" decorative className="size-3" />
+              Loading earlier messages…
+            </div>
+          ) : olderLoadError ? (
+            <div role="alert" data-testid="chat-load-earlier-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
+                <span className="truncate">Couldn't load earlier messages. Try again.</span>
+              </span>
+              {onLoadOlder && <Button variant="secondary" size="xs" className="shrink-0" onClick={() => { follow(false); onLoadOlder(); }}>Retry</Button>}
+            </div>
+          ) : hasMoreOlder && onLoadOlder ? (
+            <div className="mb-4 flex justify-center" data-testid="chat-load-earlier">
+              <Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => { follow(false); onLoadOlder(); }}>
+                Load earlier messages
+              </Button>
+            </div>
+          ) : null)}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
           {turns.slice(start, end).map((rawTurn, i) => {
             const t = remote ? sanitizeRemoteTurn(rawTurn) : rawTurn;
@@ -1043,14 +1138,16 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-working text-xs">
+            <div className="mb-3.5 text-xs text-muted-foreground">
               <span className="text-shimmer">{COMPACTING_LINE}</span>
             </div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-waiting text-xs">
-              Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
-              {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
+            <div className="mb-3.5">
+              <StateWord tone="attention" live>
+                Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
+                {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
+              </StateWord>
             </div>
           )}
           {transcript.pendingAsks.map((ask) => {
@@ -1155,9 +1252,10 @@ export const Chat = memo(function Chat({
             aria-label={latestAriaLabel}
             title={latestAriaLabel}
             data-latest-state={latestState}
-            // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it.
+            // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it. The
+            // hover is a tint, so it is laid over that surface and does not take its place.
             className={cn(
-              "gap-1.5 rounded-full border bg-popover px-3 shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground",
+              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
               atBottom ? "pointer-events-none" : "pointer-events-auto",
               latestState === "pending"
                 ? "border-warning/45 text-foreground"
@@ -1185,7 +1283,7 @@ export const Chat = memo(function Chat({
             {unreadCount > 0 && (
               <span
                 data-testid="latest-unread-count"
-                className="rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
+                className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
               >
                 {unreadCount} new
               </span>
@@ -1251,7 +1349,7 @@ function ExpiredDecisionNotice({ note }: { note: string }) {
     <p
       role="status"
       data-testid="expired-decision-note"
-      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+      className="mt-1.5 flex items-center gap-1.5 rounded-control border border-warning/30 px-3 py-2 text-xs text-foreground"
     >
       <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
       <span>{note}</span>
@@ -1274,7 +1372,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
   if (elapsed < SLOW_LOAD_MS) {
     // Loading is a label alone; the scene is for a conversation that really is empty.
     return (
-      <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
+      <p role="status" className="tx-late flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
         <ProcessingMark tone="current" decorative className="size-3" />
         Loading the conversation…
       </p>
@@ -1288,7 +1386,7 @@ function ConversationLoading({ remote = false, onRetry }: { remote?: boolean; on
         <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
       </p>
       <p className="max-w-80 text-xs text-faint">
-        {remote ? "Reconnecting to the cloud workspace and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
+        {remote ? "Reconnecting to the cloud VM and loading history…" : "This can take a while after the app or PC closed unexpectedly."}
       </p>
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
     </div>
@@ -1317,7 +1415,7 @@ function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onR
 /** Compact history-load error shown when the chat is already active or has turns on screen. */
 function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
-    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
+    <div role="alert" className="mb-3 flex items-center gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground" data-testid="chat-load-error-inline">
       <span aria-hidden className="flex shrink-0 text-warning"><TriangleAlert className="size-3.5" /></span>
       <div className="min-w-0 flex-1">
         <span>Couldn't load earlier messages.</span>

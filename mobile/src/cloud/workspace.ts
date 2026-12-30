@@ -455,7 +455,7 @@ export class CloudWorkspaceSession {
     validateCloudImages(images);
     if (this.client.connection.state !== "connected") {
       const check = offlineAttachmentSizeGuidance(text, images);
-      throw new CloudSendError("attachment-too-large", check.guidance ?? "Attachments require a running workspace.");
+      throw new CloudSendError("attachment-too-large", check.guidance ?? "Attachments require a running VM.");
     }
     const refs = await this.uploadImages(tabId, images);
     return this.command(tabId, "send", { text, images: refs }, options);
@@ -1176,6 +1176,11 @@ export class CloudWorkspaceSession {
           this.enqueueEvent(tabId, raw);
         },
         {
+          onEvents: (batch) => {
+            for (const raw of batch) {
+              if (isEvent(raw)) this.enqueueEvent(tabId, raw);
+            }
+          },
           onStatus: (change) => {
             const current = this.tabs.get(tabId);
             if (!current) return;
@@ -1194,6 +1199,11 @@ export class CloudWorkspaceSession {
             }
             current.continuous = true;
             this.publish();
+          },
+          onOversized: () => {
+            if (this.viewing.get(tabId) !== entry) return;
+            this.uncaught(tabId);
+            void this.readCheckpoint(tabId);
           },
         },
       );

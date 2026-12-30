@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const {
@@ -232,7 +233,7 @@ it("opens on the + Hub without mounting Git panels or resolving branch labels fo
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, isGit: false }));
   expect(gitPanelMounted).not.toHaveBeenCalled();
   expect(workStatus).not.toHaveBeenCalled();
-  expect((screen.getByTestId("hub-open-changes") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId("hub-open-changes")).toBeNull();
 
   fireEvent.click(screen.getByTestId("hub-open-files"));
   expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
@@ -281,6 +282,74 @@ it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and o
   expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("opens a bot's chat on the Bot tab, its first, and offers it again in the launcher once closed", () => {
+  render(<RightPanel cwd="/bots/b1" isGit={false} gitNote="No repository here" botPage={<p>Its work</p>} browser terminals sessionId="bot-chat" />);
+  const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((item) => item.textContent);
+  expect(tabs()).toEqual(["Bot"]);
+  expect(screen.getByTestId("panel-core-tab-bot").getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("panel-bot").textContent).toBe("Its work");
+  // Why there is no repository is said where the entries that need one are missing: in the launcher, and only there.
+  expect(screen.queryByTestId("panel-no-repository")).toBeNull();
+
+  act(() => showPanelTab("files"));
+  expect(tabs()).toEqual(["Bot", "Files"]);
+  expect(screen.queryByTestId("panel-no-repository")).toBeNull();
+  expect(screen.getByTestId("panel-bot").className).toContain("hidden");
+
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-bot"));
+  expect(screen.queryByTestId("panel-bot")).toBeNull();
+  expect(screen.getByTestId("panel-no-repository").textContent).toBe("No repository here");
+  fireEvent.click(screen.getByTestId("hub-open-bot"));
+  expect(screen.getByTestId("panel-bot")).toBeTruthy();
+});
+
+it("opens a bot's chat on the tab asked for before it was drawn, with the Bot tab before it", () => {
+  showPanelTab("browser");
+  render(<RightPanel cwd="/bots/b1" isGit={false} botPage={<p>Its work</p>} browser sessionId="bot-asked" />);
+  expect(within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Bot", "Browser"]);
+  expect(screen.getByTestId("panel-core-tab-browser").getAttribute("aria-selected")).toBe("true");
+});
+
+it("keeps the bot's page mounted from one of its chats to the next, and each chat's own tabs", () => {
+  const mounted = vi.fn();
+  function Page() {
+    useEffect(() => { mounted(); }, []);
+    return <p>Its work</p>;
+  }
+  const page = <Page />;
+  const view = (sessionId: string) => <RightPanel cwd="/bots/b1" isGit={false} botPage={page} browser sessionId={sessionId} />;
+  const { rerender } = render(view("chat-a"));
+  act(() => showPanelTab("files"));
+  rerender(view("chat-b"));
+  expect(screen.getByTestId("panel-core-tab-bot").getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  rerender(view("chat-a"));
+  expect(screen.getByTestId("panel-core-tab-files").getAttribute("aria-selected")).toBe("true");
+  expect(mounted).toHaveBeenCalledTimes(1);
+});
+
+it("does not draw the bot's page again for an event of the open turn", () => {
+  const drawn = vi.fn();
+  function Page() { drawn(); return <p>Its work</p>; }
+  const page = <Page />;
+  const view = (version: number) => <RightPanel cwd="/bots/b1" isGit={false} botPage={page} sessionId="chat-live" events={[]} version={version} live />;
+  const { rerender } = render(view(1));
+  const before = drawn.mock.calls.length;
+  for (let version = 2; version < 12; version++) rerender(view(version));
+  expect(drawn).toHaveBeenCalledTimes(before);
+});
+
+it("has no Bot tab for any other session, even when one is asked for", async () => {
+  showPanelTab("bot");
+  render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="plain" />);
+  expect(screen.queryByTestId("panel-core-tab-bot")).toBeNull();
+  expect(screen.queryByTestId("hub-open-bot")).toBeNull();
+  act(() => showPanelTab("bot"));
+  expect(screen.queryByTestId("panel-core-tab-bot")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
 
@@ -832,9 +901,9 @@ it("opens files from FileTree directly as top-level RightPanel tabs without crea
 });
 
 it("spawns direct multi-tab top-level terminals from the + Hub with no splash screen or nested tab bar", async () => {
-  // Without terminals support, the Hub Terminal action is cleanly disabled.
+  // Without terminals support, the Hub lists no Terminal.
   const disabledView = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-no-term" />);
-  expect((screen.getByTestId("hub-open-terminal") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId("hub-open-terminal")).toBeNull();
   disabledView.unmount();
 
   render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-terms" />);
@@ -1568,7 +1637,7 @@ it("scopes right-panel swarm indicator and hub subagents strictly to the running
   // Switching in-place to Session B clears Session A's swarm workers and indicator immediately.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-b" />);
   await waitFor(() => {
-    expect(screen.getByTestId("hub-section-subagents").textContent).not.toContain("worker-only-in-a");
+    expect(screen.queryByTestId("hub-section-subagents")?.textContent ?? "").not.toContain("worker-only-in-a");
   });
   expect(screen.queryByTestId("hub-dot-swarm")).toBeNull();
 

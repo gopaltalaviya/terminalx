@@ -2,7 +2,7 @@
 //! person's answer and not an agent's, a branch someone else moved, and
 //! checks GitHub cannot say are all of them.
 
-use super::super::engine::message_held;
+use super::super::engine::{author_started, message_held};
 use super::super::gate::{MORE_CHECKS, MORE_CHECKS_NOTE};
 use super::*;
 
@@ -53,6 +53,7 @@ fn a_reviewer_whose_message_is_held_needs_a_person_and_its_verdict_counts_once_i
     let working = sent(&run, &reviewer);
     assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Review, State::Working, None));
     assert_eq!(working.events.last().unwrap().message, "The message held for the reviewer was sent.");
+    assert_eq!(working.note.as_deref(), Some("The reviewer has its message; waiting for its verdict."));
     run.host.agent(&reviewer, false);
     assert_eq!(run.reviewer(&reviewed(C1, "merge", "[]")).state, State::ReadyToMerge);
     drop(run);
@@ -63,6 +64,27 @@ fn a_reviewer_whose_message_is_held_needs_a_person_and_its_verdict_counts_once_i
     run.host.agent(&reviewer, false);
     turn_failed(&run.host, &reviewer.session_id, &reviewer.tab_id, "Its turn was interrupted.");
     assert_eq!(sent(&run, &reviewer).state, State::NeedsYou);
+}
+
+/// Its turn never began, so nothing but this would ever end the wait.
+#[test]
+fn a_conflict_resolver_whose_message_is_held_needs_a_person_and_goes_on_once_it_is_sent() {
+    let run = Run::start(&github_issue(), false);
+    resolving(&run);
+    let stopped = held(&run, &resolver_tab());
+    assert_eq!((stopped.stage, stopped.state), (Stage::Resolve, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::SessionStopped { role: "conflict resolver".into(), detail: HELD.into() }));
+    // The checkout is still its own, whoever comes to look meanwhile.
+    assert_eq!(run.poll().reason, stopped.reason);
+    assert!(run.pipeline().resolution.is_some() && run.host.aborts().is_empty());
+
+    let working = sent(&run, &resolver_tab());
+    assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::Resolve, State::Working, None));
+    assert_eq!(working.events.last().unwrap().message, "The message held for the conflict resolver was sent.");
+    run.host.agent(&resolver_tab(), false);
+    run.merge_committed();
+    turn_completed(&run.host, "resolver", "t1", Some(&done("Merged the base.")));
+    assert_eq!(run.pipeline().stage, Stage::Review, "{:?}", run.pipeline().note);
 }
 
 /// The message with the failed check is the one held. Sent at last, it is
@@ -110,6 +132,66 @@ fn a_message_not_known_to_be_a_persons_is_no_answer_and_its_turn_pushes_no_ci_fi
     assert_eq!(run.answer().answered, Some(test_failed()));
     run.answered_turn(&done("Fixed the test."));
     assert_eq!(run.host.world().pushes, [C1, C2]);
+}
+
+/// Before the merge stage, another turn starting on the author (such as a
+/// message from another session's agent) puts an uncommitted-changes or
+/// not-done stop back to Working while it runs, and restores the stop if the
+/// turn ends without settling it.
+#[test]
+fn an_agents_turn_on_a_pre_merge_stop_shows_working_and_restores_the_stop_if_unsettled() {
+    let run = Run::start(&github_issue(), true);
+    run.host.world().workspace.dirty = vec!["factory-test-prompt.md".into()];
+    let dirty = run.author(&done("Done."));
+    assert_eq!((dirty.stage, dirty.state), (Stage::PullRequest, State::NeedsYou));
+    assert_eq!(dirty.reason, Some(StopReason::UncommittedChanges { files: vec!["factory-test-prompt.md".into()] }));
+
+    // Another agent wakes the author while the workspace still has uncommitted changes.
+    run.host.world().by_agent.insert(key(&author_tab()));
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    let working = run.pipeline();
+    assert_eq!((working.stage, working.state, working.reason.clone()), (Stage::PullRequest, State::Working, None));
+    assert_eq!(working.answered, Some(StopReason::UncommittedChanges { files: vec!["factory-test-prompt.md".into()] }));
+    assert_eq!(working.events.last().unwrap().kind, "working");
+    assert_eq!(run.kinds().iter().filter(|kind| *kind == "answered").count(), 0);
+
+    // If that turn finishes without settling the uncommitted changes, the stop comes right back.
+    let again = run.answered_turn("Checking that find now.");
+    assert_eq!((again.stage, again.state), (Stage::PullRequest, State::NeedsYou));
+    assert_eq!(again.reason, Some(StopReason::UncommittedChanges { files: vec!["factory-test-prompt.md".into()] }));
+
+    // When a later turn clears the file and reports done, the pull request opens.
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    assert_eq!(run.pipeline().state, State::Working);
+    run.host.world().workspace.dirty.clear();
+    assert_eq!(run.answered_turn(&done("Committed the file.")).stage, Stage::Review);
+    drop(run);
+
+    // At the merge stage, author_started on a failed check still never clears NeedsYou or pushes,
+    // even if asked_by_person() would return true (stale or raced asker state).
+    let run = fixing_ci(FakeHost::new(&github_issue()));
+    run.host.agent(&author_tab(), false);
+    assert_eq!(run.author(&not_done("Still failing.")).state, State::NeedsYou);
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    assert_eq!((run.pipeline().state, run.pipeline().answered), (State::NeedsYou, None));
+    run.host.commit(C2);
+    run.answered_turn(&done("Fixed the test."));
+    nothing_pushed(&run);
+    drop(run);
+
+    // Even before the merge stage, author_started never records a person "answered" event
+    // when asked_by_person() happens to be true.
+    let run = Run::start(&github_issue(), true);
+    run.host.world().workspace.dirty = vec!["notes.txt".into()];
+    assert_eq!(run.author(&done("Done.")).state, State::NeedsYou);
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    let working = run.pipeline();
+    assert_eq!((working.state, working.events.last().unwrap().kind.as_str()), (State::Working, "working"));
+    assert_eq!(run.kinds().iter().filter(|kind| *kind == "answered").count(), 0);
 }
 
 #[test]

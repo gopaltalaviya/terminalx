@@ -549,7 +549,7 @@ describe("TabView recovery lifecycle", () => {
     emit(request);
     emit(request);
     act(() => setTabStatus(session.id, session.tabs[0].id, "waiting"));
-    expect(screen.getAllByText("Run a command")).toHaveLength(1);
+    expect(screen.getAllByText("Run a command?")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: option === "allow" ? /^Allow/ : /^Deny/ }));
     fireEvent.click(screen.getByRole("button", { name: option === "allow" ? /^Allow/ : /^Deny/ }));
     expect(mocks.invoke.mock.calls.filter(([c]) => c === "respond_permission")).toHaveLength(1);
@@ -558,7 +558,7 @@ describe("TabView recovery lifecycle", () => {
     // request must still leave one usable card until the owner settles it.
     expect(screen.getByRole("button", { name: /^Allow/ })).toBeTruthy();
     emit(request);
-    expect(screen.getAllByText("Run a command")).toHaveLength(1);
+    expect(screen.getAllByText("Run a command?")).toHaveLength(1);
     emit({ type: "permission_decided", requestId: "codex-request", allowed: option === "allow", label: option === "allow" ? "Allowed" : "Denied", automatic: false });
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Allow/ })).toBeNull());
     emit(request);
@@ -903,5 +903,17 @@ describe("TabView recovery lifecycle", () => {
     // Unlike a composer send, recovery does not put what it sent into the draft.
     expect(getDraft(session.tabs[0].id)).toBe("");
     expect(screen.getByLabelText("Session recovery")).toBeTruthy();
+  });
+
+  it("shows a checkout refusal notice when Continue here is refused on an idle tab", async () => {
+    const refusal = "This checkout is reserved for conflict resolution. Wait for the resolver to finish before starting another turn.";
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string, args: unknown) => command === "send_message"
+      ? Promise.reject(refusal)
+      : original(command, args));
+    render(<Harness />);
+    emit({ type: "recovery", kind: "disconnected" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
+    await waitFor(() => expect(screen.getByText(refusal)).toBeTruthy());
   });
 });

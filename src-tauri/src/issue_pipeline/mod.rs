@@ -15,6 +15,9 @@
 //!    condition holds for the pull request's current head. A run in
 //!    [`trial`] stops there too, and records what the switch would have done.
 //!
+//! A merge is the end of it, unless the branch goes on: new commits with
+//! another open pull request are carried by the same run, from the review on.
+//!
 //! The pipeline never acts on what a session seems to mean. The author says
 //! "done" in a status block and the reviewer gives its verdict in a review
 //! block ([`verdict`]); a reply without one is asked for it once and then left
@@ -27,10 +30,13 @@
 //! workspace is: the desktop backend for a project on this computer
 //! ([`desktop`]), the workspace's runtime for a cloud one ([`runtime`]). A
 //! cloud workspace never merges by itself: it stops at *Ready to merge*, and
-//! a person merges from the issue page with their own `gh`, pinned the same way.
+//! a person merges from the issue page with their own `gh`, pinned the same
+//! way. One that carries a ticket for an automation that has verified results
+//! merged asks the server to do it instead ([`ticket`]).
 
 pub mod admission;
 pub mod auto_pr;
+pub mod awake;
 pub mod carry;
 pub mod categories;
 pub mod ci_fix;
@@ -43,9 +49,11 @@ pub mod engine;
 mod engine_tests;
 pub mod gate;
 pub mod host;
+pub mod locks;
 pub mod prompts;
 pub mod runtime;
 pub mod store;
+pub mod ticket;
 pub mod trial;
 pub mod verdict;
 
@@ -147,12 +155,14 @@ pub struct Event {
     /// `started`, `workDone`, `pullRequest`, `tracker`, `reviewRequested`,
     /// `reviewPending`, `reviewAgain` (a review set aside because the branch
     /// moved during it, asked again in the same round), `verdict`, `findingsPosted`, `findingsSent`, `pushed`,
+    /// `followUp` (an issue for the small findings a merge left open),
     /// `reminder`, `waiting`, `readyToMerge`, `needsYou`, `answered`, `merged`,
-    /// `stopped`, `resumed`, `participantsReleased`, `lateReply`, `autoMerge`, `resolveConflicts`,
+    /// `stopped`, `resumed`, `participantsReleased`, `lateReply`, `autoMerge`, `resolveConflicts`, `projectSettings`,
     /// `resolutionRequested`, `resolutionPending` (a resolver waiting on work
     /// it left running), `resolved`, `resolutionStopped`, `mergeAborted`
     /// (a resolver's unfinished merge undone), `mergeLeft` (one left as it
-    /// is, and why), `note`.
+    /// is, and why), `nextPullRequest` (a merged run going on with another
+    /// pull request of its branch), `note`.
     pub kind: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,7 +199,8 @@ pub struct Pipeline {
     pub trial: Option<trial::Trial>,
     #[serde(default)]
     pub resolve_conflicts: bool,
-    /// "Fix failed checks", for this run. Never on in a cloud workspace.
+    /// "Fix failed checks", for this run. In a cloud workspace only on for a
+    /// ticket, inside its review rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fix_checks: bool,
     /// Started because automation is on by default in the chat box, not for a
@@ -205,6 +216,12 @@ pub struct Pipeline {
     /// there before is nobody's finished work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby_from: Option<String>,
+    /// This run was asked for, and its author finished without a commit, so it
+    /// waits on standby since ([`Self::rest_empty`]). Unlike one that is only
+    /// on by default it goes ahead with the switches it was started with, and
+    /// a default that is off since does not hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub came_up_empty: bool,
     /// The tabs that have the instructions of a run on standby. One whose
     /// reply shows that it does not (they were lost with a message, a
     /// `/clear` or a restart) is taken out, and the next message a person
@@ -236,11 +253,27 @@ pub struct Pipeline {
     /// the merge is a person's, made from their computer with their own `gh`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud: bool,
+    /// The ticket of a cloud automation this workspace was started for. A
+    /// field of its own, not another state: a build that does not know it
+    /// shows a cloud workspace's pipeline, which a person merges.
+    #[serde(default, deserialize_with = "ticket::record", skip_serializing_if = "Option::is_none")]
+    pub ticket_run: Option<ticket::TicketRun>,
+    /// How often in a row a restart of this computer's runtime cut off a turn
+    /// that was then taken up again. A cloud ticket counts its own
+    /// ([`ticket::TicketRun::continued`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub continued: u32,
     /// The issue's text as the session was started with it, for the
     /// reviewer, where the tracker cannot be read again (a cloud workspace
     /// has no Linear key, and its GitHub token no access to issues).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_body: Option<String>,
+    /// What the automation that started this asks for, for the reviewer: as
+    /// its owner wrote it, its `{{placeholders}}` not filled in, so that no
+    /// word of the issue's is taken for the owner's. Kept from the start,
+    /// since the automation may be edited meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default)]
     pub stopped: bool,
     pub stage: Stage,
@@ -289,6 +322,18 @@ pub struct Pipeline {
     /// The last review whose findings reached the author.
     #[serde(default)]
     pub findings_sent_round: u32,
+    /// The passed review whose small findings went to the author before the
+    /// merge. Once for a pull request: what is open after that waits for
+    /// `follow_up`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mended_round: u32,
+    /// Somebody wrote to the author, answered or stopped it while it looked at
+    /// them. Its silence then no longer sends the reviewed commit on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_spoke: bool,
+    /// The issue opened for the small findings the merge left open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
     /// The reviewer's last verdict, with the findings still open at its commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
@@ -298,6 +343,12 @@ pub struct Pipeline {
     pub failed_local_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_check: Option<LocalCheck>,
+    /// Which Apps check nothing here, as asked for the newest head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_apps: Option<AskedQuietApps>,
+    /// Since when the merge of a commit has lost the race with other ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_moved: Option<BaseMoved>,
     #[serde(default)]
     pub checking_locally: bool,
     /// The areas of the reviewed diff that called for a security pass.
@@ -323,6 +374,14 @@ pub struct Pipeline {
     pub merge_refused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergeRecord>,
+    /// The pull requests of this branch that were merged before `pr`, the
+    /// oldest first. Everything else in the record is about `pr`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierPullRequest>,
+    /// A person continued the merged run's session with everything switched
+    /// off: it goes on with another pull request only when it is asked to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     /// Conversations told that the pipeline ended while they were in a turn.
     /// Each one's agent is stopped when that turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -331,6 +390,38 @@ pub struct Pipeline {
     pub events: Vec<Event>,
     pub created: String,
     pub modified: String,
+}
+
+/// A pull request this run carried to its merge before its branch went on
+/// with another one: what is worth reading of it later. Nothing here decides
+/// anything about the one the run is on now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierPullRequest {
+    pub pr: PrLink,
+    pub merged: MergeRecord,
+    /// How many reviews it took, and the last one's verdict.
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
+    /// What automatic merge would have done with it, for a run in Trial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trial_decisions: Vec<trial::Decision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUp {
+    /// `#12`, or `ENG-12`.
+    pub identifier: String,
+    pub url: String,
+    /// How many findings it lists.
+    pub findings: u32,
 }
 
 /// The checks on a pull request's head while its merge waits on them, or
@@ -374,6 +465,23 @@ pub struct HeadWait {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseMoved {
+    pub commit: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedQuietApps {
+    pub head: String,
+    pub at: String,
+    /// `None`: GitHub gave no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<crate::github::QuietApps>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,10 +585,34 @@ pub fn needs_person(pipeline: &Pipeline) -> bool {
 }
 
 impl Pipeline {
+    /// Whether this pipeline has already moved past waiting on standby: once
+    /// it has a pull request, resolution, local check, or helper tab, keeping
+    /// `standby` set would hide its reservation from the UI and from polling.
+    pub fn has_left_standby(&self) -> bool {
+        self.stage != Stage::Work
+            || self.pr.is_some()
+            || self.resolution.is_some()
+            || self.interrupted_resolution.is_some()
+            || self.checking_locally
+            || self.resolver.is_some()
+            || self.reviewer.is_some()
+            || self.resolutions > 0
+    }
+
     /// No longer only on by default: a run like any other.
     pub fn stand_up(&mut self) {
         self.standby = false;
         self.standby_from = None;
+        self.came_up_empty = false;
+        self.told.clear();
+    }
+
+    /// The work a run was asked for ended without a commit: it waits for one
+    /// quietly, from the commit `head`, as a run on standby does.
+    pub fn rest_empty(&mut self, head: &str) {
+        self.standby = true;
+        self.standby_from = Some(head.to_string());
+        self.came_up_empty = true;
         self.told.clear();
     }
 

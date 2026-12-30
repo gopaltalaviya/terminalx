@@ -2,7 +2,7 @@
  * PRO-634: Branch / PR Tab (Superdesign 34.01).
  *
  * Combines GitSyncBar, PR Summary Card (Draft/Open/Merged/Closed badges,
- * forge badge, reviewers, body, Driver CTAs, Autopilot toggle), live CI Checks
+ * forge badge, reviewers, body, Driver CTAs, Autopilot toggle), live CI checks
  * (`PrChecksList`), Graphite/GitHub Stack Card, Viewer read-only cue, and
  * launches `CheckLogModal`, `PrThreadsSheet`, `CreatePrSheet`, and `MergePrSheet`.
  */
@@ -164,9 +164,11 @@ export function PrTab({
     await prSync.markReady(pr.number, pr.url);
   };
 
-  const handleToggleAutopilotQuick = async () => {
+  /** Off is one tap. On agrees to a merge, so it is switched on in the merge sheet, which shows the commit and the way. */
+  const handleAutopilot = async () => {
     if (!pr) return;
-    await prSync.setAutopilot(pr.number, !pr.autoMergeEnabled, { url: pr.url });
+    if (!pr.autoMergeEnabled) return setMergeOpen(true);
+    await prSync.setAutopilot(pr.number, false, { url: pr.url });
   };
 
   const prBadge = pr ? prStateBadge(pr, palette, isLight) : null;
@@ -214,16 +216,16 @@ export function PrTab({
           >
             <View style={styles.prTopRow}>
               <View style={styles.prBadgesRow}>
-                <View style={[styles.statePill, { backgroundColor: prBadge.bg }]}>
+                <View style={[styles.statePill]}>
                   <Text style={[styles.statePillText, { color: prBadge.color }]}>{prBadge.label}</Text>
                 </View>
-                <View style={[styles.forgePill, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                <View style={[styles.forgePill]}>
                   <Text style={[styles.forgePillText, { color: palette.muted }]}>
                     {forgeLabel(prSync.info?.forge)} #{pr.number}
                   </Text>
                 </View>
                 {pr.autoMergeEnabled ? (
-                  <View style={[styles.statePill, { backgroundColor: tint(palette.accent, "24") }]}>
+                  <View style={[styles.statePill]}>
                     <Zap size={11} color={palette.accent} />
                     <Text style={[styles.statePillText, { color: palette.accent }]}>Autopilot</Text>
                   </View>
@@ -260,7 +262,7 @@ export function PrTab({
 
             {reviewers.length > 0 ? (
               <View style={styles.reviewersWrap}>
-                <Text style={[styles.eyebrow, { color: palette.muted }]}>REVIEWERS</Text>
+                <Text style={[styles.eyebrow, { color: palette.muted }]}>Reviewers</Text>
                 <View style={styles.reviewerPills}>
                   {reviewers.map((rev) => {
                     const approved = rev.state.toUpperCase() === "APPROVED";
@@ -275,7 +277,6 @@ export function PrTab({
                         key={rev.login}
                         style={[
                           styles.reviewerPill,
-                          { backgroundColor: palette.raised, borderColor: palette.border },
                         ]}
                       >
                         <Text style={[styles.reviewerName, { color: palette.ink }]}>@{rev.login}</Text>
@@ -294,7 +295,7 @@ export function PrTab({
             ) : null}
 
             <View style={styles.prActionRow}>
-              <Pressable
+              <Pressable hitSlop={3}
                 accessibilityRole="button"
                 accessibilityLabel={`Open PR threads${unresolvedCount > 0 ? ` (${unresolvedCount})` : ""}`}
                 onPress={() => setThreadsOpen(true)}
@@ -308,12 +309,12 @@ export function PrTab({
 
               {prSync.canMutate && pr.state === "OPEN" ? (
                 <>
-                  <Pressable
+                  <Pressable hitSlop={3}
                     accessibilityRole="button"
-                    accessibilityLabel={pr.autoMergeEnabled ? "Disable autopilot" : "Enable autopilot"}
+                    accessibilityLabel={pr.autoMergeEnabled ? "Turn off Autopilot" : "Set up Autopilot"}
                     accessibilityState={{ selected: pr.autoMergeEnabled }}
                     disabled={prSync.busy}
-                    onPress={() => void handleToggleAutopilotQuick()}
+                    onPress={() => void handleAutopilot()}
                     style={[
                       styles.secondaryBtn,
                       {
@@ -334,7 +335,7 @@ export function PrTab({
                   </Pressable>
 
                   {pr.isDraft ? (
-                    <Pressable
+                    <Pressable hitSlop={3}
                       accessibilityRole="button"
                       accessibilityLabel="Mark PR ready for review"
                       disabled={prSync.busy}
@@ -342,10 +343,10 @@ export function PrTab({
                       style={[styles.primaryBtn, { backgroundColor: palette.accent, opacity: prSync.busy ? 0.6 : 1 }]}
                     >
                       <CheckCircle2 size={14} color={palette.accentInk} />
-                      <Text style={[styles.primaryBtnText, { color: palette.accentInk }]}>Mark Ready</Text>
+                      <Text style={[styles.primaryBtnText, { color: palette.accentInk }]}>Mark ready</Text>
                     </Pressable>
                   ) : (
-                    <Pressable
+                    <Pressable hitSlop={3}
                       accessibilityRole="button"
                       accessibilityLabel="Open merge PR sheet"
                       disabled={prSync.busy}
@@ -385,7 +386,7 @@ export function PrTab({
             </View>
           </View>
           {prSync.canMutate ? (
-            <Pressable
+            <Pressable hitSlop={1}
               accessibilityRole="button"
               accessibilityLabel="Create PR"
               onPress={() => setCreateOpen(true)}
@@ -407,7 +408,7 @@ export function PrTab({
           <View style={[styles.stackHeader, { borderBottomColor: palette.border }]}>
             <View style={styles.stackTitleRow}>
               <Layers size={14} color={palette.accent} />
-              <Text style={[styles.eyebrow, { color: palette.muted }]}>GRAPHITE STACK</Text>
+              <Text style={[styles.eyebrow, { color: palette.muted }]}>Graphite stack</Text>
             </View>
             <Text style={[styles.stackMeta, { color: palette.muted }]}>
               {graphiteReady.branches.length} branches · base {graphiteReady.rootBase}
@@ -445,7 +446,7 @@ export function PrTab({
           <View style={[styles.stackHeader, { borderBottomColor: palette.border }]}>
             <View style={styles.stackTitleRow}>
               <Layers size={14} color={palette.accent} />
-              <Text style={[styles.eyebrow, { color: palette.muted }]}>PR STACK</Text>
+              <Text style={[styles.eyebrow, { color: palette.muted }]}>PR stack</Text>
             </View>
             <Text style={[styles.stackMeta, { color: palette.muted }]}>
               {githubStack.items.length} PRs · base {githubStack.rootBase}
@@ -471,7 +472,7 @@ export function PrTab({
                   {item.needsRebase ? " · needs rebase" : ""}
                 </Text>
               </View>
-              <View style={[styles.stackStatePill, { backgroundColor: palette.raised }]}>
+              <View style={[styles.stackStatePill]}>
                 <Text style={[styles.stackStateText, { color: palette.muted }]}>
                   {item.isDraft ? "Draft" : item.state}
                 </Text>
@@ -537,9 +538,9 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { padding: 14, gap: 12, paddingBottom: 32 },
   errorBanner: { padding: 11, borderRadius: 12, borderWidth: 1 },
-  errorText: { fontSize: 12.5, fontWeight: "500" },
+  errorText: { fontSize: 13, fontWeight: "500" },
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 10,
@@ -554,31 +555,21 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   prBadgesRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  statePill: {
-    flexDirection: "row",
+  statePill: { flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  statePillText: { fontSize: 11.5, fontWeight: "700" },
-  forgePill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  forgePillText: { fontSize: 11, fontFamily: MONO_FONT, fontWeight: "600" },
+    gap: 4 },
+  statePillText: { fontSize: 12, fontWeight: "600" },
+  forgePill: {  },
+  forgePillText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
   diffCounts: { flexDirection: "row", alignItems: "center", gap: 4 },
   statPill: {
-    fontSize: 11,
+    fontSize: 12,
     fontFamily: MONO_FONT,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
     paddingHorizontal: 5,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: 8,
     overflow: "hidden",
   },
   prTitle: { fontSize: 15, fontWeight: "600", lineHeight: 21 },
@@ -592,23 +583,17 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  branchFlowText: { fontSize: 11.5, fontFamily: MONO_FONT, flex: 1 },
-  authorText: { fontSize: 11 },
-  prBody: { fontSize: 12.5, lineHeight: 18 },
+  branchFlowText: { fontSize: 12, fontFamily: MONO_FONT, flex: 1 },
+  authorText: { fontSize: 12 },
+  prBody: { fontSize: 13, lineHeight: 18 },
   reviewersWrap: { gap: 6 },
-  eyebrow: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  eyebrow: { fontSize: 12, fontWeight: "600" },
   reviewerPills: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  reviewerPill: {
-    flexDirection: "row",
+  reviewerPill: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  reviewerName: { fontSize: 11.5, fontWeight: "600" },
-  reviewerState: { fontSize: 11, fontWeight: "500" },
+    gap: 5 },
+  reviewerName: { fontSize: 12, fontWeight: "600" },
+  reviewerState: { fontSize: 12, fontWeight: "500" },
   decisionNote: { fontSize: 12 },
   prActionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 2 },
   secondaryBtn: {
@@ -621,7 +606,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  secondaryBtnText: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  secondaryBtnText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   primaryBtn: {
     flex: 1,
     minWidth: 110,
@@ -638,7 +623,7 @@ const styles = StyleSheet.create({
   emptyPrCopy: { flex: 1, gap: 3 },
   createPrBtn: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     paddingHorizontal: 14,
     flexDirection: "row",
     alignItems: "center",
@@ -646,7 +631,7 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   stackCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -660,7 +645,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   stackTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  stackMeta: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  stackMeta: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   stackRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -670,17 +655,17 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   stackRowCopy: { flex: 1, minWidth: 0, gap: 2 },
-  stackItemTitle: { fontSize: 12.5, fontWeight: "600", fontFamily: MONO_FONT },
-  stackItemSub: { fontSize: 11, fontFamily: MONO_FONT },
-  stackStatePill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  stackStateText: { fontSize: 10.5, fontWeight: "600" },
+  stackItemTitle: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT },
+  stackItemSub: { fontSize: 12, fontFamily: MONO_FONT },
+  stackStatePill: {  },
+  stackStateText: { fontSize: 12, fontWeight: "600" },
   viewerCue: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 8,
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  viewerCueText: { flex: 1, fontSize: 11.5, lineHeight: 17 },
+  viewerCueText: { flex: 1, fontSize: 12, lineHeight: 17 },
 });

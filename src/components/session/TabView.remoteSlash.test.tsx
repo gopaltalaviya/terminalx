@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type { AgentEvent } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -49,6 +50,7 @@ import { refreshModels } from "@/lib/models";
 import { isMac } from "@/lib/shortcuts";
 import { setFavouriteSlot } from "@/lib/favouriteModels";
 import { resetSnippetsCache } from "@/lib/snippets";
+import { applyEvent } from "@/lib/agentEvents";
 
 class QuietResizeObserver {
   observe() {}
@@ -172,6 +174,23 @@ afterEach(() => {
 });
 
 const field = () => document.querySelector("textarea[data-composer]") as HTMLTextAreaElement;
+
+describe("the project's name in a chat on another device", () => {
+  it.each([
+    ["a paired machine", "machine:m-1:p-1:remote-s1", "machine:m-1:p-1", "orders"],
+    ["a cloud VM without a repository", "cloud:org-1:ws-1:remote-s1", "cloud:org-1:ws-1", undefined],
+  ])("is never the key it is kept under: %s", async (_, key, projectPath, projectName) => {
+    const session = { ...makeSession(`named-${projectPath}`), id: key, projectPath, cwd: projectPath };
+    const tab = Object.assign(session.tabs[0], { status: "waiting" });
+    const { backend } = makeRemoteBackend({ key, projectName });
+    applyEvent({ id: `ask-${key}`, sessionId: "remote-s1", tabId: tab.id, harness: "claude", seq: 1, ts: "2026-12-06T00:00:00Z",
+      payload: { type: "permission_requested", requestId: "r1", toolName: "Bash", input: { command: "echo hi" }, options: [{ id: "once", label: "Allow once", kind: "allow_once" }] } } as AgentEvent);
+    const { container } = render(<TooltipProvider><TabView session={session} tab={tab} active backend={backend} /></TooltipProvider>);
+    await screen.findByRole("button", { name: /^Allow/ });
+    expect(container.textContent).toContain(projectName ? `Ask every time · ${projectName}` : "Ask every time");
+    expect(container.textContent).not.toMatch(/(machine|cloud):|ws-1/);
+  });
+});
 
 describe("TabView unified remote slash commands and model loadouts", () => {
   it.each([true, false])("routes Steer with a screenshot on structured Codex (local=%s)", async (local) => {
@@ -328,6 +347,22 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     fireEvent.click(favRow);
     await waitFor(() => expect(setModel).toHaveBeenCalledWith(tabId, "sonnet"));
     await waitFor(() => expect(setEffort).toHaveBeenCalledWith(tabId, "high"));
+  });
+
+  it("takes a favourite's keys in the open model menu too: the model changes once and the menu closes", async () => {
+    const tabId = `remote-fav-menu-${Math.random().toString(36).slice(2)}`;
+    const session = makeSession(tabId);
+    const { backend, setModel } = makeRemoteBackend();
+    setPrefs({ favourites: [{ provider: "claude", model: "sonnet", effort: null, fast: false }, { provider: "claude", model: "haiku", effort: null, fast: false }], favouritesMigrated: true });
+    render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active backend={backend} /></TooltipProvider>);
+    const modelPicker = screen.getByTestId("model-picker");
+    fireEvent.pointerDown(modelPicker, { button: 0, ctrlKey: false });
+    fireEvent.click(modelPicker);
+    await screen.findByTestId("model-picker-favourites");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "2", code: "Digit2", ...(isMac ? { metaKey: true, ctrlKey: true } : { altKey: true }) });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(tabId, "haiku"));
+    await waitFor(() => expect(screen.queryByTestId("model-picker-favourites")).toBeNull());
+    expect(setModel).toHaveBeenCalledTimes(1);
   });
 
   it("hides app slash commands for view-only remote tabs", () => {

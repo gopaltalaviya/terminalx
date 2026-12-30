@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTabInfo, MachineProject, RuntimeSession, WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import type { CloudWorkspaceConnection } from "@/lib/api";
 import type { MachineConnectionState } from "@/types/machines";
+import { wirePipeline } from "@/test/fakeAutomationMachine";
 import { pairedMachine } from "./machineFixtures.test-utils";
 
 // PRO-346: each paired machine's sidebar section lists its projects and,
@@ -21,7 +22,9 @@ const mocks = vi.hoisted(() => ({
     error: null as string | null,
   },
   listeners: new Set<() => void>(),
+  runs: [] as unknown[],
 }));
+vi.mock("@/lib/machineAutomations", async (original) => ({ ...(await original<object>()), getMachinePipelines: () => mocks.runs }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@/lib/machineConnections", async () => {
@@ -51,6 +54,7 @@ const sessions = await import("@/lib/sessions");
 const experimental = await import("@/lib/experimentalSettings");
 const prefs = await import("@/lib/prefs");
 const filter = await import("@/lib/sidebarFilter");
+const confirm = await import("@/lib/confirm");
 const newSession = await import("./machineNewSession");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 
@@ -61,9 +65,16 @@ class FakeMachine {
   sessions: RuntimeSession[] = [];
   tabs: AgentTabInfo[] = [];
   updates: { sessionId: string; patch: unknown }[] = [];
+  capabilities = ["machine/1"];
+  deleteSession = vi.fn(async (sessionId: string, _options?: unknown) => {
+    this.sessions = this.sessions.filter((item) => item.id !== sessionId);
+    return { sessionId, deleted: [sessionId] };
+  });
+  subscribeSession = vi.fn(async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => { onEvent({ seq: 6, payload: { type: "turn_completed", status: "ok" } }); onEvent({ seq: 7, payload: { type: "turn_checkpoint" } }); options.onReplayed(); return () => {}; });
+  forkAgentTab = vi.fn(async () => ({ sessionId: "s-forked", tabId: "t", note: null, tab: null }));
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   hasCapability(capability: string) {
-    return this.connection.state === "connected" && capability === "machine/1";
+    return this.connection.state === "connected" && this.capabilities.includes(capability);
   }
   onState(listener: (state: WorkspaceConnectionState) => void) {
     this.stateListeners.add(listener);
@@ -177,6 +188,7 @@ beforeEach(() => {
   localStorage.clear();
   mocks.connections = { ready: true, machines: [], states: {}, connections: {}, attachErrors: {}, error: null };
   mocks.listeners.clear();
+  mocks.runs = [];
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "experimental_settings") return { nativeCodex: false };
     return null;
@@ -214,6 +226,28 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(seat.querySelector("[data-row-meta='pr']")?.textContent).toBe("PR #212");
     // The archived session waits for Show archived.
     expect(screen.queryByText("Old archived work")).toBeNull();
+  });
+
+  it("marks a session by where its Autopilot run stands, as the Overview does, unless an agent waits", async () => {
+    const run = (sessionId: string, projectId: string, state: string, change: object = {}) =>
+      wirePipeline(sessionId, state, "2026-11-15T12:00:00Z", { author: { sessionId: `machine:m-mini:${projectId}:${sessionId}`, tabId: "t" }, pr: { number: 9, url: "https://github.com/acme/api/pull/9", base: "main" }, ...change });
+    mocks.runs = [
+      run("s-read", "p-tx", "readyToMerge", { note: "Automatic merge is off for this issue." }),
+      run("s-flaky", "p-tx", "working", { stage: "review" }),
+      run("s-seat", "p-server", "merged"),
+    ];
+    await mountTwo();
+    const [read, flaky, seat] = rows("Mac mini");
+    // Its agents rest, and the machine tells nothing of a pull request: without the run this row said "No changes".
+    expect(read.getAttribute("data-status")).toBe("ready_to_merge");
+    expect(read.querySelector("[data-row-meta='pr']")?.textContent).toBe("PR #9");
+    expect(within(read).getByRole("button", { description: "Ready to merge · PR #9" })).toBeTruthy();
+    expect(read.querySelector("[data-session-status]")?.getAttribute("title")).toBe("Ready to merge: Automatic merge is off for this issue. PR #9.");
+    expect(flaky.getAttribute("data-status")).toBe("needs_attention");
+    expect(seat.getAttribute("data-status")).toBe("merged");
+    expect(seat.querySelector("[data-row-meta='time']")).not.toBeNull();
+    // A machine without runs keeps its sessions' own marks.
+    expect(rows("dev-server")[0].getAttribute("data-status")).toBe("no_changes");
   });
 
   it("has a header with the machine's icon, name, state, + and fold", async () => {
@@ -262,7 +296,7 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(titles()).toEqual(["Add read markers", "Bisect the flaky relay e2e"]);
     fireEvent.click(screen.getByRole("button", { name: "Session menu for Bisect the flaky relay e2e" }));
     const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim());
-    expect(items).toEqual(["Rename", "Pin", "Transfer to another machine…", "Archive"]);
+    expect(items).toEqual(["Rename", "Pin", "Fork", "Stop", "Mark as unread", "Copy name", "Copy session ID", "Transfer to another machine…", "Archive", "Delete session…"]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Pin/ }));
     await waitFor(() => expect(mini.updates).toEqual([{ sessionId: "s-flaky", patch: { pinned: true } }]));
     // Pinned, the older session moves above the newer one, as a pinned local row does.
@@ -270,9 +304,51 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(within(rows("Mac mini")[0]).getByLabelText("Pinned")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Session menu for Bisect the flaky relay e2e" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Archive/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Archive/ }));
     await waitFor(() => expect(mini.updates.at(-1)).toEqual({ sessionId: "s-flaky", patch: { archived: true } }));
     await waitFor(() => expect(screen.queryByText("Bisect the flaky relay e2e")).toBeNull());
+  });
+
+  it("forks, copies and deletes a session from its row, each on the machine", async () => {
+    mini.capabilities = ["machine/1", "session/2", "session/6", "checkpoints/1", "agent-commands/1"];
+    await mountTwo();
+    mini.tabs = [{ tabId: "s-read-tab", sessionId: "s-read", lastSeq: 7 } as unknown as AgentTabInfo];
+    const open = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Session menu for Add read markers" }));
+      await screen.findAllByRole("menuitem");
+    };
+    // The machine may refuse a copy: its reason stands under the row, and nothing else is opened.
+    const before = sessions.getSessionStore().selectedSessionId;
+    mini.forkAgentTab.mockRejectedValueOnce(new Error("Unknown Claude transcript record 'new-kind'. Nothing was reset."));
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
+    expect(await screen.findByText("Unknown Claude transcript record 'new-kind'. Nothing was reset.")).toBeTruthy();
+    expect(sessions.getSessionStore().selectedSessionId).toBe(before);
+    mini.forkAgentTab.mockClear();
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork" }));
+    await waitFor(() => expect(mini.forkAgentTab).toHaveBeenCalledWith({ sessionId: "s-read", tabId: "s-read-tab", endSeq: 6, into: "session" }));
+    await waitFor(() => expect(sessions.getSessionStore().selectedSessionId).toBe("machine:m-mini:p-tx:s-forked"));
+
+    await open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete session…" }));
+    await waitFor(() => expect(confirm.pendingConfirm()).not.toBeNull());
+    expect(mini.deleteSession).not.toHaveBeenCalled();
+    act(() => confirm.answerConfirm(confirm.pendingConfirm()!.id, "action"));
+    await waitFor(() => expect(mini.deleteSession).toHaveBeenCalledWith("s-read", { removeWorktree: false, confirmedUnsafe: undefined }));
+    await waitFor(() => expect(screen.queryByText("Add read markers")).toBeNull());
+  });
+
+  it("shows what the TerminalX there is too old for, and says so", async () => {
+    await mountTwo();
+    fireEvent.click(screen.getByRole("button", { name: "Session menu for Add read markers" }));
+    const fork = await screen.findByRole("menuitem", { name: "Fork" });
+    expect(fork.getAttribute("aria-disabled")).toBe("true");
+    expect(fork.getAttribute("title")).toMatch(/^Mac mini runs .*TerminalX.*\. Update it to fork a chat from here\.$/);
+    // Copying needs nothing of the machine.
+    expect(screen.getByRole("menuitem", { name: "Copy session ID" }).getAttribute("aria-disabled")).toBeNull();
+    // An idle chat has nothing to stop.
+    expect(screen.queryByRole("menuitem", { name: "Stop" })).toBeNull();
   });
 
   it("keeps an unreachable machine's section dimmed with its last known sessions, and refuses changes there", async () => {

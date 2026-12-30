@@ -53,7 +53,7 @@ try {
       await page.getByRole("button", { name: `${longName} section`, exact: true }).waitFor();
       check(Math.abs((await rail.boundingBox()).width - width) <= 1, `actual sidebar width ${width}`);
       const release = page.getByRole("group", { name: `${longName} section`, exact: true });
-      for (const name of ["My workspaces", "Shared with me", longName, "Empty"]) {
+      for (const name of ["My VMs", "Shared with me", longName, "Empty"]) {
         const group = page.getByRole("group", { name: `${name} section`, exact: true });
         const row = group.getByTestId("cloud-section-row");
         await row.hover();
@@ -67,9 +67,9 @@ try {
       }
       check(await release.getByTestId("cloud-section-name").evaluate((el) => el.scrollWidth > el.clientWidth), `${width}px long name truncates`);
       check(await page.getByRole("region", { name: "Following", exact: true }).isVisible(), `${width}px Following preserved`);
-      check(await page.getByRole("group", { name: "My workspaces section", exact: true }).getByLabel("1 workspaces", { exact: true }).isVisible(), `${width}px owned count from catalog`);
-      check(await page.getByRole("group", { name: "Shared with me section", exact: true }).getByLabel("2 workspaces", { exact: true }).isVisible(), `${width}px shared count from catalog`);
-      let panel = await menu(page, "My workspaces");
+      check(await page.getByRole("group", { name: "My VMs section", exact: true }).getByLabel("1 VMs", { exact: true }).isVisible(), `${width}px owned count from catalog`);
+      check(await page.getByRole("group", { name: "Shared with me section", exact: true }).getByLabel("2 VMs", { exact: true }).isVisible(), `${width}px shared count from catalog`);
+      let panel = await menu(page, "My VMs");
       check(await panel.getByRole("menuitem", { name: "Rename section", exact: true }).isDisabled(), `${width}px built-in rename disabled`);
       check(await panel.getByRole("menuitem", { name: "Delete section", exact: true }).isDisabled(), `${width}px built-in delete disabled`);
       check(await panel.getByText("Built-in sections can't be deleted").isVisible(), `${width}px built-in explanation`);
@@ -98,15 +98,15 @@ try {
       const input = page.getByRole("textbox", { name: "Section name", exact: true });
       await reachable(input, `${width}px inline name`);
       await input.fill("Review"); await input.press("Enter");
-      check(await page.getByRole("group", { name: "Review section", exact: true }).getByText("Drag a workspace here", { exact: true }).isVisible(), `${width}px new section drop hint`);
+      check(await page.getByRole("group", { name: "Review section", exact: true }).getByText("Drag a VM here", { exact: true }).isVisible(), `${width}px new section drop hint`);
       // Real keyboard DnD reaches empty sections, with no membership mutation.
-      const handle = page.getByRole("button", { name: "Move workspace Owned workspace", exact: true });
+      const handle = page.getByRole("button", { name: "Move VM Owned workspace", exact: true });
       await handle.focus(); await page.keyboard.press("Space");
       // dnd-kit's KeyboardSensor adds its keydown listener in a zero-delay timer, set as Space picks the workspace up: a
       // key sent before it ran is lost and the drag never moves (as in sidebar-order.mjs's pickedUp). Once the grip is
       // held, one timer set now runs after the sensor's, so it is listening. (Not the pickup's words: dnd-kit replaces
       // them at once with the section the workspace is over.)
-      await page.waitForFunction(() => document.querySelector('[aria-label="Move workspace Owned workspace"]')?.getAttribute("aria-pressed") === "true");
+      await page.waitForFunction(() => document.querySelector('[aria-label="Move VM Owned workspace"]')?.getAttribute("aria-pressed") === "true");
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve)));
       await page.keyboard.press("ArrowDown");
       await page.getByText("Over Empty", { exact: true }).waitFor();
@@ -114,10 +114,13 @@ try {
       await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").waitFor();
       check(await release.getByTestId("cloud-workspace-group").count() === 0, `${width}px keyboard moves only the selected workspace`);
       const target = page.getByRole("group", { name: "Review section", exact: true });
-      // The keyboard drop's own movement ends first: a press while it lasts picks nothing up.
-      await page.waitForFunction(() => !document.querySelector('[aria-label="Move workspace Owned workspace"]')?.hasAttribute("aria-pressed"));
-      await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
-        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+      // A drop's own movement ends first: a press while it lasts picks nothing up.
+      const dropEnded = async () => {
+        await page.waitForFunction(() => !document.querySelector('[aria-label="Move VM Owned workspace"]')?.hasAttribute("aria-pressed"));
+        await page.evaluate(() => Promise.all(document.querySelector('[data-testid="conversation-list"]').getAnimations({ subtree: true })
+          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+      };
+      await dropEnded();
       await handle.scrollIntoViewIfNeeded();
       const from = await handle.boundingBox(), to = await target.boundingBox();
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -130,6 +133,7 @@ try {
       await target.getByTestId("cloud-workspace-group").waitFor();
       check(await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").count() === 0, `${width}px pointer moves a workspace into an empty section`);
       const beforeOutside = await target.getByTestId("cloud-workspace-group").count();
+      await dropEnded();
       const start = await handle.boundingBox();
       await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2); await page.mouse.down();
       await page.mouse.move(900, 100, { steps: 12 });
@@ -137,7 +141,7 @@ try {
       // Not "Outside a section" alone: dnd-kit says it when the section under the drag changes to none, and a drag first
       // drawn with all twelve moves done (a busy runner, 3 of 3 on a Mac with 30 ms after each move) was never over one.
       await page.waitForFunction(() => {
-        const held = document.querySelector('[aria-label="Move workspace Owned workspace"]')?.getAttribute("aria-pressed") === "true";
+        const held = document.querySelector('[aria-label="Move VM Owned workspace"]')?.getAttribute("aria-pressed") === "true";
         const said = document.querySelector('[id^="DndLiveRegion-"]')?.textContent ?? "";
         return held && (said === "Outside a section" || said.startsWith("Picked up Owned workspace"));
       });

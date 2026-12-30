@@ -30,12 +30,17 @@ const checkpointRows = vi.hoisted(() => ({ value: [] as CloudSessionRow[], manag
 const cloudActions = vi.hoisted(() => ({
   stopCloudAgent: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})),
   forkAgentTab: vi.fn(async () => ({ sessionId: "s-forked", tabId: "t-forked", note: null, tab: null })),
+  openWorkspaceSplitPane: vi.fn(),
   connected: false,
   canFork: false,
 }));
 const presence = vi.hoisted(() => ({ ready: false, workspaces: [] as import("@/lib/api").PresenceReadResponse["workspaces"] }));
 vi.mock("@/lib/cloudPresence", () => ({
   useCloudPresence: () => ({ state: "live", activeMembers: [], workspaces: presence.workspaces }),
+}));
+vi.mock("@/lib/workspaceSplitTree", async (original) => ({
+  ...await original<typeof import("@/lib/workspaceSplitTree")>(),
+  openWorkspaceSplitPane: (...args: unknown[]) => cloudActions.openWorkspaceSplitPane(...args),
 }));
 vi.mock("@/lib/cloudAgents", async (original) => ({
   ...await original<typeof import("@/lib/cloudAgents")>(),
@@ -53,7 +58,13 @@ vi.mock("@/lib/cloudConnections", async (original) => ({
           connection: { state: "connected", authority: "manage" },
           hasCapability: (cap: string) => cap === "checkpoints/1" && cloudActions.canFork,
           forkAgentTab: cloudActions.forkAgentTab,
-          listAgentTabs: async () => [{ tabId: "t-1", sessionId: "s-1", lastSeq: 12 }],
+          // After a turn the runtime writes its checkpoint, at which no copy can end.
+          subscribeSession: async (_session: string, _tab: string, onEvent: (event: unknown) => void, options: { onReplayed: () => void }) => {
+            onEvent({ seq: 11, payload: { type: "turn_completed", status: "ok" } });
+            onEvent({ seq: 12, payload: { type: "turn_checkpoint" } });
+            options.onReplayed();
+            return () => {};
+          },
         } as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient)
       : null,
 }));
@@ -68,7 +79,7 @@ function project(grouped: boolean): CloudProject {
   const item = { workspace: { id: "one", orgId: "workspace-org", name: "One", state: "ready", provider: "box", authority: "participate", launch: { state: "failed", phase: "failed", category: "agent-sign-in-required", timings: { failedAt: 10 } } }, latestOperation: null } as unknown as CloudWorkspaceListItem;
   return { key: "cloud:workspace-org:github.com/acme/api", orgId: "workspace-org", identity: "github.com/acme/api", fullName: "acme/api", selected: true, pinned: false, blank: false, workspaces: [{ key: "cloud:workspace-org:one", item, placedBy: "server" }, ...(grouped ? [{ key: "cloud:workspace-org:two" as const, item: { workspace: { ...item.workspace, id: "two", name: "Two", launch: null }, latestOperation: null }, placedBy: "server" as const }] : [])] };
 }
-afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; checkpointRows.manage = false; cloudActions.connected = false; cloudActions.canFork = false; cloudActions.stopCloudAgent.mockClear(); cloudActions.forkAgentTab.mockClear(); presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
+afterEach(() => { owners.enabled = false; owners.members = []; owners.error = null; checkpointRows.value = []; checkpointRows.manage = false; cloudActions.connected = false; cloudActions.canFork = false; cloudActions.stopCloudAgent.mockClear(); cloudActions.forkAgentTab.mockClear(); cloudActions.openWorkspaceSplitPane.mockClear(); presence.ready = false; presence.workspaces = []; cleanup(); takeOrganizationRequest(); takeAgentLoginsRequest("workspace-org"); });
 describe("attention under the workspace's sidebar row", () => {
   it.each([false, true])("shows a visible reason and separate accessible button (grouped=%s)", (grouped) => {
     render(<CloudProjectGroup project={project(grouped)} onLifecycle={() => undefined} />);
@@ -120,7 +131,7 @@ it("renders the operation failure beneath Needs attention", () => {
   row.latestOperation = { action: "resume", state: "failed", errorCode: "cloud_provider_unavailable" } as never;
   render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
   expect(screen.getByTestId("cloud-row-attention").textContent).toContain("The provider did not answer.");
-  expect(screen.getByRole("button", { name: "Retry resume" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry wake" })).toBeTruthy();
 });
 
 it("says in the sidebar that a workspace's machine is gone, with no Retry resume (#1581)", () => {
@@ -131,11 +142,11 @@ it("says in the sidebar that a workspace's machine is gone, with no Retry resume
   row.latestOperation = { action: "resume", state: "failed", errorCode: "cloud_provider_not_found" } as never;
   render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
   const notice = screen.getByTestId("cloud-row-attention");
-  expect(notice.textContent).toContain("This workspace's machine no longer exists at the provider.");
+  expect(notice.textContent).toContain("This VM's machine no longer exists at the provider.");
   expect(notice.textContent).not.toContain("cloud_provider_not_found");
-  expect(screen.queryByRole("button", { name: "Retry resume" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Delete workspace" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Create new workspace" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry wake" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Delete VM" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Create new VM" })).toBeTruthy();
 });
 
 // Exercise the actual row builder: mocked prebuilt tabs would hide lost checkpoint dates.
@@ -179,7 +190,7 @@ describe("flat cloud session rows and authorized owner identity", () => {
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.closest("li")?.parentElement?.parentElement?.parentElement?.getAttribute("data-testid")).toBe("cloud-project-sessions");
-      expect(within(row).getByRole("button", { name: "Workspace owner: Avery Owner" })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "VM owner: Avery Owner" })).toBeTruthy();
     }
     expect(rows[0].querySelector('[data-row-meta="pr"]')?.textContent).toBe("PR #42");
     expect(rows[1].querySelector('[data-row-meta="time"]')).toBeTruthy();
@@ -210,8 +221,8 @@ describe("flat cloud session rows and authorized owner identity", () => {
     if (condition === "refused") owners.error = { code: "forbidden" };
     if (condition === "no-access") value.workspaces[0].item.workspace.you = { role: "none" } as never;
     render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
-    expect(screen.queryByRole("img", { name: "Workspace owner unavailable" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Workspace owner: Avery/ })).toBeNull();
+    expect(screen.queryByRole("img", { name: "VM owner unavailable" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /VM owner: Avery/ })).toBeNull();
     expect(screen.queryByText(sidebarOwner.email)).toBeNull();
   });
 
@@ -264,8 +275,8 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis &
       expect(card).toBeTruthy();
       expect(within(card).getByText("Review fix")).toBeTruthy();
       const facts = [...card.querySelectorAll("[data-card-fact]")].map((fact) => fact.getAttribute("data-card-fact"));
-      expect(facts).toEqual(["runs", "branch", "agent", "status"]);
-      expect(within(card).getByText("Cloud workspace One")).toBeTruthy();
+      expect(facts).toEqual(["status", "runs", "branch", "agent"]);
+      expect(within(card).getByText("Cloud VM One")).toBeTruthy();
       expect(within(card).getByText("fix-login")).toBeTruthy();
       expect(card.querySelector("[data-card-fact='project']")).toBeNull();
     } finally {
@@ -325,7 +336,7 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis &
       } as unknown as CloudWorkspaceListItem,
     };
     render(<ArchivedWorkspaces orgId="workspace-org" nodes={[archivedNode]} onLifecycle={() => undefined} />);
-    const toggle = screen.getByRole("button", { name: "Archived workspaces (1)" });
+    const toggle = screen.getByRole("button", { name: "Archived VMs (1)" });
     expect(toggle.className).toContain("focus-visible:ring-inset");
     fireEvent.click(toggle, { detail: 1 });
 
@@ -439,8 +450,57 @@ describe("B1 & B2: Fork and Stop in cloud session ⋮ menu", () => {
     expect(cloudActions.forkAgentTab).toHaveBeenCalledWith({
       sessionId: "s-1",
       tabId: "t-1",
-      endSeq: 12,
+      endSeq: 11,
       into: "session",
     });
+  });
+
+  it("D8: offers both splits in cloud session ⋮ menu without folder-only actions", async () => {
+    checkpointRows.manage = true;
+    const base = loadedSidebarSessions()[0]!;
+    checkpointRows.value = [
+      {
+        ...base,
+        orgId: "workspace-org",
+        workspaceId: "one",
+        sessionId: "s-1",
+        key: "cloud:workspace-org:one:s-1",
+        title: "Cloud split chat",
+        activeTab: "t-1",
+        tabs: [
+          { tabId: "t-1", harness: "claude", title: null, status: "idle", unread: false, pendingApprovals: 0, live: true },
+        ],
+      },
+    ];
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    value.workspaces[0].item.workspace.authority = "manage";
+    render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+    const menuTrigger = screen.getByRole("button", { name: "Session menu for Cloud split chat" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+
+    expect(screen.queryByRole("menuitem", { name: /folder|Finder/i })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Copy path/i })).toBeNull();
+
+    const splitRight = await screen.findByRole("menuitem", { name: /^Open in a split on the right$/ });
+    const splitDown = await screen.findByRole("menuitem", { name: /^Open in a split below$/ });
+    expect(splitRight).toBeTruthy();
+    expect(splitDown).toBeTruthy();
+
+    fireEvent.click(splitRight);
+    expect(cloudActions.openWorkspaceSplitPane).toHaveBeenCalledWith(
+      "remote:cloud:workspace-org:one:s-1",
+      expect.objectContaining({ direction: "horizontal", newKind: "chat", initialTitle: "Cloud split chat" }),
+    );
+
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Open in a split below$/ }));
+    expect(cloudActions.openWorkspaceSplitPane).toHaveBeenLastCalledWith(
+      "remote:cloud:workspace-org:one:s-1",
+      expect.objectContaining({ direction: "vertical", newKind: "chat", initialTitle: "Cloud split chat" }),
+    );
   });
 });

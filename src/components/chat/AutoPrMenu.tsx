@@ -2,16 +2,20 @@ import { useState, type ReactNode } from "react";
 import { ChevronDown, GitMerge, GitPullRequestCreate, Eye, GitBranch } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
+import { MergedCleanupSettings } from "@/components/settings/MergedCleanupSettings";
+import { isMachineKey } from "@/types/target";
 import { errorMessage } from "@/lib/api";
-import { autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
+import { autoPrLeftToPerson, autoPrStoppedBecause, autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
 import { chooseAutoPr } from "@/lib/autoPrChoices";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { autoPrPromise, needsPerson, pipelineHeadline } from "@terminalx/portable/pipelineSummary";
-import { actOnPipeline, pipelineForSession, pipelineModePatch, pipelineSettings, setPipelineAutoMerge, setPipelineResolveConflicts, useIssuePipelines } from "@/lib/issuePipeline";
+import { actOnPipeline, canFixChecks, pipelineForSession, pipelineModePatch, pipelineSettings, setPipelineAutoMerge, setPipelineResolveConflicts, useIssuePipelines } from "@/lib/issuePipeline";
+import { mergedCleanupOn, useMergedCleanup } from "@/lib/mergedCleanup";
 import { automates, type usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { showPanelTab } from "@/lib/panelRequests";
 import { leaveProjectTrial, updateProject } from "@/lib/sessions";
@@ -36,6 +40,8 @@ export interface AutoPrMenuProps {
   unavailable?: string | null;
   /** What it is doing now, in a sentence. */
   note?: string | null;
+  /** Why it is off, where that was not the person's own choice. */
+  off?: string | null;
   /** The words on the button; "Auto PR" until there is something to say. */
   status?: { label: string; attention: boolean } | null;
   busy?: boolean;
@@ -44,6 +50,8 @@ export interface AutoPrMenuProps {
   narrow?: boolean;
   disabled?: boolean;
   footer?: ReactNode;
+  /** Which of its two homes this is; without one it is always drawn. */
+  home?: "bar" | "menu";
 }
 
 const STEPS = {
@@ -96,9 +104,13 @@ function StepRow({ id, step, modeOn, busy }: { id: keyof typeof STEPS; step: Ste
 }
 
 /** The chat box's Auto PR menu: the mode, and the four things it does for the reader. */
-export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, status, busy = false, error, narrow = false, disabled = false, footer }: AutoPrMenuProps) {
+export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, off, status, busy = false, error, narrow = false, disabled = false, footer, home }: AutoPrMenuProps) {
   const menu = useRowMenu();
   const live = on && !unavailable;
+  // Where it cannot work there is nothing to choose, so there is no button that opens only to say so.
+  if (unavailable) return null;
+  // On, it is part of what the next message does, so it stands in the bar. Off, it waits in the + menu.
+  if (home && (home === "bar") !== live) return null;
   const merges = merge.on && !merge.locked;
   const label = live && status ? status.label : "Auto PR";
   return (
@@ -114,8 +126,8 @@ export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, st
           data-testid="auto-pr"
           data-on={live}
           className={cn(
-            "h-7 min-w-0 shrink gap-1.5 rounded-full border border-transparent px-2 text-xs transition-colors hover:bg-veil-raised hover:text-foreground",
-            live ? "text-foreground/90" : "text-faint",
+            "h-8 min-w-0 shrink gap-1.5 px-2",
+            live ? "text-foreground/90" : "text-muted-foreground",
           )}
         >
           <GitPullRequestCreate aria-hidden className={cn("size-3.5 shrink-0", !live ? undefined : status?.attention ? "text-warning" : "text-accent")} />
@@ -136,7 +148,7 @@ export function AutoPrMenu({ on, onToggle, resolve, merge, unavailable, note, st
           <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
             <span className="font-medium text-foreground">Auto PR</span>
             <span className="text-2xs leading-snug text-muted-foreground">
-              {unavailable ?? (on ? note ?? autoPrPromise(merges) : "Off. The agent works, and the pull request is yours to open.")}
+              {unavailable ?? (on ? note ?? autoPrPromise(merges) : off ?? "Off. The agent works, and the pull request is yours to open.")}
             </span>
           </span>
           <Switch size="sm" checked={live} disabled={!!unavailable || busy} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
@@ -189,7 +201,7 @@ function statusOf(pipeline: IssuePipeline): AutoPrMenuProps["status"] {
 }
 
 /** The menu of a chat that is open: on its run where there is one, else on what its next message starts. */
-export function SessionAutoPrMenu({ session, project, place, narrow, disabled }: { session: SessionEntry; project: Project | undefined; place: AutoPrPlace; narrow?: boolean; disabled?: boolean }) {
+export function SessionAutoPrMenu({ session, project, place, narrow, disabled, home }: { session: SessionEntry; project: Project | undefined; place: AutoPrPlace; narrow?: boolean; disabled?: boolean; home?: "bar" | "menu" }) {
   const pipeline = pipelineForSession(useIssuePipelines(), session.id)?.pipeline;
   const auto = useAutoPr(session, project);
   const [busy, setBusy] = useState(false);
@@ -217,6 +229,7 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
     const over = pipeline.state === "merged";
     return (
       <AutoPrMenu
+        home={home}
         on={!pipeline.stopped}
         onToggle={(on) => {
           run(async () => {
@@ -224,10 +237,11 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
             await actOnPipeline(pipeline.id, on ? "resume" : "stop");
           });
         }}
-        unavailable={over ? "This branch's pull request was merged. Start new work in a new session." : null}
+        unavailable={over ? "This branch's pull request was merged. Autopilot goes on once another one is open from new commits here." : null}
         resolve={{ on: !!pipeline.resolveConflicts, onChange: (resolveConflicts) => run(() => setPipelineResolveConflicts(pipeline.id, resolveConflicts)) }}
         merge={{ on: pipeline.autoMerge, onChange: (autoMerge) => run(() => setPipelineAutoMerge(pipeline.id, autoMerge)), locked: mergeLocked }}
         note={pipeline.note}
+        off={autoPrStoppedBecause(pipeline)}
         status={statusOf(pipeline)}
         busy={busy}
         error={error}
@@ -240,9 +254,11 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
   const unavailable = autoPrUnavailable(session, project, place);
   return (
     <AutoPrMenu
+      home={home}
       on={auto.on}
       onToggle={(on) => run(() => chooseAutoPr(session.id, { on }))}
       unavailable={unavailable}
+      off={autoPrLeftToPerson(session)}
       resolve={{ on: auto.resolveConflicts, onChange: (resolveConflicts) => run(() => chooseAutoPr(session.id, { resolveConflicts })) }}
       merge={{ on: auto.autoMerge, onChange: (autoMerge) => run(() => chooseAutoPr(session.id, { autoMerge })), locked: mergeLocked }}
       error={error ?? (auto.on && auto.refused ? `It could not start: ${auto.refused}` : null)}
@@ -250,6 +266,33 @@ export function SessionAutoPrMenu({ session, project, place, narrow, disabled }:
       disabled={disabled}
       footer={unavailable ? undefined : footer}
     />
+  );
+}
+
+/** What only a new session can still choose, under the four steps. */
+function LaunchFooter({ launch, on, project, disabled, onError, onCleanup }: { launch: ReturnType<typeof usePipelineLaunch>; on: boolean; project: Project | undefined; disabled?: boolean; onError: (message: string) => void; onCleanup: () => void }) {
+  const cleanup = useMergedCleanup();
+  const { value, settings } = launch;
+  const toggles = [
+    launch.trial ? { id: "trial", label: launch.trial === "held" ? "In Trial" : "Start in Trial", on: !!value.trial, off: launch.trial === "held", change: (trial: boolean) => launch.change({ trial }) } : null,
+    !launch.mergeUnavailable && canFixChecks(settings) ? { id: "fix-checks", label: "Fix failed checks", on: on && !!value.fixChecks, off: !on, change: (fixChecks: boolean) => launch.change({ fixChecks }) } : null,
+  ];
+  return (
+    <>
+      {toggles.map((item) => item && (
+        <DropdownMenuItem key={item.id} role="menuitemcheckbox" aria-checked={item.on} aria-disabled={disabled || item.off} data-testid={`auto-pr-${item.id}`} className={cn("justify-between gap-3", (disabled || item.off) && "cursor-default text-muted-foreground")}
+          onSelect={(event) => { event.preventDefault(); if (!disabled && !item.off) item.change(!item.on); }}>
+          {item.label}<Switch size="sm" checked={item.on} disabled={disabled || item.off} tabIndex={-1} aria-hidden className="pointer-events-none shrink-0" />
+        </DropdownMenuItem>
+      ))}
+      {launch.trial === "choice" && !settings.requirePerson && project && <LeaveTrialItem project={project} onError={onError} />}
+      {/* A machine cleans up as it is set up there; this computer's settings say nothing of it. */}
+      {launch.projectPath && !isMachineKey(launch.projectPath) && (
+        <DropdownMenuItem data-testid="auto-pr-cleanup" onSelect={onCleanup}>
+          {mergedCleanupOn(cleanup.settings, launch.projectPath) ? `Workspace deleted ${cleanup.settings.graceMinutes} min after a merge…` : "Workspace kept after a merge…"}
+        </DropdownMenuItem>
+      )}
+    </>
   );
 }
 
@@ -262,7 +305,9 @@ export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch
   const mode = { on };
   const unavailable = launch.unavailable ?? (!settings.enabled ? "Autopilot is off for this project." : null);
   const mergeLocked = launch.mergeUnavailable ?? (settings.requirePerson ? PERSON_MERGES : launch.trial ? IN_TRIAL : null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   return (
+    <>
     <AutoPrMenu
       on={on}
       // It remembers what it turned off. A cloud session, where nothing merges by itself, has no run without resolving conflicts.
@@ -274,7 +319,11 @@ export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch
       error={error}
       disabled={disabled}
       narrow={narrow}
-      footer={launch.trial === "choice" && !settings.requirePerson && !unavailable && project ? <LeaveTrialItem project={project} onError={setError} /> : undefined}
+      footer={unavailable ? undefined : <LaunchFooter launch={launch} on={on} project={project} disabled={disabled} onError={setError} onCleanup={() => setCleanupOpen(true)} />}
     />
+    <Dialog open={cleanupOpen} onOpenChange={setCleanupOpen}>
+      <DialogContent><DialogHeader><DialogTitle>After a merge</DialogTitle></DialogHeader><MergedCleanupSettings /></DialogContent>
+    </Dialog>
+    </>
   );
 }

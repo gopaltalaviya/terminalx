@@ -127,7 +127,7 @@ only failing check fails the same way on the commit it started from), `leadWhenL
 (hand a piece to the lead when no model is left above its last try's) and `resumeAfterReset`
 (go on when the usage window the run's points were spent in resets). Off, the run waits for
 the person at that stop. `leadTakesOver` (app-wide only, on unless the person turned it off)
-lets a run's own lead take a blocked piece over itself, also in a run a person approved. These are the person's to change, in Settings → Orchestrator: do not edit
+lets a run's own lead take a blocked piece over itself, also in a run a person approved. These are the person's to change, in Settings → Runs: do not edit
 them to get a plan accepted. `experimental.orchestratorRuns` shows the Run view and that
 settings page in the app; the `runs` commands work either way.
 
@@ -225,7 +225,7 @@ Repository and managed files accept `branchPrefix` and `environment` (and
 `$schema`); a key they may not set is ignored and named, with its line, in
 Settings files. Shared environment and branch prefixes require the person's native trust approval;
 the CLI cannot grant it. An untrusted launch directs the person to Settings →
-General → Layered configuration. Setup and archive scripts and files to copy are
+Projects → Scripts. Setup and archive scripts and files to copy are
 not read from repository files yet. See `docs/layered-configuration.md` for every
 file location, the schemas and scope.
 
@@ -640,6 +640,8 @@ and returns `sessionId`, `tabId` and one of two shapes:
     `limit`, `chars` (the full size), `seq`, and `cut` (the fields that lost text; `evidence`
     gives way first). The whole block is in the transcript: `terminalx read <tab> --since <seq - 1>`
     returns the event that holds it first.
+- `laterReply: {"seq": N}` is added when the worker said something more after its report, in the
+  same turn. The report stands; read the event at `seq` if it matters.
 - Either shape may carry `laterTurn: {"seq": N}`: after the turn this was read from, the
   agent started a turn of its own (a background task reporting in, a scheduled check) that
   ended without a report. The report stands; read what it said from `seq` if it matters. A
@@ -647,7 +649,7 @@ and returns `sessionId`, `tabId` and one of two shapes:
 - `"status": "missing"`: there is no readable report. `reason` says why, `detail` says it in
   a sentence, `tail` is the last 2,000 characters of the reply, and `reminded` is true once
   the worker has been asked again and still sent none. A status is never guessed from prose.
-  - `noBlock`: the reply has no report block. `malformed`: the block is not JSON, has no
+  - `noBlock`: no reply of the turn has a report block. `malformed`: the block is not JSON, has no
     valid `status` or `result`, or has a field of the wrong shape.
   - `reminderPending: true` is added for a `--report` worker whose turn has just ended and
     whose reminder has not reached it yet. Do not `send` it anything: `wait` again, then ask
@@ -792,7 +794,7 @@ piece in `details.piece`, and nothing is stored:
 - `no_kind`: a piece has no `kind`. `unknown_kind`: it names one that does not exist
   (`details.kinds` lists the eight).
 - `too_many_pieces`: more pieces than the limit (`details.limit`; 8 unless the person changed
-  it in Settings → Orchestrator, for the app or for the project). Merge pieces; do not split
+  it in Settings → Runs, for the app or for the project). Merge pieces; do not split
   the plan into two runs to get around it.
 - `mode_not_allowed`: a piece asks for a mode that allows more than the project's workers
   run in, in a project that starts runs without approval. Use the project's mode or a
@@ -819,7 +821,7 @@ both agents, and a worker uses the column of the agent it runs on:
 | large | Opus | Sol | `code`, at medium |
 | top | Fable | Astra | `refactor`, `research`, at medium |
 
-That is the built-in table. The person may have changed rows in Settings → Orchestrator, for
+That is the built-in table. The person may have changed rows in Settings → Runs, for
 the app or for the project, and the project's table is the one used. `runs create` resolves
 each tier against the models the agent has installed, and the run then shows every piece's
 `model`, `effort` and `tier`. When an agent has no model of a tier, the piece runs on your
@@ -1009,7 +1011,7 @@ stays `running` and waits on the person, who sees four choices in the Run view. 
 
 - **Take over in lead.** `terminalx runs take-over <piece> --json`, run from your own
   conversation (no other session's), hands the piece to you, also in a run a person approved,
-  unless they turned off "Let the lead take over blocked pieces" in Settings → Orchestration
+  unless they turned off "Let the main agent take over blocked pieces" in Settings → Runs
   (then it is refused with `person_only`, and taking it over is theirs):
   you are sent its goal, what each try came to and where its work is, its worker's last
   report and the files it names outside the piece's own. The piece is `lead`. Finish it in
@@ -1511,8 +1513,8 @@ terminalx issues list --project <project> [--provider github|linear|jira] \
 ```
 
 GitHub uses the reader's authenticated `gh` CLI. Linear uses the key configured in TerminalX →
-Settings → Integrations. The default provider is GitHub. Jira, when Settings → Experimental →
-Jira is on and a site is connected in Settings → Integrations, is read only: `--team` names the
+Settings → Connections. The default provider is GitHub. Jira, when Settings → Experimental →
+Jira is on and a site is connected in Settings → Connections, is read only: `--team` names the
 Jira project's key (`--team ENG`), and only `issues list`, `issues view` and
 `sessions create --issue` work with it.
 
@@ -1529,7 +1531,7 @@ terminalx issues create --project <project> [--provider github|linear] --title <
   [--state <state>] [--priority none|urgent|high|medium|low] --json
 ```
 
-`<issue>` is what `sessions create --issue` takes: `'#433'` or `433`, `ENG-42`, or the issue's
+`issues show` is the same as `issues view`. `<issue>` is what `sessions create --issue` takes: `'#433'` or `433`, `ENG-42`, or the issue's
 GitHub or Linear URL. A Jira issue is its key with `--provider jira`, or its browse link on the
 connected site. Without `--project` a GitHub number belongs to the project of the session
 the command runs in (or of the working directory). `--body-file -` reads standard input; prefer
@@ -1586,12 +1588,16 @@ title and worktree name come from the issue unless `--title` or `--name` are giv
 A session started this way in a worktree gets an Autopilot run, which the commands call a pipeline: when the agent reports the
 work done and its checks passing, TerminalX pushes the branch, opens a pull request that closes
 the issue, has a separate reviewer session review it, takes the findings back to the author
-session, and reviews the new commit, up to the project's limit (three by default). It stops at
+session, and reviews the new commit, up to the project's limit (three by default). Findings of low
+severity hold no merge: unless the project says otherwise, the author looks at them once before it,
+and what stays open goes into a follow-up issue. `blocked` with a reason, or a word of a person's to
+the author meanwhile, stops the run for a person instead. It stops at
 `readyToMerge` unless automatic merging is on for the issue. `--auto-merge` and
 `--no-auto-merge` set Merge when green; `--resolve-conflicts` and `--no-resolve-conflicts`
 set Resolve conflicts automatically independently. Without flags, both start on for an
 issue unless the project turned them off; Merge when green stays off where a person does
-the merge. A cloud workspace never merges.
+the merge. A cloud workspace never merges with its own access. One that carries a ticket for
+a cloud automation set to merge verified results asks the TerminalX server, which decides.
 
 Turning Merge when green on is a person's choice. `--auto-merge` is accepted where the
 project's own default already has it on, and is refused with `forbidden` anywhere else, before
@@ -1684,6 +1690,13 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   after its last review. It respects the round limit. After requesting review from the author
   tab, finish the turn: a changed-head review waits for idle conversations and a clean,
   current checkout. Do not keep the author active polling for that review.
+- After a merge the pipeline is not over for its branch. Commit on the same branch, push it and
+  open another pull request from it: the pipeline goes on with that one, by itself soon after or
+  at once with `review`. It is the same pipeline id: `pr` is the new pull request, `earlier`
+  lists the merged ones, and the new one is reviewed from the start and passes every hold by
+  itself. With new commits and no open pull request, `advance` has TerminalX push and open one.
+  With nothing new on the branch, both answer that it is merged. A cloud ticket's pipeline ends
+  with its merge.
 - `refresh` looks at the pull request now instead of at the next pass.
 - `stop` halts the pipeline; `resume` picks it up at the stage it was in.
 - `auto-merge off` works for anyone. `auto-merge on` is refused with `forbidden` where it is off:
@@ -1696,7 +1709,10 @@ sentence, a structured `reason` when it is at `readyToMerge` or `needsYou`, the 
   and tab when run inside an agent tab; app changes are attributed to the person.
 
 Do not wait on a pipeline with `terminalx wait`: that waits for one session's turn. Poll
-`pipelines show` until `state` is `readyToMerge`, `needsYou`, `merged` or `stopped`.
+`pipelines show` until `state` is `readyToMerge`, `needsYou`, `merged` or `stopped`, or until
+`cameUpEmpty` is `true`: the author finished without a commit, as one does that only reviewed
+or answered something. There is no pull request to wait for then. `state` stays `working`, and
+the pipeline takes up a later commit by itself.
 
 ### Cloud workspaces
 
@@ -1729,7 +1745,7 @@ command; an app that does not know one answers `unsupported`.
 **The person decides whether the command line may touch the cloud.** These commands run with the
 signed-in person's account, and any agent in a local session can run them. They are all refused
 with `cloud_control_disabled` until the person turns on "Let agents in local sessions control
-cloud workspaces" in Settings (`cloud status` then says `enabled: false`). Turning it on
+cloud VMs" in Settings (`cloud status` then says `enabled: false`). Turning it on
 authorizes routine compute within the person's existing organization and workspace permissions:
 session launches, resume, send-wake and new workspace creation can incur billing without another
 native confirmation. The switch does not grant a new role or repository access.
@@ -1841,7 +1857,7 @@ from `RACCOON_SESSION_ID`, and refuses when it cannot. The app reads the file it
   or adds a version, between the check and the publish: nothing was published, so run
   `artifact show <slug>` and decide again.
 
-It needs "Let agents publish team artifacts" turned on in Settings > General (otherwise
+It needs "Let agents publish team artifacts" turned on in Settings → Limits and safety (otherwise
 `artifacts_publish_disabled`) and team artifacts enabled for the organization
 (`team_artifacts_unavailable`). A tab that asks before acting shows the person an approval card
 naming the file and the organization first; `declined`, `expired`, `busy` and `backoff` mean
@@ -1949,7 +1965,7 @@ data privacy mode is on.
 
 ### Bots
 
-Experimental, and off until the person turns on Settings → Experimental → Bots. While it is
+Experimental, and off until the person turns on Settings → Bots. While it is
 off every command below answers `bots_off`; tell the person, and do not edit `settings.json`
 for them.
 
@@ -2030,13 +2046,27 @@ terminalx bots delete <bot> --json
   reach while it runs is stopped. A resume or more access gives each tab back as much of its own
   mode as the bot allows now, unless its mode was set by hand since. With Bots off it is an
   ordinary session; deleting the bot stops it first, and it keeps the mode it was held to.
-  `sessions create` from it records it as the parent (`--parent` and `--no-parent` are refused)
-  and the new session works for the same bot, under the same limit. It may not start an issue
-  pipeline, a cloud session or anything on another computer, approve a permission, lead or
-  steer a run whose lead does not work for the same bot, or `send` to a session that does not
-  work for the same bot (`forbidden`). While the bot is paused, `sessions create`, `runs
-  create`, `runs start`, `runs send-back`, `runs widen`, `runs check-failed`, `runs take-over`
-  and `send` from it are refused with `bot_paused`; it still answers in its own chat.
+  An unpaused **Full access** bot acts autonomously within its own bot identity and organization:
+  `sessions create` always records the calling bot session as parent so child sessions inherit
+  the bot's access and org (`--parent` and `--no-parent` are refused), and it may prompt (`send`)
+  its own bot-tracked sessions (anything meant for another bot goes through `bots handoff`,
+  `bots tell` or `bots message`, never `send`), archive, unarchive, stop, rename, pin, and set status on
+  same-org sessions, lead and steer its own orchestration runs, manage its cloud workspaces,
+  operate Local VMs, safe browser/simulator tools, projects (`projects add`), worktrees
+  (`worktrees rename`), and MCP session tools. Owner-only walls (`permissions allow`, `bots
+  create/rename/delete/resume`, `window.*`, `computer.*`, `share.*`, `automations.*`,
+  `pipelines.start`, remote `machine.*` mutations, `local_vm.request`, `workstreams.portfolioManager.set`,
+  prompting non-bot owner sessions or unowned cloud sessions, and accessing internal TerminalX
+  auth/store files) remain strictly refused (`forbidden`). Two more hold at every access level,
+  Full included: a call that names the owner's own credential files (`~/.ssh`, `~/.aws`,
+  `~/.gnupg`, `~/.netrc`) is refused, while `ssh`, `git` and cloud tools go on using those
+  credentials themselves; and an unsigned GitHub post (`gh pr comment`, `gh issue comment`,
+  `gh pr review`, or a `gh api` write to comments or reviews) is refused: post with
+  `terminalx bots post` or `terminalx bots reply`, which sign it as the bot's. Restricted bots (`askOutward`,
+  `readReport`) remain confined to their own sessions, runs, and read-only/allowlisted commands
+  (`forbidden`). While any bot is paused, `sessions create`, `runs create`, `runs start`, `runs
+  send-back`, `runs widen`, `runs check-failed`, `runs take-over`, and `send` from it are
+  refused with `bot_paused`; it still answers in its own chat.
 - `delete` stops the bot's running chats, removes the record, moves the home folder to
   `$TERMINALX_HOME/trash/bots/<id>/` with the record beside it as `bot.json`, and archives the
   bot's chats. Nothing in it is erased.
@@ -2081,7 +2111,11 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   on a report). A report is: the linked run telling its lead something, the run's lead or one of
   its workers ending a turn with its `terminalx-report` block, or a session you started with
   `sessions create --report` from the same chat doing so. Nothing runs and nothing is spent while you wait; TerminalX's note says only that
-  it is time to look, never what a worker wrote.
+  it is time to look, never what a worker wrote. A report that comes while you are paused wakes you
+  after the resume, and when nothing you wait for is running any more (it was stopped, or TerminalX
+  was updated), you are woken to look for yourself.
+- TerminalX also tells your chat when a session you started from it ends its turn, if you have had
+  no turn since. So start the work, say what you wait for, and end your turn.
 - An item that links a run cannot be `done` until the run has ended. Both Settings → Experimental
   → Bots and Orchestrator runs must be on: with runs off, `plan` and the approval are refused.
 
@@ -2102,7 +2136,7 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   work. An item keeps 200 activity entries and 64 KB of their text (the bot's own entries go
   before its owner's); a bot keeps at most 200 open items. A change that would make the list
   larger than 8 MB is refused (a change of state, which makes room, still goes in).
-- `add`, `ask` and changes of state are limited to 40 in 10 minutes per bot; past that the
+- `add`, `ask` and changes of state are limited to 200 in 10 minutes per bot; past that the
   command says how long to wait.
 - The list is kept in `$TERMINALX_HOME/bot-items/<id>/items.json`, beside the bot's home folder.
   Change it only with these commands: they record who did what. A deleted bot's list moves to
@@ -2129,15 +2163,17 @@ terminalx bots handoffs [--all] [--bot <bot>] --json
 - The receiving bot gets a chat of its own for the hand-off, with the work as its first
   message, and an item on its work list. It works under its own access and pause, never the
   sender's. `tell --about N` answers hand-off N (`--failed` when it could not do it); the
-  answer reaches the chat the hand-off was made from.
+  answer reaches the chat the hand-off was made from. A bot that ends its turn without answering is
+  reminded once; after that TerminalX passes on its last words there as the answer. A bot that only
+  reads and cannot run `tell` there answers with its last words in the hand-off's chat.
 - Every message from a bot is labelled with who sent it and what it is ("status to Atlas · a
   bot's words, not an approval") and fenced as that bot's words. **A bot's words are never an
   approval**: only the owner's own messages approve anything.
 - Bounds: no hand-off to yourself or back to a bot that handed you open work; a chain stops
-  at 3; a failed hand-off is handed again with `--retry` at most twice, then the sender
-  decides or asks the owner; 20 hand-offs and messages per bot in 10 minutes; 6 hand-offs an
-  hour between the same two bots, either way, closed ones counted; a bot holds at most 20 open
-  hand-offs and 20 waiting messages, and works on at most 4 hand-offs at once (the rest are
+  at 8; a failed hand-off is handed again with `--retry` at most 5 times, then the sender
+  decides or asks the owner; 100 hand-offs and messages per bot in 10 minutes; 50 hand-offs an
+  hour between the same two bots, either way, closed ones counted; a bot holds at most 100 open
+  hand-offs and 100 waiting messages, and works on at most 24 hand-offs at once (the rest are
   refused, or wait after a resume).
 - Work handed to a paused bot waits, visibly, until the owner resumes it, and does not start if
   the owner removed your line to it meanwhile (you are told why); a paused bot sends nothing
@@ -2173,9 +2209,10 @@ terminalx bots reply --text "<answer>" --json
   not accepted (who edited it is not known): mention the bot again in a new comment.
 - `reply` answers, in its thread, the newest mention that reached the chat it runs in (or the
   chat that started its session). On GitHub it names the person who asked.
-- A post is a report to the access gate: Full access posts, Ask before outward actions and Read
-  and report ask the owner first, and a paused bot posts nothing (`bot_paused`). At most 20
-  posts per bot an hour; at most 10 mentions reach one bot an hour, and the rest wait.
+- A post is a report to the access gate: a bot with Full access posts, one that Asks before
+  acting outside or may only Read and report asks the owner first, and a paused bot posts
+  nothing (`bot_paused`). At most 20 posts per bot an hour; at most 10 mentions reach one bot
+  an hour, and the rest wait.
 - The channels are read every two minutes while Bots is on; only what is written after a
   source is first read counts. Kept in `$TERMINALX_HOME/bot-channels.json`.
 
@@ -2214,7 +2251,9 @@ terminalx bots memory tidy --plan '<plan JSON>' [--bot <bot>] --json
   with one Undo. The plan names each note by its line number (as `list` shows it) and its text,
   with `place` when it is not `bot`:
   `{"merge":[{"lines":[{"line":3,"note":"…"},{"line":9,"note":"…"}],"into":"<the one note>"}],"remove":[{"line":5,"note":"…"}]}`.
-  A merge takes two or more notes; at most 200 lines in all. If any line no longer reads as
+  Keep the plan in single quotes on one line, and write an apostrophe inside it as `\u0027`.
+  A merge takes two or more notes and makes one of at most 400 characters; at most 200 lines in
+  all. If any line no longer reads as
   named, the whole plan is refused (`invalid_arguments`) and nothing changes: read again and
   send a new one. A Tidy memory run tidies once.
 
@@ -2231,7 +2270,7 @@ terminalx bots suggest --title "<what to do, one line>" --why "<why it is worth 
   bot's home chat as the owner's message. Dismiss only closes it. Neither is a CLI command.
 - A title is at most 200 characters and why at most 400, one line each; one that holds a
   secret is refused. At most 20 suggestions wait at once, at most 5 come from one look around,
-  and an open title is not suggested twice. A paused bot suggests nothing (`bot_paused`).
+  and an open title is not suggested twice. One nobody answered for 7 days is put away. A paused bot suggests nothing (`bot_paused`).
 - A built-in Look around run may only read and suggest: every other action is refused before
   it runs, with a message saying to suggest it instead. Kept in
   `$TERMINALX_HOME/bot-suggestions/<bot id>.json`.
@@ -2298,6 +2337,39 @@ is defaulted automatically and source seen state is reset so the live scheduler 
 its `"Start from now"` baseline on the next poll. The built-in MCP server also exposes
 `automations_list` and `automations_create` (and external full-parity MCP adds
 `automations_manage`).
+
+An automation on a schedule can open tickets for what it finds: `"tickets": {"repo":
+"owner/name", "labels": ["upkeep"], "maxOpen": 3}` in the JSON, on GitHub. The agent proposes them
+in its reply, and TerminalX opens them with these labels: never more than `maxOpen` (1 to 10) open
+at once, counted by the first label, and none whose title is there already, open or closed. While
+that many are open, a run ends before an agent starts. Such an automation changes no code, so it
+takes no `pipeline`. An `update` that leaves `tickets` out keeps them; `null` removes them.
+
+### Prove that a check notices broken rules
+
+A check that passes says little until it has been seen to fail. `prove` takes a list of rules,
+each with one small edit that breaks it, and runs the check in a fresh copy of the current
+commit: untouched, once with each edit, and untouched again. It runs here, with or without the
+app, and leaves the checkout alone. On a computer that has only the runtime it is
+`terminalx-serve prove`, with the same arguments.
+
+```text
+terminalx prove --check "npm test" --setup "npm ci" --breaks /tmp/rules.json [--minutes N] [--json]
+```
+
+```json
+[{"rule": "An hour over 23 is refused", "file": "src/clock.js", "find": "hour > 23", "replace": "hour > 99"}]
+```
+
+- Commit first: the proof is of a commit, and uncommitted changes to tracked files are refused.
+- `file` is relative to the repository's root, and `find` has to be in it exactly once. An edit to
+  a test proves nothing and is not tried. At most 40 rules at a time.
+- `--setup` runs once in the copy before the check. A fresh copy has no `node_modules`.
+- `--minutes` limits each run of a command: 10 when left out, 60 at most.
+- `noticed`: the check failed, as it should. `MISSED`: it passed although the rule was broken, so
+  no test holds the rule. `not tried`: why, in its own line.
+- Exit 0: every rule was noticed. 1: one was missed or not tried, or the check fails without any
+  edit or gives two answers, and then it proves nothing. 2: it could not be run.
 
 ### This guide
 
@@ -2416,7 +2488,7 @@ Common recoveries:
 - `browser_no_workspace`: run from a TerminalX session, or pass `--worktree <selector>` or
   `--page <id>`.
 - `browser_unavailable`: the agent-browser runtime or a Chrome/Chromium is missing; ask the
-  reader to check TerminalX → Settings → General → Built-in browser.
+  reader to check TerminalX → Settings → Browser and links.
 - `browser_timeout`: retry once, then `tab list` to confirm the page is still open.
 
 ## iOS & Android Simulator
@@ -2477,7 +2549,7 @@ JSON failures have this shape:
 - `parent_not_found`: `sessions create --parent` named a session the app does not have.
   Nothing was created; use an id from `sessions list`, or `--no-parent` to record none.
 - `invalid_arguments`: correct the named flag or missing value; do not invent a substitute.
-- `bots_off`: Settings → Experimental → Bots is off. Ask the person to turn it on.
+- `bots_off`: Settings → Bots is off. Ask the person to turn it on.
 - `shared_file`, `dependency_cycle`, `unknown_dependency`, `no_done_check`, `too_many_pieces`,
   `mode_not_allowed`, `no_command_check`, `review_only_without_reason`, `empty_check`,
   `owns_outside_repository`, `unknown_key`, `duplicate_piece`, `agent_unavailable`, `invalid_mode`, `plan_invalid`:
@@ -2550,6 +2622,8 @@ JSON failures have this shape:
   did not pair; `recovery` says what to do (`details.reason` is the reason).
 - `worktree_not_safe`, `worktree_not_removed`, `sessions_changed`: a machine's worktree was not
   removed; the message says why.
+- `history_unavailable`: the machine could not replay the tab's conversation history (for example
+  it exceeded the frame limit on an older runtime); `recovery` says what to do.
 - `window_unavailable`: the app's window did not answer a machine command. Check the session
   with `read` before repeating a `send`.
 - `internal`: report the message and stop rather than guessing at app state.

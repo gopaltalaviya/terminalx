@@ -360,7 +360,9 @@ it("filters multiple local artifacts and recovers cleanly from no-match queries"
     latestVersion: 1,
     versions: [{ ...SAMPLE_RECORD.versions[1], version: 1, contentType: "text/markdown" }],
   };
-  storedArtifacts = [SAMPLE_RECORD, secondRecord];
+  // The filter comes once there is enough to narrow.
+  const more = Array.from({ length: 7 }, (_, n): LocalArtifactRecord => ({ ...SAMPLE_RECORD, id: `page-${n}`, slug: `page-${n}`, title: `Page ${n}` }));
+  storedArtifacts = [SAMPLE_RECORD, secondRecord, ...more];
   storedContents.set("benchmark-report:v2", {
     slug: "benchmark-report",
     title: "Benchmark Report",
@@ -464,9 +466,66 @@ it("renders Excalidraw thumbnail cards and Preview/JSON Source toggle in LocalAr
   expect(await screen.findByTestId("local-artifact-excalidraw")).toBeTruthy();
   expect(screen.getByTestId("excalidraw-svg")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("radio", { name: "JSON Source" }));
+  fireEvent.click(screen.getByRole("radio", { name: "JSON source" }));
   expect(screen.getByTestId("local-artifact-excalidraw-source").textContent).toContain('"type":"excalidraw"');
 
   fireEvent.click(screen.getByRole("radio", { name: "Preview" }));
   expect(screen.getByTestId("local-artifact-excalidraw")).toBeTruthy();
+});
+
+it("renders published video artifacts in both the Artifacts tab and LocalArtifactViewer", async () => {
+  const videoRecord: LocalArtifactRecord = {
+    id: "e2e-recording",
+    slug: "e2e-recording",
+    title: "E2E Recording",
+    sessionId: "sess-1",
+    kind: "video",
+    contentType: "video/mp4",
+    latestVersion: 1,
+    updatedAt: new Date().toISOString(),
+    versions: [
+      {
+        version: 1,
+        filename: "e2e-recording.v1.mp4",
+        path: "/home/.raccoon/artifacts/sess-1/e2e-recording/v1/e2e-recording.v1.mp4",
+        sizeBytes: 4096,
+        contentType: "video/mp4",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  };
+  storedArtifacts = [videoRecord];
+  storedContents.set("e2e-recording:v1", {
+    slug: "e2e-recording",
+    title: "E2E Recording",
+    version: 1,
+    kind: "video",
+    contentType: "video/mp4",
+    path: videoRecord.versions[0].path,
+    sizeBytes: 4096,
+    createdAt: videoRecord.updatedAt,
+    text: null,
+    dataBase64: "AAAAIGZ0eXBtcDQy",
+  });
+
+  const { unmount } = render(<LocalArtifactsTab sessionId="sess-1" cwd="/repo" tabId="tab-1" active />);
+  expect(await screen.findByTestId("artifact-preview-video-e2e-recording")).toBeTruthy();
+  unmount();
+
+  const entry: ArtifactEditorEntry = {
+    id: '["sess-1","artifact","e2e-recording"]',
+    sessionId: "sess-1",
+    root: "/repo",
+    workspaceRoot: "/repo",
+    rel: "e2e-recording",
+    name: "E2E Recording",
+    kind: "artifact",
+    dirty: false,
+    viewMode: "preview",
+    artifact: { sessionId: "sess-1", slug: "e2e-recording", title: "E2E Recording", version: 1 },
+  };
+  render(<LocalArtifactViewer entry={entry} visible />);
+  const video = (await screen.findByTestId("local-artifact-video")) as HTMLVideoElement;
+  expect(video.tagName).toBe("VIDEO");
+  expect(video.getAttribute("src")).toBe("data:video/mp4;base64,AAAAIGZ0eXBtcDQy");
 });

@@ -98,7 +98,7 @@ describe("one list of sessions (View → Group by Sections)", () => {
     expect(screen.queryByTestId("chat-preview")).toBeNull();
     expect(screen.queryByTestId("chat-mark")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     expect((await screen.findByRole("menuitemradio", { name: "None" })).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -142,11 +142,11 @@ describe("one list of sessions (View → Group by Sections)", () => {
     fireEvent.click(within(rows()[0]!).getByRole("button", { name: "Talk one" }));
     expect(store.getSessionStore().selectedSessionId).toBe("one");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Project" }));
     expect(prefs.getPrefs().sidebarLayout).toBe("simple");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     expect((await screen.findByRole("menuitemradio", { name: "Project" })).getAttribute("aria-checked")).toBe("true");
   });
 });
@@ -166,8 +166,7 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   expect(within(kept).getByText("removed")).toBeTruthy();
   expect(kept.closest("[data-row-place]")?.getAttribute("data-row-place")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk live" }));
-  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+  expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy();
   expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
 });
 
@@ -191,15 +190,16 @@ describe("renaming a chat in the list", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       "Rename",
-      expect.stringMatching(/^Pin This Conversation/),
-      "Pin Entire Project",
-      "Mark Unread",
+      expect.stringMatching(/^Pin$/),
+      "Mark as unread",
+      "Fork into a new session",
+      "Share…",
+      "Move to section",
+      "Open",
       "Copy",
-      "Fork",
-      "Split",
-      "More",
+      "Issue and pull request",
       expect.stringMatching(/^Archive/),
-      "Delete",
+      "Delete…",
     ]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
     expect(opened).toBe("a");
@@ -229,7 +229,7 @@ describe("the archive in the chat list (#718)", () => {
     expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("2");
 
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived Only" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived only" }));
     const archivedView = screen.getByTestId("sidebar-archived-view");
     expect(within(archivedView).getByText("Archived (2)")).toBeTruthy();
     expect(rowTitles()).toEqual(["Talk older", "Talk old"]);
@@ -266,13 +266,13 @@ describe("the archive in the chat list (#718)", () => {
 });
 
 
-describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
+describe("a bot's chats (PRO-468)", () => {
   afterEach(async () => {
     botStore.resetBotsForTests();
     (await import("@/lib/experimentalSettings")).resetExperimentalSettingsForTests();
   });
 
-  it("keeps bot sessions under Bots in list layout and merges active bot sessions into unified live StatusGroups in status layout", async () => {
+  it("keeps the Bots panel visible and bot sessions under their bot in both list and status layouts", async () => {
     const experimental = await import("@/lib/experimentalSettings");
     experimental.noteExperimentalSettings({
       nativeCodex: false,
@@ -303,44 +303,63 @@ describe("a bot's chats (PRO-468 & SuperDesign 45.09)", () => {
     prefs.setPrefs({ sidebarLayout: "list" });
     mount();
     expect(screen.getByTestId("bots-sidebar-section")).toBeTruthy();
-    const listTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    // Every row outside the Bots section: a bot's chats have their one row in it.
+    const titlesOutside = () => [...document.querySelectorAll("[data-row-title]")].filter((title) => !title.closest("[data-testid=bots-sidebar-section]")).map((title) => title.textContent);
+    const listTitles = titlesOutside();
     expect(listTitles).toContain("Talk plain");
-    expect(listTitles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
+    expect(listTitles, "a chat whose bot is gone stays where it can be found").toContain("Session orphan");
     expect(listTitles).not.toContain("Home chat");
-    expect(listTitles).not.toContain("Talk slack-run");
+    expect(listTitles).not.toContain("Deploy check");
     cleanup();
 
-    // By-status layout (SuperDesign 45.09): active bot sessions seamlessly join Needs attention / Running / Unread / Idle
-    // with a compact bot-name badge + source icon, without duplicating BotsSidebarSection.
+    // By-status layout: BotsSidebarSection stays visible above Sessions and bot sessions stay under their bot
+    // without duplicating into the status groups.
     prefs.setPrefs({ sidebarLayout: "status" });
     mount();
-    expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
-    expect(screen.getByRole("button", { name: "Needs attention 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Running 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Unread 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Idle 3" })).toBeTruthy();
+    const botsSection = screen.getByTestId("bots-sidebar-section");
+    expect(botsSection).toBeTruthy();
+    expect(within(botsSection).getByTestId("bot-row").textContent).toContain("Atlas");
+    // The home chat first, then the others in the list's own order; the duty's finished run is behind its line.
+    const underBot = () => [...botsSection.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    expect(underBot()).toEqual(["Home chat", "Approve PR #42", "Deploy check"]);
+    expect(within(botsSection).getByTestId("bot-quiet-runs").textContent).toBe("1 earlier duty run");
 
-    const needsGroup = document.querySelector<HTMLElement>('[data-status-group="needs_attention"]')!;
-    const needsBadge = within(needsGroup).getByTestId("row-bot-badge");
-    expect(needsBadge.textContent).toBe("Atlas");
-    expect(needsBadge.getAttribute("data-bot-source")).toBe("github");
+    // Only non-bot sessions (and orphaned bot sessions whose bot is gone) appear in the status groups.
+    expect(screen.queryByRole("button", { name: /^Needs attention / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Running / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Unread / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
 
-    const runningGroup = document.querySelector<HTMLElement>('[data-status-group="running"]')!;
-    const runningBadge = within(runningGroup).getByTestId("row-bot-badge");
-    expect(runningBadge.textContent).toBe("Atlas");
-    expect(runningBadge.getAttribute("data-bot-source")).toBe("slack");
+    const statusTitles = titlesOutside();
+    expect(statusTitles).toContain("Talk plain");
+    expect(statusTitles, "a chat whose bot is gone stays where it can be found").toContain("Session orphan");
+    expect(statusTitles).not.toContain("Home chat");
+    expect(statusTitles).not.toContain("Deploy check");
+    expect(statusTitles).not.toContain("Old bot chat");
 
-    const unreadGroup = document.querySelector<HTMLElement>('[data-status-group="unread"]')!;
-    expect(within(unreadGroup).getByTestId("row-bot-badge").getAttribute("data-bot-source")).toBe("duty");
-
-    // Archived bot sessions are not included in live status groups.
-    const statusTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
-    expect(statusTitles).toContain("Home chat");
-    expect(statusTitles).not.toContain("Talk bot-archived");
-
-    // Clicking a bot session in status layout selects that exact session.
-    fireEvent.click(within(runningGroup).getByRole("button", { name: "Talk slack-run" }));
+    // Clicking a bot session inside the Bots panel in status layout selects that exact session.
+    fireEvent.click(within(botsSection).getByRole("button", { name: "Deploy check" }));
     expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
+
+    // Next/Previous session goes by the rows as they are drawn: through the bot's chats, its duty runs, and into the
+    // status-grouped sessions, in both directions.
+    const { stepVisibleSession } = await import("@/lib/sessionNavigation");
+    const step = (direction: 1 | -1) => {
+      act(() => {
+        stepVisibleSession(direction);
+      });
+      return store.getSessionStore().selectedSessionId;
+    };
+    expect(step(-1)).toBe("gh-ask");
+    expect(step(-1)).toBe("home");
+    expect(step(1)).toBe("gh-ask");
+    expect(step(1)).toBe("slack-run");
+    expect(step(1)).toBe("duty-unread");
+    // Open, a duty's run has a row though its line is closed.
+    expect(underBot()).toContain("Nightly audit");
+    expect(step(1)).toBe("plain");
+    expect(step(1)).toBe("orphan");
+    expect(step(-1)).toBe("plain");
   });
 });
 
@@ -515,7 +534,7 @@ describe("status grouping and view controls (PRO-164)", () => {
     mount();
     expect(screen.getByRole("button", { name: "Talk one" })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "ArrowDown" });
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Status" }));
     const header = screen.getByRole("button", { name: "Running 2" });
     expect(screen.getByRole("button", { name: "Idle 1" })).toBeTruthy();
@@ -717,7 +736,7 @@ describe("status grouping shortcuts and last-response descending order", () => {
     expect(steps(-1, 3)).toEqual(["run-new", "idle-oldest-reply", "idle-mid-reply"]);
     act(() => store.selectSession("run-old"));
 
-    // Group By None numbers them as that list draws them: active sessions, then idle ones, each by last response.
+    // Group by None numbers them as that list draws them: active sessions, then idle ones, each by last response.
     act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
     expect(rowBadges()).toEqual([
       ["run-new", `${mod}1`],

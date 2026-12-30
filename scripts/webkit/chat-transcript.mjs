@@ -15,6 +15,7 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Chat } from '/src/components/chat/Chat.tsx';
+import { TurnBlock } from '/src/components/chat/TurnBlock.tsx';
 import { ResetChatDialog } from '/src/components/session/ResetChatDialog.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { buildTranscript } from '/packages/portable/src/transcript.ts';
@@ -69,6 +70,13 @@ window.draw = ({ fold = true, reset = false, failed = false } = {}) => {
     {reset && <ResetChatDialog sessionId="s" tabId="t" endSeq={9} target={{ turn: 2, removed: [3, 4], files: 3 }} agent="Claude Code" onClose={() => {}} onWarning={() => {}} />}
   </div></TooltipProvider>);
 };
+// A message for each kind of last block, with its time under it, and one after it.
+const fence = String.fromCharCode(96).repeat(3);
+const endings = { paragraph: 'Words.', table: 'Words:\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |', code: 'Words:\\n\\n' + fence + 'js\\nlet a = 1;\\n' + fence, list: '- one\\n- two\\n  - nested', quote: '> Quoted.', heading: '## Heading', rule: 'Words.\\n\\n---', media: 'Saved to /repo/shot.svg', missing: 'Saved to /repo/gone.svg' };
+window.drawEndings = () => root.render(<TooltipProvider><main style={{ width: 720, padding: 16 }}>{Object.entries(endings).map(([kind, text]) => {
+  const turn = buildTranscript([ev(0, { type: 'user_message', text: 'q', queued: false }), ev(60, { type: 'assistant_text', text }), ev(300, { type: 'assistant_text', text: 'Next.' })], true).turns[0];
+  return <section key={kind} data-ending={kind}><TurnBlock turn={turn} sessionId="s" tabId="t" cwd="/repo" stream={[]} working /></section>;
+})}</main></TooltipProvider>);
 window.draw();
 `;
 
@@ -102,9 +110,9 @@ try {
     await chat.getByTestId('turn-fold').first().waitFor({ timeout: 120_000 });
     await page.evaluate(() => document.fonts.ready);
 
-    // The folded header shows a calm "Worked for <duration>" toggle with trailing chevron above the reply.
+    // The folded header shows a calm "Worked for <duration>" toggle, with what the turn did beside it and a trailing chevron above the reply.
     const fold = chat.getByTestId('turn-fold').first();
-    assert.equal((await fold.innerText()).trim(), 'Worked for 1m 12s', 'calm Worked for <duration> label');
+    assert.equal((await fold.innerText()).replace(/\s+/g, ' ').trim(), 'Worked for 1m 12s 2 files edited, 1 command', 'calm Worked for <duration> label, then what it did');
     assert.equal(await fold.locator('svg').last().evaluate((el) => el === el.parentElement.lastElementChild), true, 'chevron trails the label');
 
     // The reader's bubble: hairline border, right-aligned, about 560 wide at most, its time inside.
@@ -113,14 +121,25 @@ try {
     const column = await chat.locator('> div').boundingBox();
     assert.ok(box.width <= 561 && Math.abs(box.x + box.width - (column.x + column.width - 24)) < 2, `bubble right-aligned and ≤ 560: ${JSON.stringify(box)}`);
     assert.notEqual(await bubble.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
-    assert.equal(await bubble.locator('time').count(), 1, 'time inside the bubble');
+    const sentAt = bubble.locator('time');
+    assert.equal(await sentAt.count(), 1, 'one time inside the bubble');
+    assert.ok(await sentAt.isVisible() && await sentAt.evaluate((el) => !el.closest('[data-testid=prompt-hover-actions]')), 'the time is there without the pointer');
+    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time, in full in its tooltip');
+    const timeBox = await sentAt.boundingBox();
+    assert.ok(timeBox.y + timeBox.height <= box.y + box.height && Math.abs(timeBox.x + timeBox.width - (box.x + box.width)) < 24, `the time ends the bubble at its right: ${JSON.stringify({ timeBox, box })}`);
     assert.equal(await chat.getByTestId('turn-divider').count(), 0, 'no day divider');
 
-    // The footer: quiet timestamp (without repeating Worked/duration), cache hit, tokens/s, copy and Second opinion.
+    // The footer: quiet timestamp (without repeating Worked/duration), copy and Second opinion. Cache hit and speed are a press on the time away.
     const footer = chat.getByTestId('turn-footer').first();
     const footerText = await footer.innerText();
     assert.ok(!footerText.includes('Worked'), 'no duplicate Worked label in footer');
-    assert.match(footerText, /cache hit 72%.*1[45] tok\/s.*Second opinion/s);
+    assert.match(footerText, /\d{1,2}:\d{2}.*Second opinion/s);
+    await footer.getByRole('button', { name: /^Turn details/ }).click();
+    const details = page.getByRole('dialog', { name: 'Turn details' });
+    await details.waitFor();
+    assert.match(await details.innerText(), /72%\s*cache hit\s*1[45]\/s\s*output tokens/);
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'detached' });
 
     // One error card with Retry for the failed turn; its error said once.
     assert.equal(await chat.getByText('Anthropic error: overloaded (529)', { exact: true }).count(), 1, 'error said once');
@@ -165,7 +184,7 @@ try {
     const fullTurnText = await chat.innerText();
     assert.ok(fullTurnText.indexOf("I'll read the card list") < fullTurnText.indexOf('Read'), 'intro stays above the steps');
     assert.match(order, /AskCards\.tsx\s*· 301 lines/);
-    assert.match(order, /Searched\s*\/tool_use_id\/\s*in src-tauri\/src\s*6 matches in 3 files/);
+    assert.match(order, /Searched\s*tool_use_id\s*in\s*src-tauri\/src\s*·\s*6 matches in 3 files/);
     assert.ok(!order.includes('Done. Permission cards'), 'the answer stays after the fold');
     for (const row of await body.getByTestId('tool-row').all()) {
       const r = await row.boundingBox();
@@ -176,7 +195,7 @@ try {
     assert.equal(await target.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'no chip behind the target');
     const counts = body.getByTestId('edit-counts');
     assert.deepEqual(await counts.allInnerTexts(), ['+3 −1', '+36']);
-    assert.equal(await counts.first().evaluate((el) => getComputedStyle(el).fontSize), '12px');
+    assert.equal(await counts.first().evaluate((el) => getComputedStyle(el).fontSize), '13px');
 
     // The edit's diff stays hidden behind a quiet "Show diff" toggle until clicked; once expanded, numbered, removed line first, no path header and no "ok".
     await body.getByTestId('tool-row').filter({ hasText: 'Edited' }).click();
@@ -226,13 +245,33 @@ try {
     // The reset dialog confirms undo and offers to revert file changes.
     await page.evaluate(() => window.draw({ reset: true }));
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('heading', { name: 'Confirm Undo' }).waitFor();
-    assert.match(await dialog.innerText(), /Confirming this undo action will make the following changes:/);
+    await dialog.getByRole('heading', { name: 'Undo this turn?' }).waitFor();
+    assert.match(await dialog.innerText(), /The chat goes back to this message, and these files with it:/);
     assert.match(await dialog.innerText(), /Revert file changes/);
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });
 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow');
+
+    // The time under an agent's message stands at one distance from it, whatever the message ends in.
+    await page.evaluate(() => {
+      const { answers } = window.__PW_STUB__;
+      answers.inspect_local_path = ({ path }) => { if (path.includes('gone')) throw new Error('not found'); return { kind: 'file', path, root: '/repo', rel: 'shot.svg', outsideWorkspace: false }; };
+      answers.read_text_file = { content: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>', binary: false, truncated: false, size: 100 };
+      window.drawEndings();
+    });
+    await page.locator('[data-ending=media] [data-testid=chat-media-item] img').waitFor();
+    await page.locator('[data-ending=table] table').waitFor();
+    await page.locator('[data-ending=code] pre').waitFor();
+    await page.waitForTimeout(300);
+    const gaps = await page.locator('[data-ending]').evaluateAll((sections) => sections.map((section) => {
+      const time = section.querySelector('[data-testid=turn-reply-content] time').parentElement;
+      const above = [...time.parentElement.querySelectorAll('*')].filter((el) => el !== time && !time.contains(el) && el.getClientRects().length);
+      return [section.dataset.ending, Math.round(time.getBoundingClientRect().top - Math.max(...above.map((el) => el.getBoundingClientRect().bottom)))];
+    }));
+    assert.equal(gaps.length, 9);
+    assert.ok(gaps.every(([, gap]) => gap === 4), `the time stands 4px under every kind of message: ${JSON.stringify(gaps)}`);
+    await page.screenshot({ path: join(shots, `${theme}-endings.png`), fullPage: true });
     assert.deepEqual(errors, []);
     await page.close();
   }

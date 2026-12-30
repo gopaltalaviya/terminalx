@@ -1,3 +1,5 @@
+import { mediaExtensionForMime } from "./media-types";
+import { MEDIA_BLOCK_BYTES, startMediaStream, type MediaStream } from "./media-stream";
 import { Buffer } from "buffer";
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
@@ -371,10 +373,31 @@ export type PromoteNotesResult =
   | { sent: true; queued: boolean }
   | { sent: false; message: string; code?: string };
 /** `code`: the Mac's refusal code, when it refused (for the connection log). */
-export interface QueuedMessage { id: string; text: string }
+/** `fromPhone`: it waits in the phones' own queue, which holds a message only while the agent is in a turn or asks something. */
+export interface QueuedMessage { id: string; text: string; fromPhone?: boolean }
 export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
 export type SendResult = { sent: true; queued: boolean } | { sent: false; message: string; code?: string };
 export interface AttachmentInput { mediaType: string; data: string; name?: string }
+export interface UploadedAttachmentRef { uploadId: string; name?: string; mediaType?: string }
+export interface AttachmentUploadInitResult {
+  uploadId: string;
+  receivedBytes: number;
+  totalBytes: number;
+  chunkBytes: number;
+  alreadyComplete: boolean;
+}
+export interface AttachmentUploadChunkResult {
+  uploadId: string;
+  receivedBytes: number;
+  totalBytes: number;
+  complete: boolean;
+}
+export interface AttachmentUploadFinishResult {
+  uploadId: string;
+  name: string;
+  mediaType: string;
+  sizeBytes: number;
+}
 /**
  * What the Mac understands beyond the first protocol. `sendIds`: sends and notes take a `clientMessageId` (#675).
  * `sessionControls`: stop, interrupt, recovery, settings and continuing in a new tab, as on the desktop.
@@ -428,7 +451,7 @@ export interface HostFeatures {
   multiMachineTransfer?: number;
   /** PRO-638: Full bots authoring & management (only advertised while desktop Bots setting is enabled). */
   botsManage?: number;
-  /** PRO-639: Live Swarm Board and multi-agent Orchestrator Runs (`swarm.*`, `runs.*`, coalesced invalidations). */
+  /** PRO-639: Live swarm Board and multi-agent Orchestrator Runs (`swarm.*`, `runs.*`, coalesced invalidations). */
   swarmOrchestration?: number;
   /** PRO-640: Local standalone automations and Resident Personas (`automations.*`, `residents.*`). */
   automations?: number;
@@ -444,6 +467,10 @@ export interface HostFeatures {
   statsResources?: number;
   /** PRO-643: Preview URLs / forwarded ports and read-only remote visual snapshots (`ports.list`, `visual.snapshot`). */
   previewsSnapshots?: number;
+  /** Chunked, resumable mobile attachment uploads (`attachments.uploadInit/uploadChunk/uploadFinish/uploadCancel`). */
+  resumableUploads?: number;
+  /** Host-side lightweight video poster thumbnails (`session.mediaPreview` with `thumbnail: true`). */
+  videoThumbnails?: number;
 }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
@@ -456,7 +483,7 @@ export interface TabControls {
   requestedModel?: string | null;
   requestedEffort?: string | null;
   requestedPermissionMode?: string | null;
-  /** Claude Fast Mode live & pending state (`composerExtras`, PRO-630). */
+  /** Fast mode live & pending state (`composerExtras`, PRO-630). */
   fastMode?: boolean | null;
   requestedFastMode?: boolean | null;
   fastModeNotice?: string | null;
@@ -720,8 +747,19 @@ export interface TurnCheckpointSummary {
 
 /** PRO-631: Worktree-confined media preview (`session.mediaPreview`). */
 export type MediaPreviewResult =
-  | { ok: true; path: string; mediaType: string; sizeBytes: number; data: string; uri: string }
+  | { ok: true; path: string; mediaType: string; sizeBytes: number; data: string; uri: string; stream?: MediaStream }
   | { ok: false; message: string; code?: string };
+
+export type MediaPreviewThumbnailResult =
+  | { ok: true; path: string; mediaType: string; sizeBytes: number; uri: string }
+  | { ok: false; message: string; code?: string; unsupported?: boolean; unavailable?: boolean; sizeBytes?: number };
+
+export interface MediaPreviewOptions {
+  onStream?: (preview: { path: string; mediaType: string; sizeBytes: number; uri: string; stream: MediaStream }) => void;
+  allowDocuments?: boolean;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  signal?: AbortSignal;
+}
 
 /** PRO-631: Ephemeral side question request/result (`sideQuestion.ask`). */
 export interface AskSideQuestionInput {
@@ -1206,6 +1244,7 @@ export class HostApi {
     tabId: string,
     messageIds: string[],
     attachments: AttachmentInput[] = [],
+    uploadedAttachments: UploadedAttachmentRef[] = [],
   ): Promise<PromoteNotesResult> {
     if (messageIds.length === 0) {
       return { sent: false, message: "Select at least one note to promote.", code: "invalid_params" };
@@ -1221,6 +1260,7 @@ export class HostApi {
       tabId,
       messageIds,
       ...(attachments.length ? { attachments } : {}),
+      ...(uploadedAttachments.length ? { uploadedAttachments } : {}),
     });
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value?.status === "sent" && typeof result.value.queued === "boolean") {
@@ -1234,11 +1274,19 @@ export class HostApi {
    * that shows the Auto PR menu (so its Mac names it), and may start what the
    * menu says; a message a button sends never does.
    */
-  async sendSession(tabId: string, text: string, attachments: AttachmentInput[] = [], messageId?: string, autoPr = false): Promise<SendResult> {
+  async sendSession(
+    tabId: string,
+    text: string,
+    attachments: AttachmentInput[] = [],
+    messageId?: string,
+    autoPr = false,
+    uploadedAttachments: UploadedAttachmentRef[] = [],
+  ): Promise<SendResult> {
     const result = await this.connection.request<{ status?: unknown; queued?: unknown }>("session.send", {
       tabId,
       text,
       ...(attachments.length ? { attachments } : {}),
+      ...(uploadedAttachments.length ? { uploadedAttachments } : {}),
       ...await this.messageId(messageId),
       // Asked of the Mac that takes it: a message held while offline can meet an older one, which refuses what it does not know.
       ...(autoPr && (await this.features()).autoPr === 1 ? { autoPr: true } : {}),
@@ -1246,6 +1294,105 @@ export class HostApi {
     if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
     if (result.value.status === "sent" && typeof result.value.queued === "boolean") return { sent: true, queued: result.value.queued };
     return { sent: false, message: "The host did not send this message to the agent." };
+  }
+
+  /** Whether this computer supports chunked, resumable mobile uploads (`resumableUploads: 1`). */
+  async hasResumableUploads(): Promise<boolean> {
+    return (await this.features()).resumableUploads === 1;
+  }
+
+  /** Whether this computer supports lightweight host-extracted video thumbnails (`videoThumbnails: 1`). */
+  async hasVideoThumbnails(): Promise<boolean> {
+    return (await this.features()).videoThumbnails === 1;
+  }
+
+  async attachmentUploadInit(params: {
+    sessionId: string;
+    uploadId?: string;
+    name: string;
+    mediaType: string;
+    totalBytes: number;
+  }): Promise<AttachmentUploadInitResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadInit", {
+      sessionId: params.sessionId,
+      ...(params.uploadId ? { uploadId: params.uploadId } : {}),
+      name: params.name,
+      mediaType: params.mediaType,
+      totalBytes: params.totalBytes,
+    });
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.receivedBytes !== "number"
+      || typeof v.totalBytes !== "number"
+      || typeof v.chunkBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer returned an invalid upload initialization response.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      receivedBytes: v.receivedBytes,
+      totalBytes: v.totalBytes,
+      chunkBytes: v.chunkBytes,
+      alreadyComplete: v.alreadyComplete === true,
+    };
+  }
+
+  async attachmentUploadChunk(params: {
+    sessionId: string;
+    uploadId: string;
+    offset: number;
+    data: string;
+  }): Promise<AttachmentUploadChunkResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadChunk", params);
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code, result.refusal.data);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.receivedBytes !== "number"
+      || typeof v.totalBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer returned an invalid upload chunk acknowledgement.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      receivedBytes: v.receivedBytes,
+      totalBytes: v.totalBytes,
+      complete: v.complete === true,
+    };
+  }
+
+  async attachmentUploadFinish(params: {
+    sessionId: string;
+    uploadId: string;
+  }): Promise<AttachmentUploadFinishResult> {
+    const result = await this.connection.request<Record<string, unknown>>("attachments.uploadFinish", params);
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code, result.refusal.data);
+    const v = result.value;
+    if (
+      typeof v?.uploadId !== "string"
+      || typeof v.name !== "string"
+      || typeof v.mediaType !== "string"
+      || typeof v.sizeBytes !== "number"
+    ) {
+      throw new HostRefusal("The computer did not confirm the finished upload.", "invalid_response");
+    }
+    return {
+      uploadId: v.uploadId,
+      name: v.name,
+      mediaType: v.mediaType,
+      sizeBytes: v.sizeBytes,
+    };
+  }
+
+  async attachmentUploadCancel(params: {
+    sessionId: string;
+    uploadId: string;
+  }): Promise<{ cancelled: boolean }> {
+    const result = await this.connection.request<{ cancelled?: unknown }>("attachments.uploadCancel", params);
+    if (!result.ok) return { cancelled: false };
+    return { cancelled: result.value?.cancelled === true };
   }
 
   /** Auto PR of a session; null from a Mac that does not name `autoPr`. */
@@ -1847,7 +1994,7 @@ export class HostApi {
         requestedFastMode: typeof result.value.requestedFastMode === "boolean" ? result.value.requestedFastMode : null,
       };
     }
-    return { done: false, message: "The host did not confirm the Fast Mode change." };
+    return { done: false, message: "The host did not confirm the Fast mode change." };
   }
 
   // -------------------------------------------------------------------------
@@ -1860,7 +2007,65 @@ export class HostApi {
     return Array.isArray(result.value?.checkpoints) ? result.value.checkpoints.filter(isTurnCheckpointSummary) : [];
   }
 
-  async mediaPreview(sessionId: string, path: string): Promise<MediaPreviewResult> {
+  async mediaPreviewThumbnail(sessionId: string, path: string): Promise<MediaPreviewThumbnailResult> {
+    type ThumbPayload = {
+      path?: unknown;
+      mediaType?: unknown;
+      sizeBytes?: unknown;
+      data?: unknown;
+      thumbnailUnavailable?: unknown;
+    };
+    const result = await this.connection.request<ThumbPayload>("session.mediaPreview", {
+      sessionId,
+      path,
+      thumbnail: true,
+    });
+    if (!result.ok) {
+      if (isUnknownFieldRefusal(result.refusal, ["thumbnail"])) {
+        return { ok: false, message: "Host does not support video thumbnails.", code: "unsupported", unsupported: true };
+      }
+      return { ok: false, message: result.refusal.message, code: result.refusal.code };
+    }
+    const value = result.value;
+    if (
+      typeof value?.path !== "string"
+      || typeof value.mediaType !== "string"
+      || typeof value.sizeBytes !== "number"
+    ) {
+      return { ok: false, message: "The computer sent an invalid video thumbnail." };
+    }
+    if (value.thumbnailUnavailable === true || typeof value.data !== "string" || value.data.length === 0) {
+      return {
+        ok: false,
+        message: "Video thumbnail is unavailable.",
+        code: "unavailable",
+        unavailable: true,
+        sizeBytes: value.sizeBytes,
+      };
+    }
+    if (!value.mediaType.startsWith("image/")) {
+      return {
+        ok: false,
+        message: "Video thumbnail is unavailable.",
+        code: "unavailable",
+        unavailable: true,
+        sizeBytes: value.sizeBytes,
+      };
+    }
+    return {
+      ok: true,
+      path: value.path,
+      mediaType: value.mediaType,
+      sizeBytes: value.sizeBytes,
+      uri: `data:${value.mediaType};base64,${value.data}`,
+    };
+  }
+
+  async mediaPreview(
+    sessionId: string,
+    path: string,
+    options?: MediaPreviewOptions,
+  ): Promise<MediaPreviewResult> {
     type PreviewPayload = {
       path?: unknown;
       mediaType?: unknown;
@@ -1868,8 +2073,24 @@ export class HostApi {
       data?: unknown;
       nextOffset?: unknown;
       hasMore?: unknown;
+      offset?: number;
+      mediaVersion?: string;
     };
-    const result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path });
+    if (options?.signal?.aborted) {
+      return { ok: false, message: "Download cancelled.", code: "cancelled" };
+    }
+    const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
+    const bounded = native ? { maxBytes: MEDIA_BLOCK_BYTES, offset: 0 } : {};
+    let useAllowDocuments = options?.allowDocuments === true;
+    let result = await this.connection.request<PreviewPayload>(
+      "session.mediaPreview",
+      useAllowDocuments ? { sessionId, path, allowDocuments: true, ...bounded } : { sessionId, path, ...bounded },
+    );
+    // Older hosts enforce `deny_unknown_fields` on `session.mediaPreview` and reject `allowDocuments`.
+    if (!result.ok && useAllowDocuments && isUnknownFieldRefusal(result.refusal, ["allowDocuments"])) {
+      useAllowDocuments = false;
+      result = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path, ...bounded });
+    }
     if (!result.ok) return { ok: false, message: result.refusal.message, code: result.refusal.code };
     const value = result.value;
     if (
@@ -1881,6 +2102,20 @@ export class HostApi {
       return { ok: false, message: "The computer sent an invalid media preview." };
     }
     if (value.hasMore !== true) {
+      options?.onProgress?.(value.sizeBytes, value.sizeBytes);
+      if (/^(video|audio)\//i.test(value.mediaType.trim()) || options?.allowDocuments) {
+        const cachedUri = await writeSingleChunkCacheMedia(value.mediaType, value.data);
+        if (cachedUri) {
+          return {
+            ok: true,
+            path: value.path,
+            mediaType: value.mediaType,
+            sizeBytes: value.sizeBytes,
+            data: "",
+            uri: cachedUri,
+          };
+        }
+      }
       return {
         ok: true,
         path: value.path,
@@ -1890,14 +2125,65 @@ export class HostApi {
         uri: `data:${value.mediaType};base64,${value.data}`,
       };
     }
+    if (native && options?.onStream && /^(video|audio)\//i.test(value.mediaType.trim())) {
+      try {
+        const first = { data: value.data, offset: value.offset ?? 0, sizeBytes: value.sizeBytes, mediaType: value.mediaType, mediaVersion: value.mediaVersion };
+        const stream = await startMediaStream(native, first, async (offset, length) => {
+          const next = await this.connection.request<PreviewPayload>("session.mediaPreview", {
+            sessionId, path, offset, maxBytes: length, ...(useAllowDocuments ? { allowDocuments: true } : {}),
+          });
+          if (!next.ok) throw new HostRefusal(next.refusal.message, next.refusal.code);
+          const part = next.value;
+          if (typeof part?.data !== "string" || typeof part.sizeBytes !== "number" || typeof part.mediaType !== "string" || typeof part.offset !== "number") {
+            throw new Error("The computer sent an invalid media range.");
+          }
+          return { data: part.data, offset: part.offset, sizeBytes: part.sizeBytes, mediaType: part.mediaType, mediaVersion: part.mediaVersion };
+        }, options);
+        try { options.onStream({ path: value.path, mediaType: value.mediaType, sizeBytes: value.sizeBytes, uri: stream.uri, stream }); }
+        catch (error) { await stream.close(true); throw error; }
+        await stream.done;
+        return { ok: true, path: value.path, mediaType: value.mediaType, sizeBytes: value.sizeBytes, data: "", uri: stream.fileUri, stream };
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : "Could not stream media. Retry to reload it.", code: options.signal?.aborted ? "cancelled" : "stream_failed" };
+      }
+    }
+    const totalSize = value.sizeBytes;
     const assembled = await reassembleChunkedMedia(
       value.mediaType,
       value.data,
       value.nextOffset,
       async (offset) => {
-        const next = await this.connection.request<PreviewPayload>("session.mediaPreview", { sessionId, path, offset });
-        if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
-        return { ok: true as const, value: next.value };
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (options?.signal?.aborted) {
+            return { ok: false as const, message: "Download cancelled.", code: "cancelled" };
+          }
+          try {
+            const next = await this.connection.request<PreviewPayload>(
+              "session.mediaPreview",
+              useAllowDocuments ? { sessionId, path, offset, allowDocuments: true } : { sessionId, path, offset },
+            );
+            if (!next.ok) return { ok: false as const, message: next.refusal.message, code: next.refusal.code };
+            return { ok: true as const, value: next.value };
+          } catch (cause) {
+            if (options?.signal?.aborted) {
+              return { ok: false as const, message: "Download cancelled.", code: "cancelled" };
+            }
+            // Wait for reconnect and resume from this exact offset instead of discarding downloaded chunks.
+            const reconnected = attempt < 3 && typeof this.connection.awaitConnected === "function"
+              ? await this.connection.awaitConnected(20_000).catch(() => false)
+              : false;
+            if (!reconnected) {
+              const message = cause instanceof Error ? cause.message : "Connection lost while downloading media.";
+              return { ok: false as const, message, code: "disconnected" };
+            }
+          }
+        }
+        return { ok: false as const, message: "Connection lost while downloading media.", code: "disconnected" };
+      },
+      {
+        totalBytes: totalSize,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
       },
     );
     if (!assembled.ok) return { ok: false, message: assembled.message, code: assembled.code };
@@ -2159,7 +2445,7 @@ export class HostApi {
   }
 
   // -------------------------------------------------------------------------
-  // PRO-634 — PRs, CI Checks & Git Sync (`gitNetworkPr: 1`)
+  // PRO-634 — PRs, CI checks & Git Sync (`gitNetworkPr: 1`)
   // -------------------------------------------------------------------------
 
   prInfo(params: PrInfoParams): Promise<PrInfoResult> {
@@ -2928,7 +3214,7 @@ export class HostApi {
   }
 
   // -------------------------------------------------------------------------
-  // PRO-639 — Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
+  // PRO-639 — Live swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
   // -------------------------------------------------------------------------
 
   swarmOverview(params: SwarmOverviewParams = {}): Promise<SwarmOverviewResult> {
@@ -3225,12 +3511,197 @@ export class HostApi {
     });
   }
 
-  artifactsGet(params: ArtifactsGetParams): Promise<ArtifactContent> {
-    return this.phase2Read<ArtifactContent>("artifacts.get", {
+  async artifactsGet(params: ArtifactsGetParams, options?: { signal?: AbortSignal; onStream?: (content: ArtifactContent) => void; onProgress?: (loaded: number, total: number) => void }): Promise<ArtifactContent> {
+    const checkCancelled = () => { if (options?.signal?.aborted) throw new Error("Download cancelled."); };
+    checkCancelled();
+    const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
+    if (native) params = { ...params, chunked: true, offset: 0, maxBytes: MEDIA_BLOCK_BYTES };
+    type ArtifactChunkPayload = ArtifactContent & {
+      offset?: unknown;
+      nextOffset?: unknown;
+      hasMore?: unknown;
+    };
+    const baseParams: Record<string, unknown> = {
       sessionId: params.sessionId,
       slug: params.slug,
       version: params.version,
-    });
+    };
+    const explicitChunked = params.chunked === true;
+    const firstParams = explicitChunked
+      ? { ...baseParams, chunked: true, offset: params.offset, maxBytes: params.maxBytes }
+      : { ...baseParams, offset: params.offset, maxBytes: params.maxBytes };
+    let firstRes = await this.connection.request<ArtifactChunkPayload>("artifacts.get", compactParams(firstParams));
+    if (
+      !firstRes.ok
+      && (explicitChunked || params.offset !== undefined || params.maxBytes !== undefined)
+      && isUnknownFieldRefusal(firstRes.refusal, ["chunked", "offset", "maxBytes"])
+    ) {
+      // Older hosts reject `chunked` via `deny_unknown_fields`; fall back to the legacy inline request.
+      const legacyRes = await this.connection.request<ArtifactChunkPayload>("artifacts.get", compactParams(baseParams));
+      if (!legacyRes.ok) throw new HostRefusal(legacyRes.refusal.message, legacyRes.refusal.code);
+      firstRes = legacyRes;
+    } else if (!firstRes.ok) {
+      throw new HostRefusal(firstRes.refusal.message, firstRes.refusal.code);
+    }
+
+    let first = firstRes.value;
+    // If a default inline request hit the host's inline truncation limit, upgrade to chunked streaming.
+    if (!explicitChunked && params.chunked !== false && first?.truncated === true && first.hasMore !== true) {
+      const upgradedRes = await this.connection.request<ArtifactChunkPayload>(
+        "artifacts.get",
+        compactParams({ ...baseParams, chunked: true, offset: 0, maxBytes: params.maxBytes }),
+      );
+      if (upgradedRes.ok) {
+        first = upgradedRes.value;
+      } else if (!isUnknownFieldRefusal(upgradedRes.refusal, ["chunked", "offset", "maxBytes"])) {
+        throw new HostRefusal(upgradedRes.refusal.message, upgradedRes.refusal.code);
+      }
+    }
+
+    checkCancelled();
+    if (!first || typeof first !== "object") {
+      return first;
+    }
+    const baseContent = stripArtifactChunkFields(first);
+    const contentType = typeof first.contentType === "string" ? first.contentType : "";
+    const playbackType = /^(video|audio)\//i.test(contentType.trim());
+    const isVideo = first.kind === "video" || contentType.startsWith("video/");
+    if (first.hasMore !== true) {
+      if (typeof first.dataBase64 === "string" && first.dataBase64.length > 0 && !first.localUri) {
+        const cachedUri = await writeSingleChunkCacheMedia(contentType || "video/mp4", first.dataBase64);
+        if (cachedUri) {
+          return { ...baseContent, localUri: cachedUri };
+        }
+      }
+      return baseContent;
+    }
+
+    if (native && options?.onStream && (isVideo || playbackType) && typeof first.dataBase64 === "string") {
+      const stream = await startMediaStream(native, {
+        data: first.dataBase64, offset: Number(first.offset ?? 0), sizeBytes: first.sizeBytes, mediaType: contentType, mediaVersion: String(first.version),
+      }, async (offset, length) => {
+        const next = await this.connection.request<ArtifactChunkPayload>("artifacts.get", {
+          ...baseParams, version: first.version, chunked: true, offset, maxBytes: length,
+        });
+        if (!next.ok) throw new HostRefusal(next.refusal.message, next.refusal.code);
+        const part = next.value;
+        if (typeof part?.dataBase64 !== "string" || typeof part.offset !== "number") throw new Error("Invalid artifact range. Retry to reload it.");
+        return { data: part.dataBase64, offset: part.offset, sizeBytes: part.sizeBytes, mediaType: part.contentType, mediaVersion: String(part.version) };
+      }, options);
+      const content = { ...baseContent, dataBase64: null, truncated: false, stream };
+      try { options.onStream({ ...content, localUri: stream.uri, downloading: true }); }
+      catch (error) { await stream.close(true); throw error; }
+      await stream.done;
+      return { ...content, localUri: stream.fileUri, downloading: false };
+    }
+
+    const initialOffset = typeof first.offset === "number" && Number.isFinite(first.offset) ? first.offset : 0;
+    if (typeof first.nextOffset !== "number" || !Number.isFinite(first.nextOffset) || first.nextOffset <= initialOffset) {
+      throw new HostRefusal("The computer sent an invalid artifact chunk.", "invalid_response");
+    }
+
+    const fetchNext = async (offset: number): Promise<ArtifactChunkPayload> => {
+      checkCancelled();
+      const nextRes = await this.connection.request<ArtifactChunkPayload>(
+        "artifacts.get",
+        compactParams({ ...baseParams, version: first.version, chunked: true, offset, maxBytes: params.maxBytes }),
+      );
+      checkCancelled();
+      if (!nextRes.ok) throw new HostRefusal(nextRes.refusal.message, nextRes.refusal.code);
+      if (nextRes.value.version !== first.version || nextRes.value.sizeBytes !== first.sizeBytes || nextRes.value.offset !== offset) {
+        throw new Error("The artifact changed or returned an invalid range. Retry to reload it.");
+      }
+      return nextRes.value;
+    };
+
+    if (typeof first.text === "string" && first.dataBase64 === null) {
+      const textParts: string[] = [first.text];
+      let offset = first.nextOffset;
+      while (true) {
+        const chunk = await fetchNext(offset);
+        if (typeof chunk.text === "string") {
+          textParts.push(chunk.text);
+        } else if (typeof chunk.dataBase64 === "string" && chunk.dataBase64.length > 0) {
+          textParts.push(Buffer.from(chunk.dataBase64, "base64").toString("utf8"));
+        }
+        if (chunk.hasMore !== true) break;
+        if (typeof chunk.nextOffset !== "number" || !Number.isFinite(chunk.nextOffset) || chunk.nextOffset <= offset) {
+          throw new HostRefusal("The computer sent a non-advancing artifact chunk.", "invalid_response");
+        }
+        offset = chunk.nextOffset;
+      }
+      return {
+        ...baseContent,
+        truncated: false,
+        text: textParts.join(""),
+        dataBase64: null,
+      };
+    }
+
+    const inlineLimit = first.inlineLimitBytes > 0 ? first.inlineLimitBytes : 512 * 1024;
+    const writer = await openCacheMediaWriter(contentType);
+    if (!writer && first.sizeBytes > 512 * 1024) throw new Error("Could not create a media cache file. Free some storage and retry.");
+    const keepInlineBuffer = !writer || (!isVideo && first.sizeBytes > 0 && first.sizeBytes <= inlineLimit);
+    const parts: Buffer[] = [];
+    let totalBytes = 0;
+
+    const appendBase64 = async (chunkBase64: string) => {
+      const decoded = Buffer.from(chunkBase64, "base64");
+      checkCancelled();
+      totalBytes += decoded.length;
+      if (totalBytes > first.sizeBytes) throw new Error("The artifact grew during download. Retry to reload it.");
+      if (writer) await writer.write(decoded);
+      options?.onProgress?.(totalBytes, first.sizeBytes);
+      if (keepInlineBuffer && totalBytes <= inlineLimit) {
+        parts.push(decoded);
+      } else if (!writer) {
+        parts.push(decoded);
+      }
+    };
+
+    try {
+      if (typeof first.dataBase64 === "string" && first.dataBase64.length > 0) {
+        await appendBase64(first.dataBase64);
+      }
+      let offset = first.nextOffset;
+      while (true) {
+        const chunk = await fetchNext(offset);
+        if (typeof chunk.dataBase64 === "string" && chunk.dataBase64.length > 0) {
+          await appendBase64(chunk.dataBase64);
+        } else if (chunk.dataBase64 !== "" && chunk.dataBase64 !== null) {
+          throw new HostRefusal("The computer sent an invalid binary artifact chunk.", "invalid_response");
+        }
+        if (chunk.hasMore !== true) break;
+        if (typeof chunk.nextOffset !== "number" || !Number.isFinite(chunk.nextOffset) || chunk.nextOffset <= offset) {
+          throw new HostRefusal("The computer sent a non-advancing artifact chunk.", "invalid_response");
+        }
+        offset = chunk.nextOffset;
+      }
+      checkCancelled();
+      if (totalBytes !== first.sizeBytes) throw new Error("The artifact download is incomplete. Retry to reload it.");
+      if (writer) {
+        writer.close();
+        const inlineData = keepInlineBuffer && totalBytes <= inlineLimit
+          ? Buffer.concat(parts).toString("base64")
+          : null;
+        return {
+          ...baseContent,
+          truncated: false,
+          text: null,
+          dataBase64: inlineData,
+          localUri: writer.uri,
+        };
+      }
+      return {
+        ...baseContent,
+        truncated: false,
+        text: null,
+        dataBase64: Buffer.concat(parts).toString("base64"),
+      };
+    } catch (cause) {
+      writer?.remove();
+      throw cause;
+    }
   }
 
   teamArtifactsList(params: TeamArtifactsListParams = {}): Promise<TeamArtifactsListResult> {
@@ -3491,7 +3962,7 @@ function compactParams(params: Record<string, unknown>): Record<string, unknown>
 }
 
 /** Said when the computer stopped naming `bots`: its Bots setting is off, its system has no Bots yet (Windows), or it is older. */
-export const BOTS_OFF = "Bots are off on this computer, or its system does not have them yet. Where it does, turn them on in Settings → Experimental → Bots.";
+export const BOTS_OFF = "Bots are off on this computer, or its system does not have them yet. Where it does, turn them on in Settings → Bots.";
 
 function isNewSessionOptions(value: unknown): value is NewSessionOptions {
   if (!value || typeof value !== "object") return false;
@@ -3779,22 +4250,33 @@ function isShellTerminalTab(value: unknown): value is ShellTerminalTab {
     && (r.exitCode === null || typeof r.exitCode === "number");
 }
 
-function mediaExtensionForMime(mediaType: string): string {
-  const mime = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  switch (mime) {
-    case "video/mp4": return "mp4";
-    case "video/quicktime": return "mov";
-    case "video/webm": return "webm";
-    case "image/png": return "png";
-    case "image/jpeg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case "image/avif": return "avif";
-    case "image/heic": return "heic";
-    case "image/heif": return "heif";
-    case "image/bmp": return "bmp";
-    case "image/tiff": return "tiff";
-    default: return "bin";
+function isUnknownFieldRefusal(
+  refusal: { code?: string; message?: string },
+  fieldNames: readonly string[],
+): boolean {
+  if (refusal.code !== "invalid_params") return false;
+  const message = refusal.message ?? "";
+  if (/unknown field/i.test(message)) return true;
+  return fieldNames.some((name) => message.includes(name));
+}
+
+function stripArtifactChunkFields(
+  payload: ArtifactContent & { offset?: unknown; nextOffset?: unknown; hasMore?: unknown },
+): ArtifactContent {
+  const { offset: _offset, nextOffset: _nextOffset, hasMore: _hasMore, ...rest } = payload;
+  return rest;
+}
+
+async function writeSingleChunkCacheMedia(mediaType: string, dataBase64: string): Promise<string | null> {
+  const writer = await openCacheMediaWriter(mediaType);
+  if (!writer) return null;
+  try {
+    await writer.write(Buffer.from(dataBase64, "base64"));
+    writer.close();
+    return writer.uri;
+  } catch {
+    writer.remove();
+    return null;
   }
 }
 
@@ -3832,7 +4314,14 @@ async function openCacheMediaWriter(mediaType: string): Promise<MediaChunkWriter
     return {
       uri: file.uri,
       async write(bytes: Uint8Array) {
-        await handle.writeBytes!(bytes);
+        // ExpoModulesJSI expects a plain native Uint8Array; polyfilled Buffer instances
+        // (with Buffer.prototype or pooled ArrayBuffer offsets) crash JavaScriptTypedArray.init on iOS.
+        const plain = Object.getPrototypeOf(bytes) === Uint8Array.prototype
+          && bytes.byteOffset === 0
+          && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes
+          : new Uint8Array(bytes);
+        await handle.writeBytes!(plain);
       },
       close() {
         if (closed) return;
@@ -3864,21 +4353,37 @@ async function reassembleChunkedMedia(
     | { ok: true; value: { data?: unknown; nextOffset?: unknown; hasMore?: unknown } | undefined }
     | { ok: false; message: string; code?: string }
   >,
+  progressOpts?: {
+    totalBytes?: number;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<{ ok: true; data: string; uri: string } | { ok: false; message: string; code?: string }> {
   if (typeof firstNextOffset !== "number" || !Number.isFinite(firstNextOffset) || firstNextOffset <= 0) {
     return { ok: false, message: "The computer sent an invalid media preview chunk." };
   }
   const writer = await openCacheMediaWriter(mediaType);
+  if (!writer && (progressOpts?.totalBytes ?? 0) > 512 * 1024) return { ok: false, message: "Could not create a media cache file. Free some storage and retry." };
   const parts: Buffer[] = [];
+  let loadedBytes = 0;
+  const totalBytes = progressOpts?.totalBytes ?? 0;
   const appendChunk = async (chunkBase64: string) => {
     const decoded = Buffer.from(chunkBase64, "base64");
+    loadedBytes += decoded.byteLength;
     if (writer) await writer.write(decoded);
     else parts.push(decoded);
+    if (progressOpts?.onProgress) {
+      progressOpts.onProgress(loadedBytes, Math.max(totalBytes, loadedBytes));
+    }
   };
   try {
     await appendChunk(firstData);
     let offset = firstNextOffset;
     while (true) {
+      if (progressOpts?.signal?.aborted) {
+        writer?.remove();
+        return { ok: false, message: "Download cancelled.", code: "cancelled" };
+      }
       const next = await fetchNext(offset);
       if (!next.ok) {
         writer?.remove();

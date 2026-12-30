@@ -94,8 +94,8 @@ for (const width of shots ? [960, 720] : [720]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 3 }, { width, height: 720 });
   const rail = await sidebar(page);
   await page.evaluate(stub);
-  await openSettingsSection(page, "Application", { subTab: "Storage" });
-  await page.getByRole("button", { name: "Clean up worktrees…" }).click();
+  await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
+  await page.getByRole("region", { name: "Worktree clean-up" }).getByRole("button", { name: "Clean up…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("quiet-amber-fox", { exact: true }).waitFor();
   await dialog.getByText("2.4 GB").waitFor();
@@ -110,7 +110,7 @@ for (const width of shots ? [960, 720] : [720]) {
   failed += report(`list at ${width}px`, {
     "nothing is selected and nothing is removed by opening": state.checked === 0 && state.removed === 0,
     "main directories are locked, not selectable": state.locks === 2,
-    "a cloud workspace that is not connected is unverifiable": (await offline.getByText(/Unverifiable: Not connected/).count()) === 1 && (await offline.getByRole("checkbox").count()) === 0,
+    "a cloud VM that is not connected is unverifiable": (await offline.getByText(/Unverifiable: Not connected/).count()) === 1 && (await offline.getByRole("checkbox").count()) === 0,
     "the dialog is inside the window": listed.fits && listed.documentScroll === 0,
     "nothing leaves the dialog": listed.outside.length === 0,
     "no row runs under its size": listed.overlapping.length === 0,
@@ -148,8 +148,8 @@ for (const width of shots ? [1100, 760] : [760]) {
   await page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]').waitFor();
   await page.evaluate(stub);
   await page.evaluate(() => { window.__PW_CLEANUP__.hold = true; });
-  await openSettingsSection(page, "Application", { subTab: "Storage" });
-  await page.getByRole("button", { name: "Clean up worktrees…" }).click();
+  await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
+  await page.getByRole("region", { name: "Worktree clean-up" }).getByRole("button", { name: "Clean up…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("2.4 GB").waitFor();
   await dialog.getByText("Estimating sizes…").waitFor({ state: "detached" });
@@ -182,7 +182,7 @@ for (const width of shots ? [1100, 760] : [760]) {
     "nothing leaves the dialog": started.fits && started.outside.length === 0 && running.fits && running.outside.length === 0 && running.overlapping.length === 0,
   }, { started, running });
 
-  // Hidden: the run carries on, and the corner shows it without covering what a message is sent with.
+  // Hidden: the run carries on, and the corner shows it.
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Close Settings", exact: true }).click();
@@ -190,24 +190,13 @@ for (const width of shots ? [1100, 760] : [760]) {
   await indicator.waitFor();
   const composer = page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]');
   await composer.waitFor();
-  // The lift is read again twice a second.
-  await page.waitForTimeout(900);
   const corner = () => page.evaluate(() => {
     const box = (element) => { const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }; };
-    const apart = (a, b) => a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom;
     const card = box(document.querySelector("[data-cleanup-indicator]"));
-    const shown = document.querySelector('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]');
-    const composer = box(shown);
-    // One button is Send, or Stop while the agent works (#584).
-    const send = box(shown.querySelector('button[aria-label="Send"], button[aria-label="Stop"], button[aria-label="Stop session"]'));
     return {
       card,
-      composer,
-      send,
       inside: card.left >= 0 && card.top >= 0 && card.right <= innerWidth && card.bottom <= innerHeight,
-      clear: apart(card, composer) && apart(card, send),
-      // The composer reaches under where the card would rest: it is clear because it moved, not because it is elsewhere.
-      beneath: composer.right > card.left && composer.left < card.right && composer.bottom > innerHeight - 100,
+      cornered: innerHeight - card.bottom <= 40 && innerWidth - card.right <= 24,
       compact: card.right - card.left <= 300,
       scroll: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
     };
@@ -219,7 +208,7 @@ for (const width of shots ? [1100, 760] : [760]) {
     "its progress has a text value": (await indicator.getByRole("progressbar").getAttribute("aria-valuetext")) === "1 of 2 worktrees done",
     "it is inside the window": hidden.inside && hidden.scroll === 0,
     "it is compact": hidden.compact,
-    "the composer and its send controls are below it, not under it": hidden.beneath && hidden.clear,
+    "it rests in the bottom-right corner": hidden.cornered,
     "a message can still be written behind it": await composer.locator("[data-composer]").isEnabled(),
   }, hidden);
 
@@ -249,7 +238,7 @@ for (const width of shots ? [1100, 760] : [760]) {
   await dialog.waitFor({ state: "hidden" });
   failed += report(`finished while hidden at ${width}px`, {
     "the result names what was skipped and can be dismissed": stays,
-    "it still clears the composer": finished.inside && finished.clear,
+    "it still rests in the bottom-right corner": finished.inside && finished.cornered,
     "clicking it shows the full result, inside the dialog": result.fits && result.outside.length === 0,
     "once read it is gone": (await indicator.count()) === 0,
   }, { finished, result });

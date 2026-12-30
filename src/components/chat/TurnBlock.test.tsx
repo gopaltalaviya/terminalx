@@ -88,7 +88,7 @@ it("keeps link activation separate from expanding reasoning and tool output", ()
   expect(screen.queryByRole("link", { name: "https://example.com/output" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Expand reasoning" }));
   expect(screen.getByText(/More reasoning/)).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: /^Expand Fetched/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Expand page/ }));
   expect(screen.getByRole("link", { name: "https://example.com/output" })).toBeDefined();
   expect(container.querySelector("button a")).toBeNull();
 });
@@ -145,6 +145,50 @@ describe("a message queued behind the running turn", () => {
     expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Codex reads it at its next tool call");
     expect(screen.queryByTestId("queued-message")).toBeNull();
     expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  });
+
+  it("says a live steered message is waiting for the running tool to finish, then shifts to past tense once replied", () => {
+    const runningTool = {
+      kind: "tool" as const,
+      key: "c1",
+      call: { callId: "c1", name: "Bash", toolType: "shell" as const, input: { command: "cargo test" }, seq: 2 },
+    };
+    const steered = { kind: "message" as const, text: "How is it going?", key: "m9", seq: 9 };
+    const waitingTurn: Turn = { ...turn([]), live: true, toolCount: 1, work: [runningTool, steered] };
+    render(<TooltipProvider><TurnBlock turn={waitingTurn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it after the current tool finishes");
+
+    // Between tools (tool finished, no reply yet): present tense at its next step.
+    cleanup();
+    const betweenTools: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 1,
+      work: [
+        { ...runningTool, call: { ...runningTool.call, result: { text: "ok", isError: false } } },
+        steered,
+      ],
+    };
+    render(<TooltipProvider><TurnBlock turn={betweenTools} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude reads it at its next step");
+
+    // Once assistant text follows the steered message, it shifts to past tense.
+    cleanup();
+    const replied: Turn = {
+      ...betweenTools,
+      work: [...betweenTools.work, { kind: "text", key: "a10", seq: 10, text: "Almost done, tests are passing." }],
+    };
+    render(<TooltipProvider><TurnBlock turn={replied} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.getByTestId("steered-note").textContent).toBe("Sent mid-turn · Claude read it while it worked");
+
+    // A withdrawn steered message shows its withdrawn notice without claiming it was read mid-turn.
+    cleanup();
+    const withdrawn: Turn = {
+      ...betweenTools,
+      work: [{ ...steered, withdrawn: true }],
+    };
+    render(<TooltipProvider><TurnBlock turn={withdrawn} sessionId="s" stream={[]} working agent={{ id: "claude", name: "Claude" }} /></TooltipProvider>);
+    expect(screen.queryByTestId("steered-note")).toBeNull();
   });
 });
 
@@ -264,7 +308,7 @@ it("shows the per-turn file-change summary bar by default, expands files on clic
   const row = screen.getByTestId("turn-changes");
   expect(row.textContent).toContain("4 files changed");
   expect(row.textContent).toContain("+8");
-  expect(row.textContent).toContain("-4");
+  expect(row.textContent).toContain("−4");
   expect(screen.getByTestId("turn-changes-review")).toBeDefined();
   expect(screen.queryByTestId("diff-block")).toBeNull();
 
@@ -371,7 +415,7 @@ describe("a message stopped before it was typed (#722)", () => {
       </TooltipProvider>,
     );
     const note = screen.getByTestId("prompt-withdrawn");
-    expect(note.textContent).toContain("Not sent yet: moved to Queued Messages below.");
+    expect(note.textContent).toContain("Not sent yet: moved to Queued messages below.");
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
     expect(note.closest('[data-chat-scrollbox="prompt"]')).toBeNull();
   });
@@ -393,7 +437,7 @@ describe("a settled turn's header and footer", () => {
     setPrefs({ foldToolCalls: true, secondOpinionButton: true });
     const { container } = render(<TurnBlock turn={{ ...worked("ok"), usage: { inputTokens: 66, cacheReadTokens: 720, cacheWriteTokens: 214, outputTokens: 574 } }} sessionId="s" stream={[]} working={false} onSecondOpinion={vi.fn()} />);
     const header = screen.getByTestId("turn-fold");
-    expect(header.textContent).toBe("Worked for 14s");
+    expect(header.textContent).toBe("Worked for 14s1 command");
     expect(header.lastElementChild?.tagName.toLowerCase()).toBe("svg");
     expect(header.getAttribute("aria-expanded")).toBe("false");
     const fullText = container.textContent ?? "";
@@ -412,8 +456,9 @@ describe("a settled turn's header and footer", () => {
     expect(footer.textContent).not.toContain("14s ·");
     expect(footer.textContent).toMatch(/^\d{1,2}:\d{2}/);
     expect(within(footer).getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ })).toBeDefined();
-    expect(footer.textContent).toContain("cache hit 72%");
-    expect(footer.textContent).toContain("41 tok/s");
+    // What the turn cost is in its details, not beside every answer.
+    expect(footer.textContent).not.toContain("cache hit");
+    expect(footer.textContent).not.toContain("tok/s");
     expect(screen.getByRole("button", { name: "Copy answer" }).className).not.toContain("opacity-0");
     expect(screen.getByRole("button", { name: "Second opinion" }).querySelector("svg")).not.toBeNull();
   });
@@ -541,14 +586,40 @@ describe("a settled turn's header and footer", () => {
     expect(effectiveTurnDurationMs(failed(worked, "ok"))).toBe(20 * 3_600_000 + 60_000);
   });
 
-  it("puts the reader's time inside their bubble, at its bottom right (PRO-378)", () => {
+  it("says the time in the reader's bubble, also in one sent while the agent worked, and nowhere twice", () => {
     const value = turn([]);
     value.prompt!.messageTs = "2026-10-03T00:00:00Z";
-    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
-    const bubble = screen.getByTestId("reader-message").firstElementChild!;
-    expect(bubble.className).toContain("border-hairline");
-    expect(bubble.querySelector("time")?.getAttribute("dateTime")).toBe("2026-10-03T00:00:00.000Z");
-    expect(screen.getByTestId("message-time").className).toContain("text-xs");
+    value.work = [{ kind: "message", key: "m2", seq: 2, text: "One more thing", messageTs: "2026-10-03T00:04:00Z" }];
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onEditPrompt={() => {}} />);
+    const times = screen.getAllByTestId("reader-message").map((message) => [...message.querySelectorAll(".prompt-bubble time")].map((time) => time.getAttribute("dateTime")));
+    expect(times).toEqual([["2026-10-03T00:00:00.000Z"], ["2026-10-03T00:04:00.000Z"]]);
+    expect(document.querySelectorAll("time")).toHaveLength(2);
+  });
+
+  describe("the time of what the agent says", () => {
+    const text = (key: string, at: string) => ({ kind: "text", key, seq: Number(key.slice(1)), text: `Said ${key}.`, messageTs: `2026-10-03T${at}Z` });
+    const working = (work: unknown[]) => ({ ...turn([]), live: true, work }) as unknown as Turn;
+    const shown = () => [...screen.getByTestId("turn-reply-content").querySelectorAll('[data-testid="message-time"]')].map((time) => time.getAttribute("dateTime")!.slice(11, 19));
+
+    it("stands under each message while the turn runs", () => {
+      render(<TurnBlock turn={working([text("a2", "00:01:00"), text("a3", "00:05:00")])} sessionId="s" stream={[]} working />);
+      expect(shown()).toEqual(["00:01:00", "00:05:00"]);
+    });
+
+    it("is said once for messages of the same minute, and again after the reader's own message", () => {
+      const reader = { kind: "message", key: "m4", seq: 4, text: "Go on", messageTs: "" };
+      render(<TurnBlock turn={working([text("a2", "00:01:05"), text("a3", "00:01:50"), reader, text("a5", "00:01:55")])} sessionId="s" stream={[]} working />);
+      expect(shown()).toEqual(["00:01:50", "00:01:55"]);
+    });
+
+    it("is the footer's for the answer of a turn that ended well, and the message's own when the turn was stopped", () => {
+      const ended = (status: string) => ({ ...working([text("a2", "00:01:00"), text("a3", "00:05:00")]), live: false, completed: { status, ts: "2026-10-03T00:09:00Z", seq: 9 } }) as unknown as Turn;
+      const { rerender } = render(<TurnBlock turn={ended("ok")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00"]);
+      expect(screen.getByTestId("turn-footer").textContent).toMatch(/\d{1,2}:\d{2}/);
+      rerender(<TurnBlock turn={ended("aborted")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00", "00:05:00"]);
+    });
   });
 });
 
@@ -793,12 +864,12 @@ describe("a turn's order and its failure", () => {
     expect(within(body).queryByTestId("activity-group-body")).toBeNull();
     fireEvent.click(groupToggle);
     expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(body.textContent).toContain("Loaded swarm tools");
+    expect(body.textContent).toContain("Loaded team tools");
     expect(body.textContent).toContain("list directory");
     expect(body.textContent).not.toContain("/Users/developer/code/project");
     expect(body.textContent).not.toContain("ls -la");
-    expect(body.textContent).toContain("Spawning worker");
-    expect(body.textContent).toContain("Loading swarm tools");
+    expect(body.textContent).toContain("Starting an agent");
+    expect(body.textContent).toContain("Loading team tools");
   });
 });
 
@@ -1068,7 +1139,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
 
     // Collapsed by default above the final reply.
     const fold = screen.getByTestId("turn-fold");
-    expect(fold.textContent).toBe("Worked for 1m");
+    expect(fold.textContent).toBe("Worked for 1m1 file edited");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("turn-fold-body")).toBeNull();
     expect(screen.getByText("Progress update — BTC and ETH spot are live.")).toBeDefined();
@@ -1166,7 +1237,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
         { kind: "tool", key: "sw2", call: { callId: "sw2", name: "mcp__terminalx__manage_swarm", toolType: "other", seq: 2, input: { action: "add", name: "worker-1" } } },
         { kind: "tool", key: "sw3", call: { callId: "sw3", name: "post_message", toolType: "other", seq: 3, input: { text: "go" } } },
       ]),
-    ).toBe("Coordinated swarm");
+    ).toBe("Coordinated the team");
 
     // Full Codex turn renders collapsed by default and expands cleanly with reasoning + shell + patch.
     setPrefs({ foldToolCalls: true });
@@ -1189,7 +1260,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     } as unknown as Turn;
     render(<TurnBlock turn={codexTurn} sessionId="s" cwd="/repo" stream={[]} working={false} />);
     const fold = screen.getByTestId("turn-fold");
-    expect(fold.textContent).toBe("Worked for 18s");
+    expect(fold.textContent).toBe("Worked for 18s1 file edited, 1 command");
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
     expect(within(body).getByTestId("activity-group-toggle").textContent).toBe("Edited file, ran command");
@@ -1326,6 +1397,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
       { kind: "text" as const, ref: { messageId: "m1", index: 0 }, text: "git pull exited with code 1 because the worktree is detached.", partialJson: "", done: false },
     ];
     view.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={streamReply} working workingSince={Date.now() - 10_000} />);
+    // The reader opened it, so only the reader closes it.
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(foldBtn);
     expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
     expect(foldBtn.textContent).toMatch(/^Working 1[01]s$/);
     expect(screen.queryByTestId("turn-fold-body")).toBeNull();
@@ -1345,7 +1419,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     view.rerender(<TurnBlock turn={stage5Turn} sessionId="s" cwd="/repo" stream={[]} working={false} />);
     const doneFold = screen.getByTestId("turn-fold");
     expect(doneFold.getAttribute("aria-expanded")).toBe("false");
-    expect(doneFold.textContent).toBe("Worked for 11s");
+    expect(doneFold.textContent).toBe("Worked for 11s2 commands");
     expect(screen.queryByTestId("tool-row")).toBeNull();
     expect(screen.getByText(/detached HEAD state/)).toBeDefined();
 
@@ -1513,7 +1587,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     };
     render(<TurnBlock turn={value} sessionId="session" cwd="/repo" stream={[]} working={false} />);
     const fold = screen.getByTestId("turn-fold");
-    expect(fold.textContent).toBe("Worked for 5m");
+    expect(fold.textContent).toBe("Worked for 5m3 commands");
     fireEvent.click(fold);
     const body = screen.getByTestId("turn-fold-body");
     expect(body.classList.contains("pl-4")).toBe(true);
@@ -1534,7 +1608,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(within(children).getByTestId("shell-leaf-output").textContent).toContain("Check failed");
     fireEvent.click(group);
     expect(within(body).queryByTestId("tool-row")).toBeNull();
-    expect(fold.textContent).toBe("Worked for 5m");
+    expect(fold.textContent).toBe("Worked for 5m3 commands");
   });
 
   it("keeps the live fold header elapsed timer monotonic from Working through Thinking into active tool steps", () => {
@@ -1689,7 +1763,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
       ],
     };
     render(<TurnBlock turn={answeredNoPrompt} sessionId="s" stream={[]} working={false} />);
-    expect(screen.getByTestId("turn-fold").textContent).toBe("Worked for 12s");
+    expect(screen.getByTestId("turn-fold").textContent).toBe("Worked for 12s2 commands");
   });
 
   it("keeps turn-fold hover-only without a resting background card, indents the finished checklist, and renders queued follow-ups below streaming text", () => {
@@ -1794,7 +1868,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     const foldBody = screen.getByTestId("turn-fold-body");
     expect(foldBody.className).toContain("pl-4");
     expect(within(foldBody).queryByTestId("running-steps-box")).toBeNull();
-    fireEvent.click(within(foldBody).getByRole("button", { name: "Inspect package.json finished" }));
+    fireEvent.click(within(foldBody).getByRole("button", { name: "The one planned step is done" }));
     expect(within(foldBody).getByTestId("running-steps-box")).toBeTruthy();
   });
 });
@@ -2339,7 +2413,7 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     expect(screen.getByText("continue please")).toBeDefined();
   });
 
-  it("shows friendly message and folded Details disclosure on remote Antigravity headless auth failure (A5)", () => {
+  it.each(["cloud:org-1:ws-1:s-1", "machine:m-1:p-1:s-1"])("shows friendly message and folded Details disclosure on remote Antigravity headless auth failure in %s (A5)", (sessionId) => {
     const failedTurn = {
       ...turn([]),
       key: "t-auth",
@@ -2350,7 +2424,7 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     render(
       <TurnBlock
         turn={failedTurn}
-        sessionId="cloud:org-1:ws-1:s-1"
+        sessionId={sessionId}
         stream={[]}
         working={false}
         agent={{ id: "antigravity", name: "Antigravity" }}
@@ -2422,5 +2496,48 @@ describe("cross-agent switch markers, remote Antigravity sign-in errors, and bac
     expect(backBtn.textContent).toContain("Back to Claude Code");
     fireEvent.click(backBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("terminalx-status hiding in chat", () => {
+  it("hides terminalx-status blocks in settled and streaming replies while keeping prose visible", () => {
+    const settled: Turn = {
+      ...turn([]),
+      work: [
+        {
+          kind: "text",
+          key: "a-status",
+          seq: 2,
+          text: "Releasing 0.2.82 is fine.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Team resumed.\"}\n```",
+        },
+      ],
+    };
+    const { container, rerender } = render(
+      <TurnBlock turn={settled} sessionId="s-status" stream={[]} working={false} />,
+    );
+    expect(container.textContent).toContain("Releasing 0.2.82 is fine.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain('"status": "blocked"');
+
+    // While streaming an incomplete status block, hide the trailing fence and JSON without flickering.
+    const liveTurn = { ...turn([]), live: true } as Turn;
+    rerender(
+      <TurnBlock
+        turn={liveTurn}
+        sessionId="s-status"
+        stream={[{
+          kind: "text",
+          ref: { messageId: "m-1", index: 0 },
+          text: "Team is still working.\n\n```terminalx-status\n{\"status\": \"blocked\"",
+          partialJson: "",
+          done: false,
+        }]}
+        working
+        progressing
+      />,
+    );
+    expect(container.textContent).toContain("Team is still working.");
+    expect(container.textContent).not.toContain("terminalx-status");
+    expect(container.textContent).not.toContain("blocked");
   });
 });

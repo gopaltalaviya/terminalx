@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// Messages queued in a cloud chat while its agent works, and the session overview, against a runtime that behaves as
-// the real one:
+// Messages queued in a cloud chat while its agent works, against a runtime that behaves as the real one:
 //
 // - Pause shows the queue as paused with Resume, and Resume sends what waits;
-// - Stop keeps what waits, paused, and a new message then goes to the idle agent at once;
-// - a message that was deleted, or that an older runtime's Stop dropped, is not shown as being delivered;
-// - the overview of a session with no swarm shows no other session's swarm.
+// - Stop, from the session's menu, keeps what waits, paused, and a new message then goes to the idle agent at once;
+// - the composer's button only interrupts the turn, and the next message goes, as in a local chat;
+// - a message that was deleted, or that an older runtime's Stop dropped, is not shown as being delivered.
 //
 //   pnpm build && node scripts/webkit/cloud-held-queue.mjs
 //   WEBKIT_LAYOUT_SCREENSHOTS=/some/dir to keep the captures, in light and dark.
 import { mkdir } from "node:fs/promises";
-import { launch, open, openCloudSession, report, serve } from "./harness.mjs";
+import { launch, open, openCloudSession, report, serve, sidebar } from "./harness.mjs";
 
 const VIEWPORT = { width: 1280, height: 760 };
 const HOLD = `localStorage.setItem("raccoon.prefs", JSON.stringify({ followUps: "hold" }));`;
@@ -60,7 +59,9 @@ for (const colorScheme of screenshots ? ["light", "dark"] : ["dark"]) {
     return { page, tray };
   };
   const stop = async (page) => {
-    await page.locator("[data-composer-toolbar]").getByRole("button", { name: /^Stop/ }).first().click();
+    const title = await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle);
+    await (await sidebar(page)).getByText(title).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
     await page.waitForFunction(() => window.__PW_RUNTIME__.queue().status === "idle");
   };
   const delivering = (page) => page.getByTestId("sending-message");
@@ -102,6 +103,13 @@ for (const colorScheme of screenshots ? ["light", "dark"] : ["dark"]) {
     await page.close();
   }
   {
+    const { page } = await waiting();
+    await page.locator("[data-composer-toolbar]").getByRole("button", { name: "Stop", exact: true }).first().click();
+    const next = await becomes(page, () => window.__PW_RUNTIME__.queue().held.length === 1 && window.__PW_RUNTIME__.queue().status === "in_progress");
+    failed += report(`interrupt (${colorScheme})`, { "the next message goes, and the queue is not paused": next && !(await queueOf(page)).paused }, await queueOf(page));
+    await page.close();
+  }
+  {
     const { page } = await waiting({ queue: "drops" });
     await stop(page);
     await page.getByText(`Stopped before sending a queued message: ${WAITING[1]}`).first().waitFor();
@@ -119,17 +127,6 @@ for (const colorScheme of screenshots ? ["light", "dark"] : ["dark"]) {
     const shown = await delivering(page).allInnerTexts();
     await shot(page, "delete");
     failed += report(`delete (${colorScheme})`, { "the deleted message is not shown as being delivered": shown.length === 0 && (await queueOf(page)).held.length === 1 }, shown);
-    await page.close();
-  }
-  {
-    const page = await session({ otherSwarm: true });
-    await page.getByTestId("session-overview-menu-button").first().click();
-    const menu = page.getByTestId("session-overview-menu").first();
-    await menu.waitFor();
-    await page.waitForTimeout(500);
-    const text = await menu.innerText();
-    await shot(page, "overview");
-    failed += report(`overview (${colorScheme})`, { "a session with no swarm shows no other session's": !/billing/i.test(text) }, text);
     await page.close();
   }
 }

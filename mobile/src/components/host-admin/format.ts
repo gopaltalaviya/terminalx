@@ -1,5 +1,6 @@
 import type {
   ArtifactKind,
+  ChatArtifactKind,
   McpHealthStatus,
   SetupScriptStatus,
   TeamArtifactKind,
@@ -22,26 +23,26 @@ export function hostAdminTone(palette: Palette, tone: HostAdminTone): ToneStyle 
     case "accent":
       return {
         fg: palette.accent,
-        bg: paletteTint(palette.accent, "24") ?? palette.raised,
-        border: paletteTint(palette.accent, "57") ?? palette.border,
+        bg: palette.selected,
+        border: palette.border,
       };
     case "info":
       return {
         fg: palette.info,
-        bg: paletteTint(palette.info, "24") ?? palette.raised,
-        border: paletteTint(palette.info, "57") ?? palette.border,
+        bg: "transparent",
+        border: palette.border,
       };
     case "success":
       return {
         fg: palette.success,
-        bg: paletteTint(palette.success, "24") ?? palette.raised,
-        border: paletteTint(palette.success, "57") ?? palette.border,
+        bg: "transparent",
+        border: palette.border,
       };
     case "warning":
       return {
         fg: palette.warning,
-        bg: paletteTint(palette.warning, "24") ?? palette.raised,
-        border: paletteTint(palette.warning, "57") ?? palette.border,
+        bg: "transparent",
+        border: palette.border,
       };
     case "danger":
       return {
@@ -119,20 +120,27 @@ export function sanitizeDisplayText(raw?: string | null): string {
     .trim();
 }
 
-export function artifactKindMeta(kind: ArtifactKind | TeamArtifactKind): {
+// What a file is says nothing about how it is doing: kinds take no state colour.
+export function artifactKindMeta(kind: ArtifactKind | TeamArtifactKind | ChatArtifactKind): {
   label: string;
   tone: HostAdminTone;
   viewerHint: string;
 } {
   switch (kind) {
     case "markdown":
-      return { label: "Markdown", tone: "info", viewerHint: "Native render" };
+      return { label: "Markdown", tone: "neutral", viewerHint: "Opens here" };
     case "image":
-      return { label: "Image", tone: "success", viewerHint: "Fullscreen zoom" };
+      return { label: "Image", tone: "neutral", viewerHint: "Opens full screen" };
+    case "video":
+      return { label: "Video", tone: "neutral", viewerHint: "Plays here" };
     case "pdf":
-      return { label: "PDF", tone: "danger", viewerHint: "Native viewer" };
+      return { label: "PDF", tone: "neutral", viewerHint: "Opens here" };
     case "html":
-      return { label: "Sandboxed HTML", tone: "warning", viewerHint: "CSP-locked preview" };
+      return { label: "Web page", tone: "neutral", viewerHint: "Closed preview" };
+    case "document":
+      return { label: "Document", tone: "neutral", viewerHint: "Opens here" };
+    case "excalidraw":
+      return { label: "Drawing", tone: "neutral", viewerHint: "Opens here" };
     case "text":
     default:
       return { label: "Text", tone: "neutral", viewerHint: "Plain text" };
@@ -152,7 +160,7 @@ export function mcpHealthMeta(
     case "degraded":
       return { label: "Degraded", tone: "warning" };
     case "needs_auth":
-      return { label: "Needs Auth", tone: "danger" };
+      return { label: "Needs auth", tone: "danger" };
     case "pending":
       return { label: "Pending", tone: "info" };
     case "unknown":
@@ -168,20 +176,20 @@ export function setupStatusMeta(status: SetupScriptStatus): {
 } {
   switch (status) {
     case "failed":
-      return { heading: "Setup Script Failed", badge: "Failed", tone: "danger" };
+      return { heading: "Setup script failed", badge: "Failed", tone: "danger" };
     case "running":
-      return { heading: "Setup Script Running", badge: "Running", tone: "info" };
+      return { heading: "Setup script running", badge: "Running", tone: "info" };
     case "stopping":
-      return { heading: "Setup Script Stopping", badge: "Stopping", tone: "warning" };
+      return { heading: "Setup script stopping", badge: "Stopping", tone: "warning" };
     case "stopped":
-      return { heading: "Setup Script Stopped", badge: "Stopped", tone: "warning" };
+      return { heading: "Setup script stopped", badge: "Stopped", tone: "warning" };
     case "succeeded":
-      return { heading: "Setup Script Succeeded", badge: "Passed", tone: "success" };
+      return { heading: "Setup script succeeded", badge: "Passed", tone: "success" };
     case "pending":
-      return { heading: "Setup Script Pending", badge: "Pending", tone: "neutral" };
+      return { heading: "Setup script pending", badge: "Pending", tone: "neutral" };
     case "none":
     default:
-      return { heading: "Setup Script", badge: "Not configured", tone: "neutral" };
+      return { heading: "Setup script", badge: "Not configured", tone: "neutral" };
   }
 }
 
@@ -192,13 +200,13 @@ export function updaterStateMeta(
   switch (state) {
     case "ready":
       return {
-        label: availableVersion ? `v${availableVersion} Ready` : "Update Ready",
+        label: availableVersion ? `v${availableVersion} Ready` : "Update ready",
         tone: "info",
         canInstall: true,
       };
     case "available":
       return {
-        label: availableVersion ? `v${availableVersion} Available` : "Update Available",
+        label: availableVersion ? `v${availableVersion} Available` : "Update available",
         tone: "info",
         canInstall: true,
       };
@@ -221,13 +229,21 @@ export function updaterStateMeta(
 }
 
 export function formatAgentLabel(agentId: string | null | undefined): string {
-  if (!agentId) return "Auto (Host default)";
+  if (!agentId) return "Auto (machine default)";
   switch (agentId.toLowerCase()) {
     case "claude":
     case "claude-code":
       return "Claude Code";
     case "codex":
       return "Codex";
+    case "cursor":
+      return "Cursor";
+    case "gemini":
+      return "Gemini";
+    case "antigravity":
+      return "Antigravity";
+    case "opencode":
+      return "OpenCode";
     default:
       return agentId;
   }
@@ -236,6 +252,9 @@ export function formatAgentLabel(agentId: string | null | undefined): string {
 export function formatEffortLabel(effort: string | null | undefined): string {
   if (!effort) return "Auto";
   switch (effort.toLowerCase()) {
+    case "minimal":
+    case "min":
+      return "Min";
     case "low":
       return "Low";
     case "medium":
@@ -243,8 +262,12 @@ export function formatEffortLabel(effort: string | null | undefined): string {
       return "Med";
     case "high":
       return "High";
+    case "xhigh":
+      return "Extra high";
     case "max":
       return "Max";
+    case "ultra":
+      return "Ultra";
     default:
       return effort;
   }

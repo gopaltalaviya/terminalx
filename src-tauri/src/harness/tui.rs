@@ -191,6 +191,20 @@ impl ScreenPrompt {
         Self { id: Self::UNREAD.into(), title: None, text: None, options: Vec::new(), selected: None, dismiss: None, hint: None }
     }
 
+    /// The question in one line, to say elsewhere what the terminal asks: its
+    /// title, or the sentence under it that is the question ("Trust this
+    /// folder?" under the heading "Folder access").
+    pub fn asks(&self) -> Option<&str> {
+        let title = self.title.as_deref().map(str::trim).filter(|title| !title.is_empty());
+        if title.is_some_and(|title| title.contains('?')) { return title; }
+        let question = self.text.as_deref().and_then(|text| {
+            let text = &text[..=text.find('?')?];
+            let start = text.rfind("\n").into_iter().chain(text.rfind(". ").map(|at| at + 1)).max().map_or(0, |at| at + 1);
+            Some(text[start..].trim())
+        });
+        question.or(title)
+    }
+
     /// An id from what makes the question this one: its title and the
     /// choices' labels, not where the pointer is.
     pub fn identify(title: Option<&str>, options: &[ScreenOption]) -> String {
@@ -230,6 +244,11 @@ pub const INPUT_SETTLE: Duration = Duration::from_secs(1);
 /// out and falling back to actionable recovery / held queue instead of hanging
 /// indefinitely.
 pub const INPUT_OCCUPIED_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a CLI with nobody in front of it may take to say that it is up
+/// before what it shows is a person's to look at. Claude Code said so within
+/// 0.6 s of its first start on an empty config directory, on 2 CPUs (2.1.285
+/// and 2.1.358): this is for a machine that has far too much to do.
+pub const UNANNOUNCED_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether the CLI read what was written into its pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

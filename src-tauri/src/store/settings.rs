@@ -408,6 +408,11 @@ pub struct MachinesSettings {
     /// person answers; until then they are refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_public: Option<bool>,
+    /// "Keep it up to date": a server installs a newer signed version by
+    /// itself when nothing there would be cut short. A new server is set up
+    /// with it on; absent, its person has not been asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_up_to_date: Option<bool>,
 }
 
 /// Paired phones and this Mac (docs/PAIRING-APPROVAL.md, PRO-303).
@@ -1404,7 +1409,7 @@ pub struct ExperimentalSettings {
     /// `terminalx sessions usage` answers either way.
     pub session_cost: bool,
     /// Show orchestration runs in the app (PRO-274): a session's Run view,
-    /// with the plan to approve, and Settings → Orchestrator. Temporarily
+    /// with the plan to approve, and Settings → Runs. Temporarily
     /// forced off for all users (including existing settings files that saved
     /// `true`) and hidden from Settings → Experimental until UX is redesigned.
     /// The `terminalx runs` commands work either way.
@@ -1846,6 +1851,12 @@ pub(crate) fn portfolio_enabled_fresh() -> Result<bool> {
 /// Fresh side-effect-free disk-backed read of `portfolio.agentSidebarControl` under `settings.lock`.
 pub(crate) fn agent_sidebar_control_fresh() -> Result<String> {
     file::agent_sidebar_control_fresh()
+}
+
+/// Fresh side-effect-free disk-backed read of `preferences.allowSessionsToMergePrs`
+/// under `settings.lock`, failing closed (`false`) if settings.json cannot be verified.
+pub(crate) fn allow_sessions_to_merge_prs_fresh() -> bool {
+    file::allow_sessions_to_merge_prs_fresh()
 }
 
 pub fn load() -> Settings {

@@ -115,6 +115,8 @@ export interface Prefs {
   updateChannel: "stable" | "beta";
   /** Install and relaunch a downloaded update once no tab is working or holding a queued message (PRO-147 / PRO-304). */
   restartToUpdateWhenIdle: boolean;
+  /** Look for new releases of the agents' CLIs, and say so in the corner and the sidebar. */
+  agentUpdateNotices: boolean;
   sounds: boolean;
   /** Agent sound volume percentage (0–100). */
   soundVolume: number;
@@ -187,6 +189,8 @@ export interface Prefs {
   renameSessionWithBranch: boolean;
   /** Show a GitHub Automerge toggle button in the PR panel (PRO-255). */
   showAutomergeButton: boolean;
+  /** Allow coding sessions to run `gh pr merge` directly; off enforces TerminalX's merge-gate prompt policy. */
+  allowSessionsToMergePrs: boolean;
   /** Tell agents they may split work into stacked pull requests (PRO-257). */
   useStackedPrs: boolean;
   /** Prompts saved from a turn's menu (PRO-379), offered by name under / in the composer. */
@@ -352,7 +356,7 @@ const DEFAULTS: Prefs = {
   linkActions: true,
   shareOnboarded: false,
   sidebarOpen: true,
-  sidebarWidth: 268,
+  sidebarWidth: 280,
   zenMode: false,
   colourLineCounts: false,
   panelOpen: false,
@@ -373,6 +377,7 @@ const DEFAULTS: Prefs = {
   editorShowWhitespace: false,
   updateChannel: "stable",
   restartToUpdateWhenIdle: false,
+  agentUpdateNotices: true,
   sounds: true,
   soundVolume: 100,
   syncFilesInNewCloudWorkspaces: false,
@@ -410,9 +415,10 @@ const DEFAULTS: Prefs = {
   createPrInstructions: "",
   treatOptionalChecksAsBlocking: false,
   openPrIn: "github",
-  nameBranchesFromFirstMessage: false,
+  nameBranchesFromFirstMessage: true,
   renameSessionWithBranch: false,
   showAutomergeButton: false,
+  allowSessionsToMergePrs: true,
   useStackedPrs: false,
   promptSnippets: [],
   favouriteSlots: [],
@@ -620,6 +626,7 @@ function load(legacyOnly = false): Prefs {
     prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
     prefs.promptMap = prefs.promptMap !== false;
     prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;
+    prefs.agentUpdateNotices = prefs.agentUpdateNotices !== false;
     prefs.syncFilesInNewCloudWorkspaces = prefs.syncFilesInNewCloudWorkspaces === true;
     prefs.prActivityOrder = prefs.prActivityOrder === "oldest" ? "oldest" : "newest";
     prefs.diffMode = prefs.diffMode === "split" ? "split" : "unified";

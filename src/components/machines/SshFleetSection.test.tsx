@@ -235,7 +235,7 @@ describe("SshFleetSection (PRO-608)", () => {
     expect(confirmCard.textContent).toContain("SHA256:GPUHOSTFINGERPRINT0001");
     expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
 
-    fireEvent.click(within(confirmCard).getByRole("button", { name: "Trust & Connect" }));
+    fireEvent.click(within(confirmCard).getByRole("button", { name: "Trust and connect" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
         request: expect.objectContaining({
@@ -256,7 +256,7 @@ describe("SshFleetSection (PRO-608)", () => {
     fireEvent.click(within(gpuRow).getByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
     const changedCard = await within(gpuRow).findByTestId("ssh-host-key-changed");
     expect(changedCard.textContent).toContain("ssh-keygen -R [10.0.0.42]:2222");
-    expect(within(changedCard).queryByRole("button", { name: "Trust & Connect" })).toBeNull();
+    expect(within(changedCard).queryByRole("button", { name: "Trust and connect" })).toBeNull();
   });
 
   it("runs 1-click sshConnectAndPair with localPort: null, refreshes paired machines, opens AddMachineProjectDialog, and starts session", async () => {
@@ -334,11 +334,67 @@ describe("SshFleetSection (PRO-608)", () => {
     expect(within(gpuRow).getByTestId("ssh-deploy-status").textContent).toContain("Permission denied (publickey).");
   });
 
+  it("asks about an old copy before it opens the folders, and opens them after a Not now", async () => {
+    localStorage.clear();
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", binaryPath: "/home/ubuntu/.terminalx/bin/terminalx-serve-0.2.82" }),
+      tunnel: makeTunnel(),
+      machine: { ...PAIRED_GPU, ssh: { target: "gpu-box", remotePort: 6768 } },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    const known = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) =>
+      command === "server_look" ? { look: { copies: [] }, way: { way: "restartNeeded", pid: 7, from: "0.2.82" }, newest: "0.2.83", noVersion: null } : known(command, args),
+    );
+    mocks.workspaceConnection.mockResolvedValue({ client: makeFakeRpcClient() });
+    render(<SshFleetSection machineId="mac_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
+    const question = await screen.findByRole("group", { name: /^Bring .* up to date\?$/ });
+    expect(screen.queryByRole("dialog", { name: /folder|project/i })).toBeNull();
+    fireEvent.click(within(question).getByRole("button", { name: "Not now" }));
+    expect(await screen.findByRole("dialog", { name: /folder|project/i })).toBeTruthy();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "server_bring_up")).toBe(false);
+  });
+
+  it.each([
+    [
+      "says that it cannot be set up or started again while no release for servers is signed",
+      "no_signed_release:there is no signed TerminalX for servers from 0.2.52 to 0.2.83",
+      "· TerminalX can't be set up or started again on this server yet. The version for servers that this app installs isn't out yet. Nothing was installed on your server, and servers where TerminalX is running go on as before. Try again later; you won't need a new version of the app for it.",
+    ],
+    [
+      "does not say so when the look-up failed",
+      "no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+      "· no_signed_release:list releases from https://api.github.com/repos: Connection refused",
+    ],
+    [
+      "shows a message it does not know whole",
+      "serve_exited:could not open the store: the disk is full and nothing could be written to it",
+      "· serve_exited:could not open the store: the disk is full and nothing could be written to it",
+    ],
+  ])("%s", async (_, message, shown) => {
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "error", healthOk: false, remotePid: null, message }),
+      tunnel: null,
+      machine: null,
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    });
+    render(<SshFleetSection machineId="mac_1" />);
+    const list = await screen.findByRole("list", { name: "SSH config hosts" });
+    const gpuRow = within(list).getAllByTestId("ssh-fleet-host")[0];
+    fireEvent.click(within(gpuRow).getByRole("button", { name: "Deploy terminalx-serve to gpu-box" }));
+    const text = await within(gpuRow).findByText(shown);
+    expect(within(gpuRow).getByTestId("ssh-deploy-status").getAttribute("data-deploy-status")).toBe("error");
+    expect(text.className).not.toContain("truncate");
+  });
+
   it("surfaces active ad-hoc SSH connections and supports disconnecting them", async () => {
     activeTunnels = [
       makeTunnel({
         tunnelId: "tun-adhoc-1",
-        target: "root@37.27.224.90",
+        target: "root@203.0.113.10",
         localPort: 54321,
         remotePort: 6768,
         endpoint: "ws://127.0.0.1:54321/machine/1",
@@ -348,10 +404,10 @@ describe("SshFleetSection (PRO-608)", () => {
 
     const activeSection = await screen.findByTestId("ssh-active-tunnels");
     const row = within(activeSection).getByTestId("ssh-active-tunnel");
-    expect(row.textContent).toContain("root@37.27.224.90");
+    expect(row.textContent).toContain("root@203.0.113.10");
     expect(row.textContent).toContain("127.0.0.1:54321 → :6768");
 
-    fireEvent.click(within(row).getByRole("button", { name: "Disconnect root@37.27.224.90" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Disconnect root@203.0.113.10" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("stop_ssh_tunnel", { tunnelId: "tun-adhoc-1" }));
     expect(screen.queryByTestId("ssh-active-tunnels")).toBeNull();
   });

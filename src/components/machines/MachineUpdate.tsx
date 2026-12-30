@@ -48,6 +48,17 @@ export function progressText(progress: MachineUpdateProgress): string | null {
   }
 }
 
+/** Whether the text names this version, and not only a longer number that contains it: 0.3.1 is not in "0.3.10". */
+const names = (text: string, version: string) => !!text.match(/\d+(?:\.\d+)+/g)?.some((number) => number === version);
+
+/** Why the last update did not finish and what runs now; null when it did not fail. */
+export function updateFailureText(name: string, { progress }: MachineUpdateStatus): string | null {
+  if (progress.phase !== "failed") return null;
+  const why = `The update to ${progress.version} did not finish: ${progress.message.replace(/\.$/, "")}.`;
+  // Several of the server's own sentences end with what runs now: not said twice.
+  return names(progress.message, progress.running) ? why : `${why} ${name} runs ${progress.running}${progress.rolledBack ? " again" : ""}.`;
+}
+
 /** This Mac's updater, as one line, while it is doing something the reader asked for. */
 export function thisMacUpdateText(state: UpdateState): string | null {
   switch (state.kind) {
@@ -55,6 +66,8 @@ export function thisMacUpdateText(state: UpdateState): string | null {
       return "Checking for an update…";
     case "none":
       return `${ThisComputer} runs the newest TerminalX it can get.`;
+    case "noFeed":
+      return "There is no update information for this computer's system yet.";
     case "installing":
       return `Installing TerminalX ${state.version}${state.pct ? ` · ${state.pct}%` : ""}`;
     case "choosing":
@@ -116,7 +129,7 @@ export function useUpdateAction(machineId: string, view: MachineVersionView, opt
     return { label, available: false, busy: false, note: `${name} runs a TerminalX ${thisComputer} cannot update. Update it on ${name}.`, dialog: null, run: () => undefined };
   }
   if (status?.method === "unmanaged") {
-    return { label, available: false, busy: false, note: `TerminalX on ${name} was not installed by TerminalX. Update it the way it was installed.`, dialog: null, run: () => undefined };
+    return { label, available: false, busy: false, note: view.machine?.ssh ? `TerminalX on ${name} cannot update itself the way it is set up. Its page under Settings → Machines says what can be done, under Updates.` : `TerminalX on ${name} cannot be updated from here, the way it is set up. Update it the way it was installed.`, dialog: null, run: () => undefined };
   }
   const client = view.client;
   const send = async (version: string, confirmed: MachineUpdateStatus | null) => {
@@ -134,8 +147,7 @@ export function useUpdateAction(machineId: string, view: MachineVersionView, opt
       if (needsConfirmation(fresh) && fresh) return setConfirming({ version, status: fresh });
       await send(version, null);
     })();
-  const failed = status?.progress.phase === "failed" ? status.progress : null;
-  const failure = failed ? `The update to ${failed.version} did not finish: ${failed.message}. ${name} runs ${failed.running}${failed.rolledBack ? " again" : ""}.` : null;
+  const failure = status && updateFailureText(name, status);
   return {
     label,
     available: true,
@@ -255,7 +267,7 @@ export function MachineVersionBanner({ machineId, view }: { machineId: string; v
   const action = useUpdateAction(machineId, view, { long: true });
   if (!view.gap && !view.newer) return null;
   return (
-    <section className="rounded-lg border border-warning/40 bg-warning/5 px-4 py-3" data-testid="machine-version-banner" data-side={view.gap?.side ?? "thisMac"}>
+    <section className="rounded-lg border border-warning/40 px-4 py-3" data-testid="machine-version-banner" data-side={view.gap?.side ?? "thisMac"}>
       <div className="flex items-center gap-3">
         <Package className="size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 flex-1 leading-5">

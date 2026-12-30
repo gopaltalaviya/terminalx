@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // WebKit layout check for a bot's Role and memory (PRO-470, design 23.06),
-// with Settings → Experimental → Bots on. Opens it from a bot's row on the
+// with Settings → Bots on. Opens it from a bot's row on the
 // team page, and as the Role and memory tab of the bot's view, with a full fixture (a long role, three places with a long
 // organisation name, topics, a line budget overrun and a change log), then
 // measures it at the designed 1440×900 and at narrower windows: nothing
@@ -8,7 +8,7 @@
 // columns do not overlap, and every change keeps its Undo inside its row.
 //
 //   pnpm build && node scripts/webkit/bot-role-memory.mjs
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage, openBotPanel } from "./harness.mjs";
 
 const extra = `(() => {
   const stub = window.__PW_STUB__;
@@ -137,9 +137,10 @@ try {
   await openBotsPage(page);
   const main = page.locator("main");
   await main.locator("[data-testid=bot-card]").nth(2).waitFor();
-  await main.locator("[data-testid=bot-card][data-bot=bot-1] [data-testid=bot-setup-open]").click();
+  await main.locator("[data-testid=bot-card][data-bot=bot-1]").getByTestId("bot-open").click();
   const view = page.getByRole("main", { name: "Atlas, CTO" });
-  await view.getByTestId("inspector-role-edit").click();
+  await openBotPanel(view, "files");
+  await view.getByTestId("inspector-setup-role").click();
   const drawer = page.getByTestId("bot-drawer-role");
   await drawer.locator("[data-testid=bot-role-text]").waitFor();
   await drawer.locator("[data-testid=bot-change]").nth(4).waitFor();
@@ -175,19 +176,19 @@ try {
   const diffProblems = await measure(page);
   failed += report("template changes 760x520", { "fits the drawer": diffProblems.length === 0 }, diffProblems);
 
-  // Close drawer, reopen via BotView's Setup inspector tab directly from openSession.
+  // Close drawer, reopen via the Bot tab's Settings page directly from openSession.
   await page.setViewportSize(viewports[0]);
   await drawer.getByTestId("bot-drawer-close").click();
   await drawer.waitFor({ state: "detached" });
   const reopened = await openSession(page, "atlas-home", "Atlas, CTO");
-  await reopened.getByTestId("inspector-tab-files").click();
-  await reopened.getByTestId("inspector-memory-open").click();
+  await openBotPanel(reopened, "files");
+  await reopened.getByTestId("inspector-setup-memory").click();
   await drawer.locator("[data-testid=bot-role-text]").waitFor();
   await drawer.locator("[data-testid=bot-change]").nth(4).waitFor();
   await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
   const drawerBox = await drawer.boundingBox();
-  failed += report("bot view's Files → Role and memory drawer", {
-    "Files tab is selected": (await reopened.getByTestId("inspector-tab-files").getAttribute("aria-selected")) === "true",
+  failed += report("bot's Settings → Role and memory drawer", {
+    "Settings is selected": (await reopened.getByTestId("inspector-tab-files").getAttribute("aria-selected")) === "true",
     "three places": (await drawer.locator("[data-testid=bot-memory-place]").count()) === 3,
     "drawer fits inside the window": !!drawerBox && drawerBox.x + drawerBox.width <= viewports[0].width + 1,
   });

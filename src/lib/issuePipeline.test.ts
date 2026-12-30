@@ -23,6 +23,14 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/api", () => ({ issuePipelines: { list, start, setAutoMerge, act } }));
 const { notePipelinesWaiting } = vi.hoisted(() => ({ notePipelinesWaiting: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notePipelineState, notePipelinesWaiting }));
+const paired = vi.hoisted(() => ({ pipelines: [] as unknown[], listeners: new Set<() => void>() }));
+vi.mock("@/lib/machineAutomations", () => ({
+  getMachinePipelines: () => paired.pipelines,
+  subscribeMachinePipelines: (listener: () => void) => {
+    paired.listeners.add(listener);
+    return () => paired.listeners.delete(listener);
+  },
+}));
 
 const C1 = "1111111111111111111111111111111111111111";
 
@@ -69,6 +77,8 @@ async function load() {
 }
 
 beforeEach(() => {
+  paired.pipelines = [];
+  paired.listeners.clear();
   vi.resetModules();
   listeners.clear();
   for (const mock of [list, start, setAutoMerge, act, notePipelineState]) mock.mockReset();
@@ -273,6 +283,26 @@ describe("where a pipeline stands", () => {
     expect(pipelineLaunchDefaults(on, false)).toEqual({ autoMerge: true, resolveConflicts: true });
     // Never set to merge where a person does the merge.
     expect(pipelineLaunchDefaults({ ...on, requirePerson: true }, true)).toEqual({ autoMerge: false, resolveConflicts: true });
+  });
+
+  it("fixes failed checks unless the project turned that off, and says so only to an engine that can", async () => {
+    const { DEFAULT_PIPELINE_SETTINGS: unset, canFixChecks, fixChecksOf, pipelineLaunchDefaults } = await load();
+    // Nothing chosen: on, three fixes, one more try of the same commit first.
+    expect(fixChecksOf(unset)).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true });
+    expect(fixChecksOf({ fixChecks: undefined })).toEqual({ enabled: true, maxRounds: 3, rerunFirst: true });
+    // The project's own word stands, off included.
+    const off = { enabled: false, maxRounds: 3, rerunFirst: true };
+    expect(fixChecksOf({ fixChecks: off })).toEqual(off);
+    expect(fixChecksOf({ fixChecks: { enabled: true, maxRounds: 5, rerunFirst: false } })).toEqual({ enabled: true, maxRounds: 5, rerunFirst: false });
+    // An engine that cannot fix checks sends no `fixChecks`, and is never told to.
+    expect(canFixChecks(unset)).toBe(false);
+    expect(pipelineLaunchDefaults(unset, true)).toEqual({ autoMerge: true, resolveConflicts: true });
+    // One that can sends the project's choice with its settings, chosen or not.
+    const on = { ...unset, fixChecks: { enabled: true, maxRounds: 3, rerunFirst: true } };
+    expect(pipelineLaunchDefaults(on, true)).toEqual({ autoMerge: true, resolveConflicts: true, fixChecks: true });
+    expect(pipelineLaunchDefaults(on, false)).toEqual({ autoMerge: false, resolveConflicts: false, fixChecks: true });
+    expect(pipelineLaunchDefaults({ ...on, trial: true }, true)).toEqual({ autoMerge: false, resolveConflicts: true, trial: true, fixChecks: true });
+    expect(pipelineLaunchDefaults({ ...unset, fixChecks: off }, true)).toEqual({ autoMerge: true, resolveConflicts: true });
   });
 
   it("offers each switch's choice as which sessions start with it on, and stores none for issues", async () => {
@@ -584,6 +614,44 @@ describe("a pipeline on its session's card", () => {
     listeners.get("issue_pipeline")!({ payload: pipeline({ stage: "merge", state: "merged" }) });
     expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([]);
   });
+
+  it("counts a paired machine's runs for its sessions, and keeps them out of this computer's own list", async () => {
+    list.mockResolvedValue([pipeline()]);
+    const { bootIssuePipelines, getIssuePipelines, getSessionPipelines } = await load();
+    await bootIssuePipelines();
+    const there = "machine:box:P1:s7";
+    paired.pipelines = [pipeline({ id: "there", stage: "merge", state: "readyToMerge", author: { sessionId: there, tabId: "t7" } })];
+    for (const listener of [...paired.listeners]) listener();
+    expect(getSessionPipelines().get(there)?.headline.label).toBe("Ready to merge");
+    expect(getSessionPipelines().get("author")?.headline.label).toBe("Working");
+    expect(getSessionPipelines()).toBe(getSessionPipelines());
+    expect([...notePipelinesWaiting.mock.lastCall![0]]).toEqual([there]);
+    // The issue page acts on what this list holds, with this computer's own commands.
+    expect(getIssuePipelines().map(({ id }) => id)).toEqual(["p1"]);
+  });
+});
+
+describe("a pipeline on its session's sidebar row", () => {
+  const at = async (change: Partial<IssuePipeline>, agents: "waiting" | "in_progress" | "idle" = "idle") => {
+    const { pipelineRowStatus, pipelineSummary } = await load();
+    const status = pipelineRowStatus(pipelineSummary(pipeline({ pr: { number: 9, url: "https://github.com/acme/api/pull/9", base: "main" }, ...change } as Partial<IssuePipeline>)), agents);
+    return status && [status.id, status.label, status.pr];
+  };
+
+  it("has the mark of its headline, and the pull request only while it asks for something", async () => {
+    expect(await at({ state: "readyToMerge", stage: "merge" })).toEqual(["ready_to_merge", "Ready to merge", 9]);
+    expect(await at({ state: "needsYou", stage: "review" })).toEqual(["needs_attention", "Needs you", 9]);
+    expect(await at({ state: "working", stage: "review" })).toEqual(["working", "In review", null]);
+    expect(await at({ state: "merged", stage: "merge" })).toEqual(["merged", "Merged", null]);
+  });
+
+  it("leaves the row to its session when an agent waits, works on after the run, or the run was stopped", async () => {
+    expect(await at({ state: "readyToMerge", stage: "merge" }, "waiting")).toBeNull();
+    expect(await at({ state: "merged", stage: "merge" }, "in_progress")).toBeNull();
+    expect(await at({ state: "stopped", stage: "review" })).toBeNull();
+    const { pipelineRowStatus } = await load();
+    expect(pipelineRowStatus(undefined, "idle")).toBeNull();
+  });
 });
 
 describe("a stop that asks something of a person", () => {
@@ -659,6 +727,24 @@ describe("Trial", () => {
       .toBe("5 runs so far: it would have merged 4 and waited for you on 1. Of the 4 it would have merged: 1 merged unchanged, 1 merged after more changes, 1 closed.");
   });
 
+  it("counts a run that went on after its merge by the pull request it last decided on", async () => {
+    const { trialSummary, trialOutcome } = await load();
+    const earlier = [{ pr: { number: 7, url: "https://github.com/acme/widgets/pull/7", base: "main" }, merged: { commit: "1".repeat(40), at: at(3), by: "person" as const }, rounds: 1, trialDecisions: [merge(2, "merged")] }];
+    expect(trialSummary([run("a", [], { earlier })], "/repo")).toBe("1 run so far: it would have merged 1. Of the 1 it would have merged: 1 merged unchanged.");
+    expect(trialSummary([run("a", [wait(5)], { earlier })], "/repo")).toBe("1 run so far: it would have waited for you on 1.");
+    // What became of the first pull request is not said of the next one.
+    expect(trialOutcome(run("a", [], { earlier }))).toBeNull();
+  });
+
+  it("shows the pull request a run went on with, and not the one it merged before", async () => {
+    const { pipelineSteps, pipelineSummary } = await load();
+    const next = pipeline({ stage: "review", state: "working", round: 1, pr: { number: 8, url: "https://github.com/acme/widgets/pull/8", base: "main" }, merged: null, earlier: [{ pr: { number: 7, url: "https://github.com/acme/widgets/pull/7", base: "main" }, merged: { commit: "1".repeat(40), at: "2026-12-29T10:00:00Z", by: "pipeline" }, rounds: 2 }] });
+    expect(pipelineSummary(next).pr).toEqual({ number: 8, url: "https://github.com/acme/widgets/pull/8", state: "open" });
+    const steps = pipelineSteps(next);
+    expect(steps.find(({ stage }) => stage === "pullRequest")?.detail).toBe("#8");
+    expect(steps.find(({ stage }) => stage === "merge")).toMatchObject({ status: "pending", detail: null });
+  });
+
   it("reads a project's mode, and starts sessions in Trial with automatic merge off", async () => {
     const { pipelineLaunchDefaults, pipelineMode, pipelineSettings } = await load();
     const settings = (patch: object) => pipelineSettings({ issuePipeline: { ...pipelineSettings(null), ...patch } });
@@ -669,5 +755,34 @@ describe("Trial", () => {
     expect(starts({ trialSessions: "off" })).toEqual([[false, false], [false, false]]);
     expect(starts({ trialSessions: "somethingNewer" })).toEqual([[false, true], [false, false]]);
     expect(pipelineLaunchDefaults(settings({}), true)).toEqual({ autoMerge: true, resolveConflicts: true });
+  });
+});
+
+describe("checkoutReservation", () => {
+  it("identifies conflict-resolution and local-check reservations across tabs in the same checkout", async () => {
+    const { checkoutReservation } = await load();
+    const sessions = [
+      { id: "author", cwd: "/repo/.raccoon/worktrees/feature" },
+      { id: "sibling", cwd: "/repo/.raccoon/worktrees/feature/" },
+      { id: "elsewhere", cwd: "/repo/.raccoon/worktrees/other" },
+    ];
+    const resolving = pipeline({
+      id: "p-res",
+      stage: "resolve",
+      state: "working",
+      standby: true,
+      author: { sessionId: "author", tabId: "t1" },
+      resolver: { sessionId: "author", tabId: "t2" },
+      resolution: { head: C1, base: "main", baseCommit: "0000000000000000000000000000000000000000" },
+    });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t1")).toMatchObject({ kind: "conflict", resolver: { sessionId: "author", tabId: "t2" } });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t3")).toMatchObject({ kind: "conflict" });
+    expect(checkoutReservation([resolving], sessions, sessions[0], "t2")).toBeNull();
+    expect(checkoutReservation([resolving], sessions, sessions[1], "t1")).toMatchObject({ kind: "conflict" });
+    expect(checkoutReservation([resolving], sessions, sessions[2], "t1")).toBeNull();
+
+    const checking = pipeline({ id: "p-chk", checkingLocally: true, author: { sessionId: "author", tabId: "t1" } });
+    expect(checkoutReservation([checking], sessions, sessions[0], "t1")).toMatchObject({ kind: "checks" });
+    expect(checkoutReservation([checking], sessions, sessions[2], "t1")).toBeNull();
   });
 });

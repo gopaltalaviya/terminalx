@@ -23,6 +23,8 @@ export interface WorkspaceRemoveRequest {
   sessionId?: string;
   /** Where the workspace is read and removed; this computer when absent. Hosts that cannot keep conversations explain that limitation in the dialog. */
   host?: WorkspaceHost;
+  /** Set when reopened to view or resolve a background removal job. */
+  removalJobId?: number;
 }
 
 interface State {
@@ -59,6 +61,10 @@ const __subscribe_listeners = (listener: () => void) => { listeners.add(listener
 function set(patch: Partial<State>) {
   state = { ...state, ...patch };
   for (const l of listeners) l();
+}
+
+export function getDialogs(): State {
+  return state;
 }
 
 export function useDialogs(): State {
@@ -99,7 +105,7 @@ export function closeWorkspaceRemove() {
 
 /**
  * A permission mode the reader picked, applied. Every mode but one applies
- * itself; "Bypass permissions" turns off the thing that would have asked, so
+ * itself; "Full access" turns off the thing that would have asked, so
  * it is the one choice the app asks about first — once, unless they say not
  * to be asked again.
  *

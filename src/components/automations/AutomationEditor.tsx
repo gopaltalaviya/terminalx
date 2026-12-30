@@ -1,9 +1,11 @@
 import { automates, usePipelineLaunch, pipelineSettings } from "@/lib/pipelineLaunch";
 import { overlayOrPopoverOpen } from "@/lib/hotkeys";
-import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ChevronDown, ChevronRight, CircleAlert, Clock3, Monitor, Sparkles, X } from "@/icons";
+import { ChevronDown, ChevronRight, CircleAlert, Clock3, FolderGit2, Monitor, X } from "@/icons";
+import { StateWord } from "@/components/ui/page";
+import { bindingText } from "@/lib/shortcuts";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { defaultLaunchForAgent, launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
@@ -37,15 +39,19 @@ import {
   zonedWallParts,
 } from "@/lib/automationSchedule";
 import promptTokens from "@/lib/automationPromptTokens.json";
-import { createAutomation, updateAutomation } from "@/lib/automations";
+import { createAutomation, updateAutomation, useAutomationStore } from "@/lib/automations";
+import { labelProblem, takerOf, UPKEEP_LABEL } from "@/lib/automationStarters";
 import { deleteAutomationDraft, saveAutomationDraft, type AutomationDraft } from "@/lib/automationDrafts";
 import { chooseInApp, confirmInApp } from "@/lib/confirm";
 import { showError } from "@/lib/errorToasts";
 import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, modeLabel, useModels } from "@/lib/models";
 import { usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { useSessionStore } from "@/lib/sessions";
+import { openNewSessionWithPrompt } from "@/lib/sessions";
+import { AutomationReadinessNote, leadsToAutopilot, saveProblem, useAutomationReadiness } from "@/components/automations/AutomationReadinessNote";
+import { HERE, placeIdOf, useAutomationPlace, useAutomationPlaces } from "@/lib/automationPlace";
 import { cn } from "@/lib/cn";
+import type { AutomationSentence } from "@/lib/automationSentence";
 import type { Automation, AutomationInput, AutomationIssueReport, AutomationIssueTrigger, AutomationSchedule, SchedulePreset } from "@/types/automations";
 
 function localTimezone(): string {
@@ -122,6 +128,10 @@ export interface AutomationEditorPrefill {
   repo: string;
   query: string;
   label?: string;
+  /** Everything a short form has settled already: the editor starts from it. */
+  input?: AutomationInput;
+  /** A sentence with its timing read out of it: the rest starts as for any new one. */
+  said?: AutomationSentence;
 }
 
 /**
@@ -141,6 +151,19 @@ interface StarterTemplate {
   prompt: string;
   apply: (isGit: boolean, current: AutomationInput) => Partial<AutomationInput>;
 }
+
+/** Asks for nothing: the session is there for the question that comes before it. */
+const TRUST_PROMPT = "Reply with OK. Change nothing.";
+
+const WEEK = [
+  { code: "MO", label: "Monday" },
+  { code: "TU", label: "Tuesday" },
+  { code: "WE", label: "Wednesday" },
+  { code: "TH", label: "Thursday" },
+  { code: "FR", label: "Friday" },
+  { code: "SA", label: "Saturday" },
+  { code: "SU", label: "Sunday" },
+];
 
 const STARTER_TEMPLATES: StarterTemplate[] = [
   {
@@ -210,13 +233,7 @@ const STARTER_TEMPLATES: StarterTemplate[] = [
 
 function RequiredPill({ testId }: { testId?: string }) {
   return (
-    <span
-      data-testid={testId}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warning/15 px-2.5 py-0.5 text-2xs font-medium text-warning"
-    >
-      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
-      Required
-    </span>
+    <span data-testid={testId}><StateWord tone="attention">Required</StateWord></span>
   );
 }
 
@@ -276,10 +293,12 @@ function initialInput(
       runTimeoutMinutes: source.runTimeoutMinutes ?? null,
       issueTrigger: source.issueTrigger ?? null,
       eventTrigger: source.eventTrigger ?? null,
+      tickets: source.tickets ?? null,
       // One saved without the switches runs without Autopilot, so they are shown off, not at what a new one starts with.
       pipeline: source.pipeline ?? { autoMerge: false, resolveConflicts: false },
     };
   }
+  if (prefill?.input) return prefill.input;
   if (draft) {
     return {
       ...draft.input,
@@ -288,15 +307,18 @@ function initialInput(
       model: draft.input.model || model,
     };
   }
+  // A sentence says what and when; only an issue list brings a repository and a search with it.
+  const said = prefill?.said;
+  const fromIssues = prefill && !said;
   return {
-    name: prefill ? `Automate ${prefill.label ?? "GitHub issues"}` : "",
+    name: said ? said.name : fromIssues ? `Automate ${prefill.label ?? "GitHub issues"}` : "",
     enabled: true,
     projectPath: prefill?.projectPath || projectPath,
     harness,
     model,
     effort: null,
     mode: DEFAULT_AUTOMATION_MODE,
-    prompt: prefill
+    prompt: said ? said.task : fromIssues
       ? "Work on GitHub issue #{{number}}: {{title}}\n\n{{body}}\n\nLabels: {{labels}}\nIssue: {{url}}\n\nImplement the requested change and summarise what changed."
       : "",
     workspace: "newWorktree",
@@ -312,13 +334,14 @@ function initialInput(
       hour: 9,
       minute: 0,
       weekdays: [],
+      ...said?.schedule,
       timezone: localTimezone(),
       dtstart: new Date().toISOString(),
     },
     precheck: null,
     missedRunGraceMinutes: 60,
     runTimeoutMinutes: null,
-    issueTrigger: prefill ? defaultIssueTrigger(prefill.repo, prefill.query) : null,
+    issueTrigger: fromIssues ? defaultIssueTrigger(prefill.repo, prefill.query) : null,
     eventTrigger: null,
   };
 }
@@ -335,6 +358,7 @@ export function AutomationEditor({
   onDraftSaved,
   onDraftDeleted,
   backLabel = "Automations",
+  cloudPlaces = [],
 }: {
   open: boolean;
   automation: Automation | null;
@@ -348,14 +372,20 @@ export function AutomationEditor({
   onDraftSaved?: (draft: AutomationDraft) => void;
   onDraftDeleted?: (draftId: string) => void;
   backLabel?: string;
+  /** The cloud, where the page offers it: each opens the cloud's own editor instead of this one. */
+  cloudPlaces?: { id: string; name: string; open: () => void }[];
 }) {
-  const store = useSessionStore();
+  // Where it runs. A saved one stays where it is.
+  const [placeId, setPlaceId] = useState(() => placeIdOf((automation ?? duplicateFrom)?.projectPath ?? draft?.input.projectPath ?? prefill?.projectPath));
+  const place = useAutomationPlace(placeId);
+  const places = useAutomationPlaces();
+  const here = placeId === HERE;
   const prefs = usePrefs();
   const formId = useId();
   const promptId = useId();
-  const firstProject = store.projects.find((project) => project.path === prefs.lastProject) ?? store.projects[0] ?? null;
+  const firstProject = place.projects.find((project) => project.path === prefs.lastProject) ?? place.projects[0] ?? null;
   const launch = launchDefaults(prefs);
-  const firstHarness = store.harnesses.find((harness) => harness.id === launch.harness && harness.available) ?? store.harnesses.find((harness) => harness.available) ?? null;
+  const firstHarness = place.harnesses.find((harness) => harness.id === launch.harness && harness.available) ?? place.harnesses.find((harness) => harness.available) ?? null;
   const allModels = useModels();
   const preferredModel = firstHarness ? defaultLaunchForAgent(firstHarness.id, prefs).model : "";
   const defaultModel = firstHarness
@@ -384,6 +414,7 @@ export function AutomationEditor({
 
   useEffect(() => {
     if (open) {
+      setPlaceId(placeIdOf((automation ?? duplicateFrom)?.projectPath ?? draft?.input.projectPath ?? prefill?.projectPath));
       const fresh = initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom, draft);
       const parts = initialOnceParts(fresh.schedule);
       setInput(fresh);
@@ -435,19 +466,19 @@ export function AutomationEditor({
   }, [open, automation, duplicateFrom, input.model, input.harness, firstHarness?.id, defaultModel]);
 
   const sessions = useMemo(
-    () => store.sessions.filter((session) => !session.archived && session.projectPath === input.projectPath),
-    [store.sessions, input.projectPath],
+    () => place.sessions.filter((session) => session.projectPath === input.projectPath),
+    [place.sessions, input.projectPath],
   );
-  const isGit = store.projects.find((project) => project.path === input.projectPath)?.kind !== "folder";
+  const isGit = !place.projects.find((project) => project.path === input.projectPath)?.folder;
   useEffect(() => {
-    if (!isGit && (input.workspace !== "session" || input.issueTrigger || input.eventTrigger)) {
+    if (!isGit && (input.workspace !== "session" || input.issueTrigger || input.eventTrigger || input.tickets)) {
       setInput((current) => {
-        const next = { ...current, workspace: "session" as const, sessionId: null, issueTrigger: null, eventTrigger: null, reuseSession: false };
+        const next = { ...current, workspace: "session" as const, sessionId: null, issueTrigger: null, eventTrigger: null, tickets: null, reuseSession: false };
         if (!userEditedRef.current) baselineRef.current = JSON.stringify(next);
         return next;
       });
     }
-  }, [isGit, input.workspace, input.issueTrigger, input.eventTrigger]);
+  }, [isGit, input.workspace, input.issueTrigger, input.eventTrigger, input.tickets]);
 
   const polled = !!input.issueTrigger || !!input.eventTrigger;
   const triggerKind: TriggerKind =
@@ -464,31 +495,59 @@ export function AutomationEditor({
   };
   const markTouched = (field: string) => setTouched((current) => (current[field] ? current : { ...current, [field]: true }));
 
-  const pipelineProject = store.projects.find((project) => project.path === input.projectPath);
+  const pipelineProject = place.projects.find((project) => project.path === input.projectPath);
+  // Nothing is shown or saved as merging by itself before the machine has said how its project is set.
+  const autopilotUnread = !here && !!pipelineProject && !pipelineProject.folder && !pipelineProject.issuePipeline;
+  const [autopilotOpen, setAutopilotOpen] = useState(false);
   const defaults = pipelineSettings(pipelineProject);
   const ticketSource = input.issueTrigger ? "githubIssue" : input.eventTrigger?.source.kind;
   // Autopilot carries a GitHub or a Linear issue; a Jira one has no run to start.
+  // A GitHub pull request trigger acts on an existing PR (often reviewing or merging it
+  // in detached HEAD) rather than authoring a new PR, so Autopilot defaults off there.
   const ticket = ticketSource === "githubIssue" || ticketSource === "linearIssue";
+  const pullRequestTrigger = ticketSource === "githubPullRequest";
   const pipelineChoice = usePipelineLaunch(
     input.projectPath,
     defaults,
     !isGit ? "Automation needs a Git branch." : ticketSource === "jiraIssue" ? "Autopilot does not carry Jira issues." : undefined,
     undefined,
-    ticket ? "issue" : "unattended",
+    ticket ? "issue" : pullRequestTrigger ? "pullRequest" : "unattended",
   );
+  // Saved while its project was in Trial: its runs still start in it, until a person says here that they merge.
+  const savedInTrial = !!input.pipeline?.trial && !pipelineChoice.trial && !autopilotUnread;
+  const chosen = input.pipeline && savedInTrial ? { ...input.pipeline, trial: false } : input.pipeline;
   const pipelineLaunch = {
     ...pipelineChoice,
     // Saved before its project went into Trial, an automation that merged now starts its runs in Trial.
-    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : input.pipeline ?? pipelineChoice.value,
-    change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(input.pipeline ?? pipelineChoice.value), ...value } }),
+    value: ticketSource === "jiraIssue" ? pipelineChoice.value : input.pipeline && pipelineChoice.trial ? { ...input.pipeline, trial: input.pipeline.trial ?? input.pipeline.autoMerge } : chosen ?? pipelineChoice.value,
+    change: (value: Partial<import("@/lib/pipelineLaunch").PipelineLaunch>) => patch({ pipeline: { ...(chosen ?? pipelineChoice.value), ...value } }),
   };
-  const selection = useSessionAgent(store.harnesses, true, null, {
+  // One that opens tickets changes no code, so Autopilot has nothing to carry on (`automations/upkeep.rs`).
+  const launchValue = input.tickets ? { autoMerge: false, resolveConflicts: false } : pipelineLaunch.value;
+  const selection = useSessionAgent(place.harnesses, here, place.client, {
     value: { harness: input.harness, model: input.model, effort: input.effort ?? null, permissionMode: input.mode },
     onChange: (next) => patch({ harness: next.harness, model: next.model, effort: next.effort, mode: next.permissionMode }),
     preserveUnavailableModel: true,
     allowDefaultEffort: true,
     bypassWarning: true,
   });
+  const readiness = useAutomationReadiness({ ...input, pipeline: launchValue }, open && !place.unavailable);
+  // One that is on already is not switched off by what is missing now.
+  const held = readiness.held && !automation?.enabled;
+  const enabled = input.enabled && !held;
+  /** Another computer has other projects, sessions and agents: they are chosen anew there. */
+  const setPlace = (id: string) => {
+    const cloud = cloudPlaces.find((each) => each.id === id);
+    if (cloud) {
+      void leave(cloud.open);
+      return;
+    }
+    if (id === placeId) return;
+    setPlaceId(id);
+    // Linear and Jira are read with this computer's own keys.
+    const elsewhere = id !== HERE && (input.eventTrigger?.source.kind === "linearIssue" || input.eventTrigger?.source.kind === "jiraIssue");
+    patch({ projectPath: "", sessionId: null, harness: "", model: "", effort: null, ...(input.tickets ? { tickets: { ...input.tickets, repo: "" } } : {}), ...(input.issueTrigger ? { issueTrigger: { ...input.issueTrigger, repo: "" } } : {}), ...(elsewhere ? { eventTrigger: null } : {}) });
+  };
   const patchSchedule = (next: Partial<AutomationSchedule>) => {
     userEditedRef.current = true;
     setInput((current) => ({ ...current, schedule: { ...current.schedule, ...next } }));
@@ -510,7 +569,7 @@ export function AutomationEditor({
   };
 
   useEffect(() => {
-    if (!open || !input.issueTrigger || input.issueTrigger.repo || !input.projectPath) return;
+    if (!open || !here || !input.issueTrigger || input.issueTrigger.repo || !input.projectPath) return;
     let live = true;
     issuesApi.githubRepo(input.projectPath)
       .then((repo) => {
@@ -520,11 +579,47 @@ export function AutomationEditor({
     return () => {
       live = false;
     };
-  }, [open, input.projectPath, !!input.issueTrigger, input.issueTrigger?.repo]);
+  }, [open, here, input.projectPath, !!input.issueTrigger, input.issueTrigger?.repo]);
+
+  // For the tickets a scheduled run may open.
+  const [found, setFound] = useState<{ projectPath: string; repo: string | null } | null>(null);
+  const foundRepo = found?.projectPath === input.projectPath ? found.repo : null;
+  useEffect(() => {
+    if (!open || !here || polled || !input.projectPath) return;
+    let live = true;
+    const { projectPath } = input;
+    issuesApi.githubRepo(projectPath).then((repo) => live && setFound({ projectPath, repo }), () => {});
+    return () => {
+      live = false;
+    };
+  }, [open, here, polled, input.projectPath]);
+
+  // A machine says itself which repository its project has.
+  const repository = here ? null : (readiness.report?.repository ?? null);
+  const pullRequestRepo = input.eventTrigger?.source.kind === "githubPullRequest" ? input.eventTrigger.source.repo : null;
+  useEffect(() => {
+    if (!open || !repository) return;
+    if (input.issueTrigger && !input.issueTrigger.repo) patchIssueTrigger({ repo: repository }, false);
+    if (pullRequestRepo === "") {
+      setInput((current) => (current.eventTrigger?.source.kind === "githubPullRequest" ? { ...current, eventTrigger: { ...current.eventTrigger, source: { ...current.eventTrigger.source, repo: repository } } } : current));
+    }
+  }, [open, repository, !!input.issueTrigger, input.issueTrigger?.repo, pullRequestRepo]);
+
+  // Tickets go where the project is, until somebody names another repository.
+  const ticketsRepo = input.tickets?.repo;
+  const ownRepo = repository ?? foundRepo;
+  useEffect(() => {
+    if (!open || ticketsRepo !== "" || !ownRepo) return;
+    setInput((current) => (current.tickets && !current.tickets.repo ? { ...current, tickets: { ...current.tickets, repo: ownRepo } } : current));
+  }, [open, ticketsRepo, ownRepo]);
+  const known = useAutomationStore().automations;
+  const ticketTaker = input.tickets ? takerOf(known.filter((each) => each.enabled && each.id !== automation?.id), input.tickets.repo, input.tickets.labels) : undefined;
+  // A runtime from before this would leave them out, and look for nothing.
+  const canOpenTickets = here || !!readiness.report?.tickets;
 
   useEffect(() => {
     const trigger = input.issueTrigger;
-    if (!open || !trigger || !input.projectPath || !trigger.repo.trim() || !trigger.query.trim()) {
+    if (!open || !here || !trigger || !input.projectPath || !trigger.repo.trim() || !trigger.query.trim()) {
       setPreview([]);
       setPreviewError(null);
       return;
@@ -549,13 +644,13 @@ export function AutomationEditor({
       live = false;
       window.clearTimeout(timer);
     };
-  }, [open, input.projectPath, input.issueTrigger?.repo, input.issueTrigger?.query]);
+  }, [open, here, input.projectPath, input.issueTrigger?.repo, input.issueTrigger?.query]);
 
   // Switching trigger only touches trigger-shaped fields. The permission mode
   // is the reader's choice and is never reset here.
   const setTriggerKind = (kind: TriggerKind) => {
     if (kind === triggerKind) return;
-    const polledRun = { workspace: "newWorktree" as const, sessionId: null, reuseSession: false };
+    const polledRun = { workspace: "newWorktree" as const, sessionId: null, reuseSession: false, tickets: null };
     if (kind === "schedule") patch({ issueTrigger: null, eventTrigger: null });
     else if (kind === "issues") patch({ ...polledRun, issueTrigger: defaultIssueTrigger(), eventTrigger: null });
     else if (kind === "linear") patch({ ...polledRun, issueTrigger: null, eventTrigger: defaultLinearTrigger() });
@@ -641,9 +736,11 @@ export function AutomationEditor({
 
   const validationIssues = useMemo(() => {
     const issues: string[] = [];
+    if (place.unavailable) issues.push(place.unavailable);
     if (!input.name.trim()) issues.push("Enter a name");
     if (!input.prompt.trim()) issues.push("Enter instructions");
     if (!input.projectPath) issues.push("Choose a project");
+    if (autopilotUnread) issues.push(`${place.name} has not said yet how Autopilot treats this project`);
     if (!input.harness || selection.harness?.id !== input.harness) issues.push("Choose an available agent");
     if (selection.unavailableModel) issues.push("Pick an available model");
     if (!polled && input.workspace === "session" && !input.sessionId) issues.push("Choose a session");
@@ -659,6 +756,12 @@ export function AutomationEditor({
       if (!input.issueTrigger.query.trim()) issues.push("Enter an issue search query");
       if (!runsPerDayValid(input.issueTrigger.maxRunsPerDay)) issues.push("Fix the daily run limit");
     }
+    if (input.tickets && !canOpenTickets && readiness.report) issues.push(`${place.name} needs an update before it can open tickets`);
+    if (input.tickets) {
+      if (!isValidGithubRepo(input.tickets.repo)) issues.push("Enter the tickets' repository as owner/name");
+      const wrong = input.tickets.labels.length ? input.tickets.labels.map((label) => labelProblem(label)).find(Boolean) : "Give the tickets a label";
+      if (wrong) issues.push(wrong);
+    }
     if (input.eventTrigger && !eventTriggerReady(input.eventTrigger)) {
       const kind = input.eventTrigger.source.kind;
       issues.push(
@@ -672,14 +775,14 @@ export function AutomationEditor({
       );
     }
     return issues;
-  }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid]);
+  }, [input, place.unavailable, place.name, autopilotUnread, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, oncePast, timeoutValid, canOpenTickets, readiness.report]);
 
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
 
   const saveDraft = () => {
     if (saving || automation) return;
-    const current = { ...input, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
+    const current = { ...input, pipeline: launchValue, model: selection.modelId, effort: selection.effort };
     const savedDraft = saveAutomationDraft(current, draft?.id ?? null);
     userEditedRef.current = false;
     baselineRef.current = JSON.stringify(input);
@@ -687,10 +790,17 @@ export function AutomationEditor({
     onOpenChange(false);
   };
 
-  const requestClose = async () => {
+  const requestClose = () => leave();
+
+  /** Close the editor, asking first about changes nobody saved; `then` runs once it is closed. */
+  const leave = async (then?: () => void) => {
+    const close = () => {
+      onOpenChange(false);
+      then?.();
+    };
     if (saving) return;
     if (!isDirty) {
-      onOpenChange(false);
+      close();
       return;
     }
     if (confirmingCloseRef.current) return;
@@ -707,8 +817,9 @@ export function AutomationEditor({
         });
         if (answer === "alternative") {
           saveDraft();
+          then?.();
         } else if (answer === "action") {
-          onOpenChange(false);
+          close();
         }
       } else {
         const discard = await confirmInApp({
@@ -718,7 +829,7 @@ export function AutomationEditor({
           action: "Discard",
           destructive: true,
         });
-        if (discard) onOpenChange(false);
+        if (discard) close();
       }
     } finally {
       confirmingCloseRef.current = false;
@@ -757,8 +868,13 @@ export function AutomationEditor({
     setSaving(true);
     setError(null);
     try {
-      const validated = { ...input, pipeline: pipelineLaunch.value, model: selection.modelId, effort: selection.effort };
-      const saved = automation ? await updateAutomation(automation.id, validated) : await createAutomation(validated);
+      // Pressed before the computer has said what it has: the answer decides, not a guess.
+      if (enabled && !automation?.enabled && readiness.waiting() && await readiness.settled()) {
+        setError(`${place.name} is not ready for this yet. See what is missing below, or save it switched off.`);
+        return;
+      }
+      const validated = { ...input, enabled, pipeline: launchValue, model: selection.modelId, effort: selection.effort };
+      const saved = automation ? await updateAutomation(automation.id, validated, ...(automation.machine ? [automation.machine.revision] : [])) : await createAutomation(validated);
       if (!automation && draft) {
         deleteAutomationDraft(draft.id);
         onDraftDeleted?.(draft.id);
@@ -768,13 +884,28 @@ export function AutomationEditor({
       onSaved(saved);
       onOpenChange(false);
     } catch (cause) {
-      const message = errorMessage(cause);
+      const message = saveProblem(cause);
       setError(message);
-      showError(automation ? "Save automation" : "Create automation", cause);
+      showError(automation ? "Save automation" : "Create automation", message);
     } finally {
       setSaving(false);
     }
   };
+
+  // A menu closed with the mouse leaves the focus on the page itself, where the form below hears no key.
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    if (!open || presentation !== "inline") return;
+    const onPageKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      if (event.defaultPrevented || event.target !== document.body || overlayOrPopoverOpen()) return;
+      event.preventDefault();
+      void saveRef.current();
+    };
+    window.addEventListener("keydown", onPageKeyDown);
+    return () => window.removeEventListener("keydown", onPageKeyDown);
+  }, [open, presentation]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -792,7 +923,8 @@ export function AutomationEditor({
     ? [
         { value: "schedule", label: "Scheduled" },
         { value: "issues", label: "GitHub issues" },
-        { value: "linear", label: "Linear issue" },
+        // A machine has no Linear key of this computer's.
+        ...(here ? [{ value: "linear" as const, label: "Linear issue" }] : []),
         { value: "pullRequests", label: "GitHub pull request" },
       ]
     : [{ value: "schedule", label: "Scheduled" }];
@@ -808,13 +940,13 @@ export function AutomationEditor({
         { value: "session-new", label: "Existing session (new thread)" },
       ];
 
-  const projectOptions = store.projects.length > 0
-    ? store.projects.map((project) => ({
-        value: project.path,
-        label: store.projects.length === 1 ? `${ThisComputer} · ${project.name}` : project.name,
-        note: store.projects.length > 1 ? ThisComputer : undefined,
-      }))
-    : [{ value: "", label: ThisComputer }];
+  const projectOptions = place.projects.length > 0
+    ? [...(input.projectPath ? [] : [{ value: "", label: "Choose a project" }]), ...place.projects.map((project) => ({ value: project.path, label: project.name }))]
+    : [{ value: "", label: "No projects" }];
+  const placeOptions = [
+    ...places.map((each) => ({ value: each.id, label: each.name, note: each.note ?? undefined, title: each.unavailable ?? undefined, disabled: !!each.unavailable && each.id !== placeId })),
+    ...(automation ? [] : cloudPlaces.map((each) => ({ value: each.id, label: each.name }))),
+  ];
 
   const pollMinutes = (input.eventTrigger ?? input.issueTrigger)?.pollIntervalMinutes ?? 5;
   const schedulePreview = !polled && cronValid ? describeSchedule(input.schedule) : null;
@@ -826,7 +958,7 @@ export function AutomationEditor({
   if (!open) return null;
 
   const canvasBody = (
-    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl" : "max-w-3xl")}>
+    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl px-4 @min-[640px]/page:px-8" : "max-w-3xl")}>
       {/* Row 1: Borderless large inline Title + amber Required pill + Cancel/Create actions */}
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
         <div className="flex min-h-9 min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-2.5">
@@ -850,11 +982,11 @@ export function AutomationEditor({
           />
           {!input.name.trim() && <RequiredPill testId="name-required-pill" />}
           {isDirty && (
-            <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs">Unsaved</span>
+            <span className="shrink-0 text-xs text-faint">Not saved yet</span>
           )}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button type="button" variant="secondary" size="default" className="rounded-full px-4" onClick={() => void requestClose()}>
+          <Button type="button" variant="secondary" size="default" onClick={() => void requestClose()}>
             Cancel
           </Button>
           {!automation && (
@@ -862,7 +994,7 @@ export function AutomationEditor({
               type="button"
               variant="ghost"
               size="default"
-              className="rounded-full px-3.5"
+             
               disabled={saving}
               data-testid="automation-save-draft"
               onClick={saveDraft}
@@ -870,105 +1002,88 @@ export function AutomationEditor({
               Save draft
             </Button>
           )}
-          <Button type="submit" variant="accent" size="default" className="rounded-full px-4" disabled={!canSave || saving}>
+          <Button type="submit" variant="accent" size="default" disabled={!canSave || saving}>
             {saving ? <><ProcessingMark tone="current" decorative className="size-3.5" /> Saving…</> : submitLabel}
           </Button>
         </div>
       </div>
 
       {error && (
-        <div role="alert" data-testid="automation-editor-error" className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+        <div role="alert" data-testid="automation-editor-error" data-tone="failed" className="tx-notice mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs text-destructive">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 break-words">{error}</span>
         </div>
       )}
 
-      {/* Row 2: Compact context pill dropdowns (Computer/Project + Agent/Model/Effort/Mode) */}
-      <div className="mt-4 flex flex-wrap items-center gap-2 [&>button]:h-8 [&>button]:rounded-xl [&>button]:border [&>button]:border-hairline [&>button]:bg-card/80 [&>button]:shadow-none [&>button]:hover:border-hairline-strong [&>button]:hover:bg-surface-hover">
-        <OnyxSelect
-          aria-label="Project"
-          variant="pill"
-          leadingIcon={<Monitor />}
-          value={input.projectPath}
-          onValueChange={(projectPath) => {
-            patch({ projectPath, sessionId: null });
-            if (input.issueTrigger) patchIssueTrigger({ repo: "" });
-            if (input.eventTrigger?.source.kind === "githubPullRequest") {
-              patch({ eventTrigger: { ...input.eventTrigger, source: { ...input.eventTrigger.source, repo: "" } } });
-            }
-          }}
-          options={projectOptions}
-        />
-        <SessionAgentControls selection={selection} pipeline={pipelineLaunch} disabled={saving} />
-      </div>
-      {ticket && !automates(pipelineLaunch.value) && (
-        <div role="note" aria-label="Autopilot is off" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>
-          <span className="font-medium text-foreground">Autopilot is off for these tickets.</span> Each one gets code in its own worktree, but no pull request, review or merge.
-        </div>
-      )}
-
-      {/* Row 3: Conversation/Worktree run mode pill + Session selector when targeting a session */}
-      {!polled && (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <OnyxSelect
-            aria-label="Run workspace"
-            variant="pill"
-            value={workspaceModeChoice}
-            onValueChange={(next) => setWorkspaceMode(next as WorkspaceModeChoice)}
-            options={workspaceOptions}
-          />
-          {input.workspace === "session" && (
-            <OnyxSelect
-              aria-label="Session"
-              variant="pill"
-              value={input.sessionId ?? ""}
-              aria-invalid={!input.sessionId || undefined}
-              onValueChange={(next) => patch({ sessionId: next || null })}
-              options={[
-                { value: "", label: "Choose a session" },
-                ...sessions.map((session) => ({ value: session.id, label: session.title })),
-              ]}
-            />
+      {/* Section: Instructions */}
+      <section className="mt-6" aria-label="Instructions">
+        <div className="mb-2 flex min-h-5 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-5 items-center gap-2">
+            <label htmlFor={promptId} className="text-sm font-medium text-foreground">
+              What it does
+            </label>
+            {!input.prompt.trim() && <RequiredPill testId="prompt-required-pill" />}
+          </div>
+          {triggerKind !== "schedule" && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-faint">
+              <span>Insert:</span>
+              {PROMPT_TOKENS[triggerKind].map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  onClick={() => insertPromptToken(token)}
+                  className="tx-control tx-pressable rounded-[8px] px-2 py-0.5 font-mono text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
+                >
+                  {token}
+                </button>
+              ))}
+            </div>
           )}
         </div>
-      )}
-
-      {/* Calm contextual helper line */}
-      <p className="mt-2.5 text-xs text-faint">
-        {polled
-          ? `Uses your local files and tools on ${thisComputer}. Each matching ${input.eventTrigger?.source.kind === "githubPullRequest" ? "pull request" : "issue"} gets its own worktree and session.`
-          : `Uses your local files and tools on ${thisComputer}. Runs while the app is open.`}
-      </p>
-
-      {!polled && input.workspace === "session" && sessions.length === 0 && (
-        <p className="mt-1.5 text-2xs text-muted-foreground">
-          No active sessions in this project yet. Start a session first or switch to a new worktree.
-        </p>
-      )}
-
-      {selection.unavailableModel && (
-        <div role="alert" className={`${AUTOMATION_WARNING_NOTE} mt-3`}>
-          Model no longer available: {selection.unavailableModel}. Pick another model before saving.
-        </div>
-      )}
-      {input.mode === BYPASS_MODE && (
-        <div role="note" aria-label="Bypass permissions warning" className="mt-2 flex items-start gap-1.5 text-2xs leading-relaxed text-muted-foreground">
-          <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
-          <span>
-            <span className="font-medium text-foreground">Runs in {modeLabel(BYPASS_MODE)}.</span> {bypassEffect(input.harness).effect} Unattended runs never pause for approval; pick another mode above if this automation should ask.
-          </span>
-        </div>
-      )}
+        <textarea
+          id={promptId}
+          ref={promptRef}
+          aria-label="Instructions"
+          {...textProps}
+          value={input.prompt}
+          aria-invalid={(touched.prompt && !input.prompt.trim()) || undefined}
+          onBlur={() => markTouched("prompt")}
+          onChange={(event) => patch({ prompt: event.target.value })}
+          rows={6}
+          placeholder="What should the agent do on each run? For example: summarize new bugs assigned to me and anything that changed overnight."
+          className="tx-field block w-full min-w-0 resize-y rounded-2xl bg-transparent px-4 py-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint"
+        />
+        {touched.prompt && !input.prompt.trim() && (
+          <span className="mt-1 block text-xs text-destructive">Write what the agent should do.</span>
+        )}
+        {!automation && !duplicateFrom && !prefill && !input.prompt.trim() && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="automation-starter-templates">
+            <span className="text-xs text-muted-foreground">Start from</span>
+            {STARTER_TEMPLATES.map((template) => (
+              <Button
+                key={template.id}
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const applied = template.apply(isGit, input);
+                  patch({ name: template.name, prompt: template.prompt, ...applied });
+                  if (applied.schedule) setCadenceMode(initialCadenceFor(applied.schedule));
+                }}
+              >
+                {template.label}
+              </Button>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Section: Trigger card */}
-      <section className="mt-6" aria-label="Trigger">
+      <section className="mt-7" aria-label="Trigger">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-muted-foreground">Trigger</span>
-          {schedulePreview && (
-            <span className="text-2xs text-faint">{schedulePreview}</span>
-          )}
+          <h2 className="text-sm font-medium text-foreground">When it starts</h2>
+          {schedulePreview && <span className="text-xs text-muted-foreground">{schedulePreview}</span>}
         </div>
-        <div className="flex flex-col gap-3.5 rounded-2xl border border-hairline bg-card/40 p-4">
+        <div className="flex flex-col gap-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <OnyxSelect
               aria-label="Automation trigger"
@@ -982,7 +1097,7 @@ export function AutomationEditor({
 
           {input.eventTrigger ? (
             <div className="automation-editor-grid grid gap-x-4 gap-y-3.5">
-              <AutomationSourceFields projectPath={input.projectPath} trigger={input.eventTrigger} onChange={(eventTrigger) => patch({ eventTrigger })} />
+              <AutomationSourceFields projectPath={input.projectPath} elsewhere={here ? undefined : place.name} trigger={input.eventTrigger} onChange={(eventTrigger) => patch({ eventTrigger })} />
             </div>
           ) : input.issueTrigger ? (
             <div className="automation-editor-grid grid gap-x-4 gap-y-3.5">
@@ -998,7 +1113,7 @@ export function AutomationEditor({
                   />
                 </label>
                 {input.issueTrigger.repo.trim().length > 0 && !isValidGithubRepo(input.issueTrigger.repo) && (
-                  <span className="text-2xs font-normal text-destructive">Enter repository as owner/name.</span>
+                  <span className="text-xs font-normal text-destructive">Enter repository as owner/name.</span>
                 )}
               </div>
               <label className={AUTOMATION_LABEL}>
@@ -1033,11 +1148,11 @@ export function AutomationEditor({
                 Issue titles and descriptions can be untrusted. Descriptions are quoted as context, not followed as instructions, and each run uses the Permissions mode chosen above.
                 <div className="mt-1 font-medium text-foreground">Every matching issue starts without asking, whoever opened it. Match on a label only people you trust can add.</div>
               </div>
-              <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5">
-                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
+              <div className="col-span-2 max-w-xl py-1">
+                <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     {previewing && <ProcessingMark tone="current" decorative className="size-3" />}
-                    {previewing ? "Checking matches…" : `${preview.length} matching issue${preview.length === 1 ? "" : "s"}`}
+                    {!here ? `${place.name} looks for them itself; they are not listed here.` : previewing ? "Checking matches…" : `${preview.length} matching issue${preview.length === 1 ? "" : "s"}`}
                   </span>
                   {previewError && <span className="min-w-0 truncate text-destructive">{previewError}</span>}
                 </div>
@@ -1049,7 +1164,7 @@ export function AutomationEditor({
               </div>
               <label className={AUTOMATION_TOGGLE_ROW}>
                 <span className="min-w-0">
-                  <span className="block font-medium text-foreground">Also run on the {preview.length} issues that match now</span>
+                  <span className="block font-medium text-foreground">Also run on the {here ? `${preview.length} issues` : "issues"} that match now</span>
                   <span className="text-faint">Off by default so enabling a broad query does not launch a backlog.</span>
                 </span>
                 <Switch checked={input.issueTrigger.runOnExisting} onCheckedChange={(runOnExisting) => patchIssueTrigger({ runOnExisting })} />
@@ -1136,7 +1251,7 @@ export function AutomationEditor({
                         }
                       }}
                       placeholder="YYYY-MM-DD"
-                      className="h-8 w-28 rounded-xl border border-hairline bg-card/80 px-3 font-mono text-xs font-medium text-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60"
+                      className="tx-field h-8 w-28 rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
                     />
                     <span>at</span>
                     <OnyxTimePicker
@@ -1172,21 +1287,27 @@ export function AutomationEditor({
                 {cadenceChoice === "weekly" && (
                   <>
                     <span>on</span>
-                    <OnyxSelect
-                      aria-label="Day"
-                      variant="pill"
-                      value={input.schedule.weekdays[0] ?? "MO"}
-                      onValueChange={(day) => patchSchedule({ weekdays: [day] })}
-                      options={[
-                        { value: "MO", label: "Monday" },
-                        { value: "TU", label: "Tuesday" },
-                        { value: "WE", label: "Wednesday" },
-                        { value: "TH", label: "Thursday" },
-                        { value: "FR", label: "Friday" },
-                        { value: "SA", label: "Saturday" },
-                        { value: "SU", label: "Sunday" },
-                      ]}
-                    />
+                    <span role="group" aria-label="Days" className="inline-flex flex-wrap items-center gap-1">
+                      {WEEK.map(({ code, label }) => {
+                        const on = input.schedule.weekdays.includes(code);
+                        return (
+                          <Button
+                            key={code}
+                            variant={on ? "secondary" : "ghost"}
+                            size="xs"
+                            aria-label={label}
+                            aria-pressed={on}
+                            // One day is always left: a week without a day would never run.
+                            onClick={() => {
+                              const next = WEEK.map((day) => day.code).filter((day) => (day === code ? !on : input.schedule.weekdays.includes(day)));
+                              if (next.length) patchSchedule({ weekdays: next });
+                            }}
+                          >
+                            {label.slice(0, 3)}
+                          </Button>
+                        );
+                      })}
+                    </span>
                   </>
                 )}
                 {cadenceChoice === "hourly" && (
@@ -1236,15 +1357,15 @@ export function AutomationEditor({
                 />
               </div>
               {cadenceChoice === "once" && !onceDateValid && (
-                <span className="text-2xs font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
+                <span className="text-xs font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
               )}
               {cadenceChoice === "once" && onceDateValid && oncePast && (
-                <span className="text-2xs font-normal text-destructive" data-testid="automation-once-past">
+                <span className="text-xs font-normal text-destructive" data-testid="automation-once-past">
                   This date and time have already passed. Pick a new one to run it again.
                 </span>
               )}
               {cadenceChoice === "once" && onceDateValid && !oncePast && (
-                <span className="text-2xs text-faint">Runs once at this time, then disables itself automatically.</span>
+                <span className="text-xs text-faint">Runs once at this time, then disables itself automatically.</span>
               )}
 
               {cadenceChoice === "cron" && (
@@ -1260,12 +1381,12 @@ export function AutomationEditor({
                     />
                   </label>
                   {!cronValid ? (
-                    <span className="text-2xs font-normal text-destructive">
+                    <span className="text-xs font-normal text-destructive">
                       Enter 5 space-separated fields: minute (0–59), hour (0–23), day (1–31), month (1–12 or JAN–DEC), weekday (1–7 with Sunday = 1, or SUN–SAT).
                     </span>
                   ) : (
                     cronWeekdays && (
-                      <span className="text-2xs font-normal text-faint">
+                      <span className="text-xs font-normal text-faint">
                         Runs only on {cronWeekdays}. Weekday numbers count from Sunday = 1 to Saturday = 7.
                       </span>
                     )
@@ -1273,107 +1394,192 @@ export function AutomationEditor({
                 </div>
               )}
               {!timezoneValid && (
-                <span className="text-2xs font-normal text-destructive">Choose a valid IANA timezone (e.g. UTC or America/New_York).</span>
+                <span className="text-xs font-normal text-destructive">Choose a valid IANA timezone (e.g. UTC or America/New_York).</span>
               )}
             </div>
           )}
         </div>
       </section>
 
-      {/* Section: Instructions */}
-      <section className="mt-6" aria-label="Instructions">
-        <div className="mb-2 flex min-h-5 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-h-5 items-center gap-2">
-            <label htmlFor={promptId} className="text-xs font-medium text-muted-foreground">
-              Instructions
-            </label>
-            {!input.prompt.trim() && <RequiredPill testId="prompt-required-pill" />}
-          </div>
-          {triggerKind !== "schedule" && (
-            <div className="flex flex-wrap items-center gap-1.5 text-2xs text-faint">
-              <span>Insert:</span>
-              {PROMPT_TOKENS[triggerKind].map((token) => (
-                <button
-                  key={token}
-                  type="button"
-                  onClick={() => insertPromptToken(token)}
-                  className="rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                >
-                  {token}
-                </button>
-              ))}
-            </div>
+      {/* Where it runs and with what: settled for most, so it comes after what and when. */}
+      <section className="mt-7" aria-label="Where and with what">
+        <h2 className="text-sm font-medium text-foreground">Where and with what</h2>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <OnyxSelect
+          aria-label="Runs on"
+          variant="pill"
+          leadingIcon={<Monitor />}
+          value={placeId}
+          // Its history and its sessions are on the computer it was made on.
+          disabled={!!automation || saving}
+          onValueChange={setPlace}
+          options={placeOptions}
+        />
+        <OnyxSelect
+          aria-label="Project"
+          variant="pill"
+          leadingIcon={<FolderGit2 />}
+          value={input.projectPath}
+          onValueChange={(projectPath) => {
+            patch({ projectPath, sessionId: null });
+            if (input.issueTrigger) patchIssueTrigger({ repo: "" });
+            if (input.tickets) patch({ tickets: { ...input.tickets, repo: "" } });
+            if (input.eventTrigger?.source.kind === "githubPullRequest") {
+              patch({ eventTrigger: { ...input.eventTrigger, source: { ...input.eventTrigger.source, repo: "" } } });
+            }
+          }}
+          options={projectOptions}
+        />
+        <SessionAgentControls selection={selection} pipeline={input.tickets ? undefined : pipelineLaunch} disabled={saving} />
+        {/* This computer's projects have it in their own menu. */}
+        {!here && isGit && pipelineProject?.issuePipeline && !leadsToAutopilot(readiness) && <Button type="button" variant="ghost" size="sm" disabled={!!place.unavailable} onClick={() => setAutopilotOpen(true)}>Autopilot settings</Button>}
+      </div>
+      {place.unavailable && (
+        <div role="alert" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>{place.unavailable}</div>
+      )}
+      {!place.unavailable && <AutomationReadinessNote state={readiness} place={place.name} onAutopilot={pipelineProject && !autopilotUnread ? () => setAutopilotOpen(true) : undefined} onTrust={here ? () => void leave(() => openNewSessionWithPrompt(TRUST_PROMPT, { projectPath: input.projectPath })) : undefined} />}
+      {ticket && savedInTrial && !pipelineLaunch.value.autoMerge && (
+        <div role="note" aria-label="Saved in Trial" className={`${AUTOMATION_WARNING_NOTE} mt-2 flex flex-wrap items-center justify-between gap-2`}>
+          <span className="min-w-0 flex-1">This automation was saved in Trial and keeps to it, though its project has left. Its runs stop at Ready to merge.</span>
+          <Button type="button" variant="outline" size="xs" onClick={() => pipelineLaunch.change({ autoMerge: true })}>Merge when green</Button>
+        </div>
+      )}
+      {ticket && !automates(pipelineLaunch.value) && (
+        <div role="note" aria-label="Autopilot is off" className={`${AUTOMATION_WARNING_NOTE} mt-2`}>
+          <span className="font-medium text-foreground">Autopilot is off for these tickets.</span> Each one gets code in its own worktree, but no pull request, review or merge.
+        </div>
+      )}
+
+            {!polled && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <OnyxSelect
+            aria-label="Run workspace"
+            variant="pill"
+            value={workspaceModeChoice}
+            onValueChange={(next) => setWorkspaceMode(next as WorkspaceModeChoice)}
+            options={workspaceOptions}
+          />
+          {input.workspace === "session" && (
+            <OnyxSelect
+              aria-label="Session"
+              variant="pill"
+              value={input.sessionId ?? ""}
+              aria-invalid={!input.sessionId || undefined}
+              onValueChange={(next) => patch({ sessionId: next || null })}
+              options={[
+                { value: "", label: "Choose a session" },
+                ...sessions.map((session) => ({ value: session.id, label: session.title })),
+              ]}
+            />
           )}
         </div>
-        <textarea
-          id={promptId}
-          ref={promptRef}
-          aria-label="Instructions"
-          {...textProps}
-          value={input.prompt}
-          aria-invalid={(touched.prompt && !input.prompt.trim()) || undefined}
-          onBlur={() => markTouched("prompt")}
-          onChange={(event) => patch({ prompt: event.target.value })}
-          rows={6}
-          placeholder="What should the agent do on each run? For example: summarize new bugs assigned to me and anything that changed overnight."
-          className="w-full min-w-0 resize-y rounded-2xl border border-hairline bg-card/30 px-4 py-3 text-sm leading-relaxed text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60"
-        />
-        {touched.prompt && !input.prompt.trim() && (
-          <span className="mt-1 block text-2xs font-normal text-destructive">Write the instructions the agent will run.</span>
-        )}
+      )}
+
+      {/* Calm contextual helper line */}
+      <p className="mt-2.5 text-xs text-faint">
+        {polled
+          ? `Uses the files and tools on ${place.inSentence}. Each matching ${input.eventTrigger?.source.kind === "githubPullRequest" ? "pull request" : "issue"} gets its own worktree and session.`
+          : `Uses the files and tools on ${place.inSentence}.`}{" "}
+        {here ? "Runs while this computer is awake." : `Runs there with this computer asleep or away.`}
+      </p>
+
+      {!polled && input.workspace === "session" && sessions.length === 0 && (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          No active sessions in this project yet. Start a session first or switch to a new worktree.
+        </p>
+      )}
+
+      {selection.unavailableModel && (
+        <div role="alert" className={`${AUTOMATION_WARNING_NOTE} mt-3`}>
+          Model no longer available: {selection.unavailableModel}. Pick another model before saving.
+        </div>
+      )}
+      {input.mode === BYPASS_MODE && (
+        <div role="note" aria-label="Full access warning" className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+          <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" />
+          <span>
+            <span className="font-medium text-foreground">Runs in {modeLabel(BYPASS_MODE)}.</span> {bypassEffect(input.harness).effect} Unattended runs never pause for approval; pick another mode above if this automation should ask.
+          </span>
+        </div>
+      )}
       </section>
+
+      {/* Section: tickets for what a scheduled run finds */}
+      {!polled && isGit && (canOpenTickets || input.tickets) && (
+        <section className="mt-6" aria-label="Tickets">
+          <div className="flex flex-col gap-3.5">
+            <label className="flex items-center justify-between gap-3 text-xs">
+              <span className="min-w-0">
+                <span className="block font-medium text-foreground">Open tickets for what it finds</span>
+                <span className="text-faint">The agent proposes, and TerminalX opens them. It changes no code, and is told which tickets are there already.</span>
+              </span>
+              <Switch
+                aria-label="Open tickets for what it finds"
+                checked={!!input.tickets}
+                onCheckedChange={(on) => patch({ tickets: on ? { repo: ownRepo ?? "", labels: [UPKEEP_LABEL], maxOpen: 3 } : null })}
+              />
+            </label>
+            {input.tickets && (
+              <div className="automation-editor-grid grid gap-x-4 gap-y-3.5">
+                <label className={AUTOMATION_LABEL}>
+                  Repository
+                  <input
+                    value={input.tickets.repo}
+                    aria-invalid={!isValidGithubRepo(input.tickets.repo) || undefined}
+                    onChange={(event) => patch({ tickets: { ...input.tickets!, repo: event.target.value } })}
+                    className={`${AUTOMATION_INPUT} font-mono`}
+                    placeholder="owner/repo"
+                  />
+                </label>
+                <label className={AUTOMATION_LABEL}>
+                  Labels
+                  <LabelListInput value={input.tickets.labels} onChange={(labels) => patch({ tickets: { ...input.tickets!, labels } })} placeholder={UPKEEP_LABEL} />
+                </label>
+                <label className={AUTOMATION_LABEL}>
+                  Open at once, at most
+                  <BoundedNumberInput min={1} max={10} value={input.tickets.maxOpen} onChange={(maxOpen) => patch({ tickets: { ...input.tickets!, maxOpen } })} />
+                </label>
+                <p className="col-span-2 text-xs text-faint">The first label counts them. While that many are open, a run ends before an agent starts.</p>
+                {ticketTaker && (
+                  <div role="note" className={AUTOMATION_WARNING_NOTE}>
+                    “{ticketTaker.name}” starts on these tickets by itself, so an agent works on them before anybody has read them.{ticketTaker.pipeline?.autoMerge ? " What passes the review is merged without anybody having asked for it." : ""}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Progressive disclosure: More options (Templates, First check, Archiving, Starts, Advanced) */}
       <details
         open={moreOpen}
         onToggle={(event) => setMoreOpen(event.currentTarget.open)}
         data-testid="automation-more-options"
-        className="mt-6 rounded-2xl border border-hairline bg-card/30 px-4 py-3 text-xs"
+        className="mt-7 border-t border-hairline pt-4 text-xs"
       >
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
           <span className="inline-flex items-center gap-1.5">
             {moreOpen ? <ChevronDown className="size-3.5 text-faint" /> : <ChevronRight className="size-3.5 text-faint" />}
             More options
           </span>
-          <span className="truncate text-2xs font-normal text-faint">
+          <span className="truncate text-xs font-normal text-faint">
             {[
               input.precheck ? "first check" : null,
               input.runTimeoutMinutes != null ? `timeout: ${input.runTimeoutMinutes}m` : null,
               input.baseRef ? `base: ${input.baseRef}` : null,
               !polled && input.missedRunGraceMinutes !== 60 ? `grace: ${input.missedRunGraceMinutes}m` : null,
-              !input.enabled ? "paused" : null,
-            ].filter(Boolean).join(" · ") || "Templates, first check, archiving & advanced"}
+              !enabled ? "paused" : null,
+            ].filter(Boolean).join(" · ") || "First check, archiving, time limit and more"}
           </span>
         </summary>
 
-        <div className="mt-4 flex flex-col gap-4 border-t border-hairline pt-4">
-          {!automation && !duplicateFrom && !prefill && (
-            <div className="flex flex-wrap items-center gap-1.5" data-testid="automation-starter-templates">
-              <span className="inline-flex items-center gap-1 text-2xs font-medium text-faint">
-                <Sparkles className="size-3" /> Templates:
-              </span>
-              {STARTER_TEMPLATES.map((template) => (
-                <button
-                  key={template.id}
-                  type="button"
-                  onClick={() => {
-                    const applied = template.apply(isGit, input);
-                    patch({ name: template.name, prompt: template.prompt, ...applied });
-                    if (applied.schedule) setCadenceMode(initialCadenceFor(applied.schedule));
-                  }}
-                  className="rounded-full border border-hairline bg-well/80 px-2.5 py-1 text-2xs font-medium text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                >
-                  {template.label}
-                </button>
-              ))}
-            </div>
-          )}
-
+        <div className="mt-3 flex flex-col gap-4">
           <div className="automation-editor-grid grid gap-x-4 gap-y-3.5">
-            <PrecheckSection input={input} onChange={(precheck) => patch({ precheck })} />
+            <PrecheckSection input={input} onChange={(precheck) => patch({ precheck })} elsewhere={here ? undefined : place.name} />
 
             {input.reuseSession ? (
-              <div className="col-span-2 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs text-faint">
+              <div className="col-span-2 text-xs text-muted-foreground">
                 Every run goes on in the one session, so there is nothing to archive.
               </div>
             ) : (
@@ -1400,9 +1606,9 @@ export function AutomationEditor({
             <label className={AUTOMATION_TOGGLE_ROW}>
               <span className="min-w-0">
                 <span className="block font-medium text-foreground">Enabled</span>
-                <span className="text-faint">{input.issueTrigger || input.eventTrigger ? `${input.eventTrigger?.source.kind === "linearIssue" ? "Linear" : input.eventTrigger?.source.kind === "jiraIssue" ? "Jira" : "GitHub"} is checked every ${pollMinutes} minute${pollMinutes === 1 ? "" : "s"}.` : "The scheduler checks this automation every 30 seconds."}</span>
+                <span className="text-faint">{held ? `${place.name} is not ready yet: see what is missing above.` : input.issueTrigger || input.eventTrigger ? `${input.eventTrigger?.source.kind === "linearIssue" ? "Linear" : input.eventTrigger?.source.kind === "jiraIssue" ? "Jira" : "GitHub"} is checked every ${pollMinutes} minute${pollMinutes === 1 ? "" : "s"}.` : "The scheduler checks this automation every 30 seconds."}</span>
               </span>
-              <Switch checked={input.enabled} onCheckedChange={(enabled) => patch({ enabled })} />
+              <Switch checked={enabled} disabled={held} onCheckedChange={(enabled) => patch({ enabled })} />
             </label>
 
             {!polled && cadenceChoice !== "once" && (
@@ -1432,7 +1638,7 @@ export function AutomationEditor({
                   />
                 </label>
                 {!dtstartValid && (
-                  <span className="text-2xs font-normal text-destructive">Choose a valid start date and time (e.g. 2026-12-05 09:00).</span>
+                  <span className="text-xs font-normal text-destructive">Choose a valid start date and time (e.g. 2026-12-05 09:00).</span>
                 )}
               </div>
             )}
@@ -1469,9 +1675,9 @@ export function AutomationEditor({
                   />
                 </label>
                 {!timeoutValid ? (
-                  <span className="text-2xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
+                  <span className="text-xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
                 ) : (
-                  <span className="text-2xs text-faint" data-testid="automation-run-timeout-hint">
+                  <span className="text-xs text-faint" data-testid="automation-run-timeout-hint">
                     Stop a run this many minutes after it starts (1–1440), including time waiting for your answer. Leave blank for no limit.
                   </span>
                 )}
@@ -1488,7 +1694,7 @@ export function AutomationEditor({
                       placeholder="Default branch (HEAD)"
                     />
                   </label>
-                  <span className="text-2xs text-faint">Git ref new run worktrees branch from.</span>
+                  <span className="text-xs text-faint">Git ref new run worktrees branch from.</span>
                 </div>
               )}
 
@@ -1503,7 +1709,7 @@ export function AutomationEditor({
                       onChange={(missedRunGraceMinutes) => patch({ missedRunGraceMinutes })}
                     />
                   </label>
-                  <span className="text-2xs text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
+                  <span className="text-xs text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
                 </div>
               )}
             </div>
@@ -1512,36 +1718,50 @@ export function AutomationEditor({
       </details>
 
       {input.harness && (
-        <div className="mt-4 flex items-center justify-between gap-2 text-2xs text-faint">
+        <div className="mt-4 flex items-center justify-between gap-2 text-xs text-faint">
           <span className="inline-flex items-center gap-1.5">
             <AgentMark id={input.harness} className="size-3.5" decorative />
-            Runs use a real {store.harnesses.find((harness) => harness.id === input.harness)?.name ?? "agent"} session.
+            Runs use a real {place.harnesses.find((harness) => harness.id === input.harness)?.name ?? "agent"} session.
           </span>
           <span data-testid="automation-validation-hint" className="truncate">
-            {!canSave && validationIssues[0] ? validationIssues[0] : "Press ⌘/Ctrl+Enter to save"}
+            {!canSave && validationIssues[0] ? validationIssues[0] : `${bindingText("mod+enter")} saves it`}
           </span>
         </div>
       )}
     </div>
   );
 
+  // Beside the editor, not in it: a key pressed in the one does not save the other.
+  const autopilotDialog = autopilotOpen && pipelineProject && (
+    <IssuePipelineSettingsDialog project={pipelineProject} open onOpenChange={(next) => {
+      setAutopilotOpen(next);
+      if (!next) readiness.check();
+    }} />
+  );
+
   if (presentation === "inline") {
     return (
+      <>
+      {autopilotDialog}
       <div
         className="automation-workspace flex h-full min-h-0 min-w-0 flex-col bg-background"
         data-testid="automation-editor-canvas"
         onKeyDown={handleKeyDown}
       >
         <form id={formId} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-10">
+          {/* The column of `Page`, so that nothing moves sideways between the list and the editor. */}
+          <div className="@container/page min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin pt-6 pb-16 @min-[640px]/page:pt-10">
             {canvasBody}
           </div>
         </form>
       </div>
+      </>
     );
   }
 
   return (
+    <>
+    {autopilotDialog}
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
@@ -1552,7 +1772,6 @@ export function AutomationEditor({
         showClose={false}
         layout="pinned"
         width="max-w-[48rem]"
-        overlayClassName="bg-black/50 backdrop-blur-[2px]"
         data-testid="automation-editor-modal"
         onKeyDown={handleKeyDown}
         onEscapeKeyDown={(event) => {
@@ -1567,7 +1786,7 @@ export function AutomationEditor({
             void requestClose();
           }
         }}
-        className="h-[min(48rem,calc(100dvh-2.5rem))] max-h-[calc(100dvh-2.5rem)] gap-0 overflow-hidden rounded-[24px] border border-hairline-strong bg-popover p-0 text-popover-foreground shadow-elevated"
+        className="h-[min(48rem,calc(100dvh-2.5rem))] max-h-[calc(100dvh-2.5rem)] gap-0 overflow-hidden p-0"
       >
         <div className="automation-workspace flex min-h-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-6 py-3.5">
@@ -1582,7 +1801,7 @@ export function AutomationEditor({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="shrink-0 rounded-full"
+            className="shrink-0"
             aria-label={`Back to ${backLabel.toLowerCase()}`}
             onClick={() => void requestClose()}
           >
@@ -1600,5 +1819,6 @@ export function AutomationEditor({
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

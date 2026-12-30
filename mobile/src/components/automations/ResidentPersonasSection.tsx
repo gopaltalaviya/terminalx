@@ -4,6 +4,7 @@ import type { ResidentPersonaView } from "@mobile/data/host-api";
 import { Card } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import { summarizeResident, toneColors } from "./automation-format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 export interface ResidentPersonasSectionProps {
   residents: readonly ResidentPersonaView[];
@@ -21,18 +22,20 @@ export function ResidentPersonasSection({
   onEditResident,
 }: ResidentPersonasSectionProps) {
   const { palette } = useTheme();
+  // They are made on the computer: with none, there is nothing to say of them here.
+  if (!residents.length) return null;
   const totalActiveSessions = residents.reduce((sum, item) => sum + Math.max(0, item.activeSessions), 0);
 
   return (
     <View testID="resident-personas-section" style={styles.section}>
       <View style={styles.headerRow}>
-        <Text style={[styles.heading, { color: palette.muted }]}>
-          RESIDENT PERSONAS · {residents.length}
+        <Text style={[styles.heading, { color: palette.ink }]}>
+          Resident personas · {residents.length}
         </Text>
         <Text
           style={[
             styles.activeSummary,
-            { color: totalActiveSessions > 0 ? palette.success : palette.muted },
+            { color: palette.muted },
           ]}
         >
           {totalActiveSessions > 0
@@ -41,13 +44,6 @@ export function ResidentPersonasSection({
         </Text>
       </View>
 
-      {residents.length === 0 ? (
-        <Card style={styles.emptyCard}>
-          <Text style={[styles.emptyText, { color: palette.muted }]}>
-            No resident personas configured on this computer yet.
-          </Text>
-        </Card>
-      ) : (
         <Card>
           {residents.map((resident, index) => {
             const summary = summarizeResident(resident);
@@ -96,7 +92,7 @@ export function ResidentPersonasSection({
                       <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>
                         {resident.name}
                       </Text>
-                      <View style={[styles.statusBadge, { backgroundColor: badgeColors.bg }]}>
+                      <View style={[styles.statusBadge]}>
                         <Text style={[styles.statusBadgeText, { color: badgeColors.fg }]}>
                           {summary.statusLabel}
                         </Text>
@@ -106,10 +102,10 @@ export function ResidentPersonasSection({
                       {summary.detailLine}
                     </Text>
                     <View style={styles.metaRow}>
-                      <Text style={[styles.sessionMeta, { color: active ? palette.info : palette.faint }]}>
+                      <Text style={[styles.sessionMeta, { color: active ? palette.info : palette.muted }]}>
                         {resident.activeSessions} active {resident.activeSessions === 1 ? "session" : "sessions"}
                       </Text>
-                      <Text style={[styles.dot, { color: palette.faint }]}>·</Text>
+                      <Text style={[styles.dot, { color: palette.muted }]}>·</Text>
                       <Text numberOfLines={1} style={[styles.sessionMeta, { color: palette.muted }]}>
                         {canDrive ? "Tap to edit" : "Tap to inspect"}
                       </Text>
@@ -123,14 +119,13 @@ export function ResidentPersonasSection({
                     value={resident.enabled}
                     disabled={!canDrive || mutating}
                     onValueChange={(next) => onToggleResident(resident, next)}
-                    trackColor={{ false: palette.selected, true: palette.accent }}
+                    {...switchColors(palette, resident.enabled)}
                   />
                 </Pressable>
               </View>
             );
           })}
         </Card>
-      )}
     </View>
   );
 }
@@ -141,15 +136,16 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
     paddingHorizontal: 4,
     marginTop: 6,
   },
   heading: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   activeSummary: {
     fontSize: 12,
@@ -159,7 +155,7 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   emptyText: {
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 19,
   },
   rowContainer: {
@@ -186,6 +182,7 @@ const styles = StyleSheet.create({
   },
   nameRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 6,
   },
@@ -194,25 +191,23 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     flexShrink: 1,
   },
-  statusBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  statusBadge: {  },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   detail: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
   metaRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 5,
     marginTop: 2,
   },
   sessionMeta: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: "500",
   },

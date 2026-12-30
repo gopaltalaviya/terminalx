@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@terminalx/portable/events";
 import type { HostConnection } from "../transport/connection";
+import { MEDIA_BLOCK_BYTES } from "./media-stream";
 import { HostApi, type TurnCheckpointSummary } from "./host-api";
 import {
   buildPromptMap,
@@ -12,14 +13,27 @@ import {
   isSafeWorktreeRelativePath,
   TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE,
   useChatFind,
+  useCloudMediaPreviewLoader,
   useMediaPreviewLoader,
   useSideQuestion,
   useTurnCheckpoints,
   type ChatFindController,
   type MediaPreviewLoader,
+  type MediaPreviewEntry,
   type SideQuestionController,
   type TurnCheckpointsController,
 } from "./use-transcript-tools";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+
+const mediaNative = vi.hoisted(() => ({
+  enabled: false,
+  create: vi.fn(async () => ({ id: "cloud", uri: "http://127.0.0.1:1234/cloud", fileUri: "file:///cache/cloud.mp4" })),
+  write: vi.fn(async () => {}), complete: vi.fn(async () => {}), close: vi.fn(async () => {}),
+  addListener: vi.fn((_event: string, _listener: (event: { id: string; offset: number }) => void) => ({ remove: vi.fn() })),
+}));
+vi.mock("../../modules/tx-media", () => ({ nativeMedia: () => mediaNative.enabled ? mediaNative : null }));
+beforeEach(() => { mediaNative.enabled = false; });
+vi.mock("./media-stream", async (original) => ({ ...await original<typeof import("./media-stream")>(), mediaCacheExists: vi.fn(async () => true) }));
 
 vi.mock("expo-crypto", () => {
   let n = 0;
@@ -56,7 +70,7 @@ function makeApi(
   return { api, request };
 }
 
-describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpers", () => {
+describe("PRO-631 pure transcript search, Prompt map, and path-confinement helpers", () => {
   const events: AgentEvent[] = [
     makeEvent(1, { type: "user_message", text: "Fix the auth Token bug", queued: false }),
     makeEvent(2, { type: "assistant_text", text: "Inspecting token refresh logic in auth.ts" }),
@@ -82,7 +96,7 @@ describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpe
     expect(noTools.map((h) => h.seq)).toEqual([1, 2, 5]);
   });
 
-  it("builds Prompt Map entries with status derivation and matched turn checkpoints", () => {
+  it("builds Prompt map entries with status derivation and matched turn checkpoints", () => {
     const cp: TurnCheckpointSummary = {
       seq: 1,
       number: 1,
@@ -120,6 +134,22 @@ describe("PRO-631 pure transcript search, Prompt Map, and path-confinement helpe
     expect(isSafeWorktreeRelativePath("a/../../b.png")).toBe(false);
     expect(isSafeWorktreeRelativePath("C:\\Windows\\a.png")).toBe(false);
     expect(isSafeWorktreeRelativePath("")).toBe(false);
+  });
+
+  it("omits terminalx-status blocks from search hits and side-question context", () => {
+    const withStatus: AgentEvent[] = [
+      makeEvent(1, { type: "user_message", text: "Status check", queued: false }),
+      makeEvent(2, {
+        type: "assistant_text",
+        text: "Still working on the server change.\n\n```terminalx-status\n{\"status\": \"blocked\", \"checks\": \"none\", \"summary\": \"Hidden status summary\"}\n```",
+      }),
+    ];
+    expect(buildTranscriptSearchHits(withStatus, "blocked")).toEqual([]);
+    expect(buildTranscriptSearchHits(withStatus, "server change")).toHaveLength(1);
+    const ctx = buildSideQuestionContext(withStatus, [], 400);
+    expect(ctx).toContain("Still working on the server change.");
+    expect(ctx).not.toContain("terminalx-status");
+    expect(ctx).not.toContain("Hidden status summary");
   });
 });
 
@@ -307,6 +337,9 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
         if (params?.path === "huge.png") {
           return { ok: false, refusal: { code: "too_large", message: "Image exceeds 5 MiB wire limit." } };
         }
+        if (params?.path === "missing.png") {
+          return { ok: false, refusal: { code: "not_found", message: "Media file not found." } };
+        }
         if (params?.path === "demo.mp4") {
           return { ok: true, value: { path: "demo.mp4", mediaType: "video/mp4", sizeBytes: 18 * 1024 * 1024, data: "AAAA" } };
         }
@@ -365,5 +398,215 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
       const big = await latest.load("huge.png");
       expect(big).toEqual({ status: "oversized", message: "Image exceeds 5 MiB wire limit." });
     });
+
+    // Not-found refusals preserve `code: "not_found"` so chat thumbnails can suppress dead cards.
+    await act(async () => {
+      const missing = await latest.load("missing.png");
+      expect(missing).toEqual({ status: "error", message: "Media file not found.", code: "not_found" });
+    });
+
+    // Documents and opaque chat-media tokens automatically request allowDocuments: true.
+    await act(async () => {
+      const doc = await latest.load("docs/report.pdf");
+      expect(doc.status).toBe("loaded");
+      const token = await latest.load("chat-media:t1:4:0");
+      expect(token.status).toBe("loaded");
+    });
+    expect(request).toHaveBeenCalledWith("session.mediaPreview", {
+      sessionId: "s1",
+      path: "docs/report.pdf",
+      allowDocuments: true,
+    });
+    expect(request).toHaveBeenCalledWith("session.mediaPreview", {
+      sessionId: "s1",
+      path: "chat-media:t1:4:0",
+      allowDocuments: true,
+    });
+  });
+
+  it("keeps streaming progress playable, cancels incomplete media, and reuses the completed file", async () => {
+    mediaNative.enabled = true;
+    const block = MEDIA_BLOCK_BYTES;
+    let release!: () => void;
+    let gate = new Promise<void>((resolve) => { release = resolve; });
+    const { api, request } = makeApi(async (method, params) => {
+      if (method === "sync.capabilities") return { ok: true, value: { transcriptTools: 1 } };
+      const offset = Number(params?.offset ?? 0);
+      if (offset > 0) await gate;
+      return { ok: true, value: { path: "clip.mp4", mediaType: "video/mp4", sizeBytes: block * 2,
+        data: Buffer.alloc(block).toString("base64"), offset, nextOffset: offset + block, hasMore: offset === 0 } };
+    });
+    let latest!: MediaPreviewLoader;
+    function Harness() { latest = useMediaPreviewLoader(api, "s1"); return null; }
+    await act(async () => root.render(<Harness />));
+    let pending!: Promise<MediaPreviewEntry>;
+    await act(async () => { pending = latest.load("clip.mp4"); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(latest.get("clip.mp4")).toMatchObject({ status: "loaded", downloading: true, uri: "http://127.0.0.1:1234/cloud" });
+    await act(async () => { latest.cancel?.("clip.mp4"); release(); await pending; });
+    expect(latest.get("clip.mp4").status).toBe("idle");
+    expect(mediaNative.close).toHaveBeenCalledWith("cloud", true);
+    gate = Promise.resolve();
+    await act(async () => { await latest.load("clip.mp4"); });
+    expect(latest.get("clip.mp4")).toMatchObject({ status: "loaded", downloading: false, uri: "file:///cache/cloud.mp4" });
+    const requests = request.mock.calls.length;
+    await act(async () => { await latest.load("clip.mp4"); });
+    expect(request).toHaveBeenCalledTimes(requests);
+  });
+
+  it("opens cloud media before EOF, pins its version, prioritizes a tail seek, and replays the completed cache", async () => {
+    mediaNative.enabled = true;
+    const block = MEDIA_BLOCK_BYTES;
+    const offsets: number[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      expect(method).toBe("fs.read");
+      expect(params.path).toBe("out/trailer.mp4");
+      expect(params.mediaRange).toBe(true);
+      expect(params.length).toBeLessThanOrEqual(block);
+      const offset = Number(params.offset ?? 0);
+      offsets.push(offset);
+      if (offset > 0) { expect(params.version).toBe("stable-v1"); await gate; }
+      return { path: "out/trailer.mp4", offset, size: block * 5, version: "stable-v1", mediaType: "video/mp4",
+        dataB64: Buffer.alloc(block, offset / block).toString("base64"), eof: offset + block === block * 5 };
+    });
+    const client = { call } as unknown as WorkspaceRpcClient;
+    let latest!: MediaPreviewLoader;
+    function Harness() { latest = useCloudMediaPreviewLoader(null, client); return null; }
+    await act(async () => root.render(<Harness />));
+    const completedBefore = mediaNative.complete.mock.calls.length;
+    let pending!: Promise<MediaPreviewEntry>;
+    await act(async () => { pending = latest.load("/workspace/out/trailer.mp4"); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(latest.get("/workspace/out/trailer.mp4")).toMatchObject({ status: "loaded", downloading: true, uri: "http://127.0.0.1:1234/cloud" });
+    expect(mediaNative.complete).toHaveBeenCalledTimes(completedBefore);
+    const notifyRange = mediaNative.addListener.mock.calls.at(-1)![1];
+    notifyRange({ id: "cloud", offset: block * 4 });
+    await act(async () => { release(); await pending; });
+    expect(offsets).toEqual([0, block, block * 4, block * 2, block * 3]);
+    expect(latest.get("/workspace/out/trailer.mp4")).toMatchObject({ status: "loaded", downloading: false, loadedBytes: block * 5, uri: "file:///cache/cloud.mp4" });
+    await act(async () => { await latest.load("/workspace/out/trailer.mp4"); });
+    expect(call).toHaveBeenCalledTimes(5);
+  });
+
+  it("preserves the cloud host size refusal without advertising a playable source", async () => {
+    mediaNative.enabled = true;
+    const call = vi.fn(async () => { throw Object.assign(new Error("Files over 33554432 bytes cannot be read remotely"), { code: "too_large" }); });
+    const client = { call } as unknown as WorkspaceRpcClient;
+    let latest!: MediaPreviewLoader;
+    function Harness() { latest = useCloudMediaPreviewLoader(null, client); return null; }
+    await act(async () => root.render(<Harness />));
+    const createdBefore = mediaNative.create.mock.calls.length;
+    await act(async () => { await latest.load("out/large.mp4"); });
+    expect(latest.get("out/large.mp4")).toMatchObject({ status: "oversized", message: expect.stringContaining("33554432") });
+    expect(mediaNative.create).toHaveBeenCalledTimes(createdBefore);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires a native build for cloud video instead of assembling it in JS", async () => {
+    mediaNative.enabled = false;
+    const call = vi.fn();
+    const client = { call } as unknown as WorkspaceRpcClient;
+    let latest!: MediaPreviewLoader;
+    function Harness() { latest = useCloudMediaPreviewLoader(null, client); return null; }
+    await act(async () => root.render(<Harness />));
+    await act(async () => { await latest.load("out/clip.mp4"); });
+    expect(latest.get("out/clip.mp4")).toMatchObject({ status: "error", message: expect.stringContaining("updated TerminalX app build") });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("streams images, videos, and documents for cloud workspaces via useCloudMediaPreviewLoader", async () => {
+    mediaNative.enabled = true;
+    const call = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === "fs.read" && params.path === "out/demo.mp4") {
+        return {
+          path: "out/demo.mp4",
+          size: 3,
+          version: "v1",
+          offset: 0,
+          eof: true,
+          binary: true,
+          mediaType: "video/mp4",
+          dataB64: "QUJD",
+        };
+      }
+      if (method === "fs.read" && params.path === "docs/summary.md") {
+        return {
+          path: "docs/summary.md",
+          size: 5,
+          version: "v1",
+          offset: 0,
+          eof: true,
+          binary: false,
+          text: "# Hi!",
+        };
+      }
+      throw Object.assign(new Error("Not found"), { code: "not_found" });
+    });
+    const client = { call } as unknown as WorkspaceRpcClient;
+    const session = {
+      client,
+      subscribe: () => () => {},
+      getSnapshot: () => ({ connection: { state: "connected" }, capabilities: { hasFiles: true } }),
+    };
+
+    let latest!: MediaPreviewLoader;
+    function Harness() {
+      latest = useCloudMediaPreviewLoader(session, client);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(latest.supported).toBe(true);
+
+    await act(async () => {
+      const bad = await latest.load("../secret.png");
+      expect(bad.status).toBe("forbidden");
+      const video = await latest.load("out/demo.mp4");
+      expect(video).toMatchObject({
+        status: "loaded",
+        path: "out/demo.mp4",
+        mediaType: "video/mp4",
+        sizeBytes: 3,
+        uri: "file:///cache/cloud.mp4",
+        downloading: false,
+      });
+      const doc = await latest.load("docs/summary.md");
+      expect(doc).toEqual({
+        status: "loaded",
+        path: "docs/summary.md",
+        mediaType: "text/markdown",
+        sizeBytes: 5,
+        uri: `data:text/markdown;base64,${Buffer.from("# Hi!", "utf8").toString("base64")}`,
+      });
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+
+  it("requests streaming mode for a cloud video above the editor limit and cancels without fetching the rest", async () => {
+    mediaNative.enabled = true;
+    const block = MEDIA_BLOCK_BYTES;
+    const size = 64 * 1024 * 1024;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const call = vi.fn(async (_method: string, params: Record<string, unknown>) => {
+      expect(params.mediaRange).toBe(true);
+      expect(params.length).toBeLessThanOrEqual(block);
+      const offset = Number(params.offset ?? 0);
+      if (offset > 0) await gate;
+      return { offset, size, version: "large-v1", mediaType: "video/mp4", dataB64: Buffer.alloc(block).toString("base64") };
+    });
+    let latest!: MediaPreviewLoader;
+    const client = { call } as unknown as WorkspaceRpcClient;
+    function Harness() { latest = useCloudMediaPreviewLoader(null, client); return null; }
+    await act(async () => root.render(<Harness />));
+    let pending!: Promise<MediaPreviewEntry>;
+    await act(async () => { pending = latest.load("long.mp4"); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(latest.get("long.mp4")).toMatchObject({ status: "loaded", downloading: true, sizeBytes: size });
+    await act(async () => { latest.cancel?.("long.mp4"); release(); await pending; });
+    expect(latest.get("long.mp4").status).toBe("idle");
+    expect(call).toHaveBeenCalledTimes(2);
   });
 });

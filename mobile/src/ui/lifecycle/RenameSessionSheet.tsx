@@ -48,7 +48,7 @@ export function RenameSessionSheet({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.overlay}>
         <Pressable
           testID="rename-session-backdrop"
@@ -71,7 +71,7 @@ export function RenameSessionSheet({
             <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
               Rename session
             </Text>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Close"
               onPress={onClose}
@@ -128,8 +128,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#00000080",
   },
   sheet: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,

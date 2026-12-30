@@ -1,9 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
-import type { AttachmentInput, QueuedMessage } from "@mobile/data/host-api";
+import type { AttachmentInput, QueuedMessage, UploadedAttachmentRef } from "@mobile/data/host-api";
 import type { ConversationItem } from "@mobile/ui/conversation-items";
-import { textChunks } from "@mobile/ui/markdown-blocks";
 
 const STORAGE_PREFIX = "terminalx.pendingQueuedSends.v1.";
 /** Maximum total base64 bytes kept in AsyncStorage per persisted outbox entry. */
@@ -16,6 +15,8 @@ export interface PendingQueuedSend {
   id: string;
   text: string;
   inputs: AttachmentInput[];
+  /** Finalized resumable upload references (`resumableUploads: 1`) preserved across reconnect resends. */
+  uploadedRefs?: UploadedAttachmentRef[];
   createdAt: number;
 }
 
@@ -44,7 +45,18 @@ function parseStored(raw: string | null, now: number): PendingQueuedSend[] {
       const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : now;
       if (now - createdAt > MAX_ENTRY_AGE_MS) continue;
       const inputs = Array.isArray(obj.inputs) ? (obj.inputs as AttachmentInput[]) : [];
-      out.push({ id: obj.id, text: obj.text, inputs, createdAt });
+      const uploadedRefs = Array.isArray(obj.uploadedRefs)
+        ? (obj.uploadedRefs as UploadedAttachmentRef[]).filter(
+            (ref) => ref && typeof ref === "object" && typeof ref.uploadId === "string" && ref.uploadId.length > 0,
+          )
+        : undefined;
+      out.push({
+        id: obj.id,
+        text: obj.text,
+        inputs,
+        ...(uploadedRefs?.length ? { uploadedRefs } : {}),
+        createdAt,
+      });
     }
     return out;
   } catch {
@@ -115,26 +127,20 @@ export function pendingSendRows(
   if (!pending.length || connected) return [];
   const serverTexts = new Set(serverQueue.map((item) => item.text.trim()));
   const visible = pending.filter((item) => !serverTexts.has(item.text.trim()));
-  return visible.flatMap<ConversationItem>((item) => {
-    const chunks = textChunks(item.text || "Attachment");
-    return chunks.map((chunk, index) => {
-      const key = `pending-send:${item.id}:${index}`;
-      return {
+  return visible.map<ConversationItem>((item) => {
+    const key = `pending-send:${item.id}:0`;
+    return {
+      key,
+      kind: "turn",
+      row: {
         key,
-        kind: "turn",
-        row: {
-          key,
-          kind: "prompt",
-          text: chunk,
-          startsTurn: index === 0,
-          delivery: index === chunks.length - 1 ? "queued" : undefined,
-          note:
-            index === chunks.length - 1
-              ? "Saved on this device. Will resend automatically when reconnected."
-              : undefined,
-        },
-      };
-    });
+        kind: "prompt",
+        text: item.text || "Attachment",
+        startsTurn: true,
+        delivery: "queued",
+        note: "Saved on this device. Will resend automatically when reconnected.",
+      },
+    };
   });
 }
 

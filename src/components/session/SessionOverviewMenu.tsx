@@ -310,7 +310,7 @@ export function extractOverviewSubagents(
     byKey.set(key, {
       id: worker.id || key,
       name: worker.name,
-      label: `Swarm Worker (${worker.name})`,
+      label: `Team agent (${worker.name})`,
       state: worker.state,
       sessionId: worker.sessionId,
       tabId: worker.tabId,
@@ -520,7 +520,7 @@ function OverviewSection({
         </span>
         <span
           data-testid={`overview-section-count-${sectionKey}`}
-          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-[10px] bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
@@ -754,7 +754,9 @@ export function SessionOverviewMenu({
   }, [open, prefs.panelOpen, calmHeader]);
   const optimistic = isOptimisticSessionId(session.id);
   const effectiveTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id ?? "";
-  const log = useTabLogEvents(logSessionId ?? session.id, effectiveTabId);
+  // Skip subscribing to the active tab's event log while the overview popover is closed
+  // so session switches and committed events do not trigger hidden overview scans.
+  const log = useTabLogEvents(open ? (logSessionId ?? session.id) : "", open ? effectiveTabId : "");
   const terminals = useTerminals();
   const { swarmId: activeSwarmId } = useActiveSwarmSelection();
   const swarmEligible = local && !cloud && !optimistic;
@@ -904,8 +906,11 @@ export function SessionOverviewMenu({
             return;
           }
           const remoteSessionId = logSessionId ?? session.id;
-          // Only a swarm of this session: the workspace's other sessions have their own.
-          const [matched] = await cloudClient.listSwarms({ sessionId: remoteSessionId }).catch(() => []);
+          let swarms = await cloudClient.listSwarms({ sessionId: remoteSessionId }).catch(() => []);
+          if (!swarms.length) {
+            swarms = await cloudClient.listSwarms().catch(() => []);
+          }
+          const matched = swarms[0];
           if (!matched || cancelled) {
             if (!cancelled) setSwarmSnapshot(null);
             return;
@@ -931,36 +936,42 @@ export function SessionOverviewMenu({
   const subagents = useMemo(
     () =>
       subagentsProp ??
-      extractOverviewSubagents(
-        Array.isArray(swarmSnapshot?.workers) ? swarmSnapshot.workers : [],
-        run,
-        log.events,
-      ),
-    [subagentsProp, swarmSnapshot?.workers, run, log.events],
+      (open
+        ? extractOverviewSubagents(
+            Array.isArray(swarmSnapshot?.workers) ? swarmSnapshot.workers : [],
+            run,
+            log.events,
+          )
+        : []),
+    [open, subagentsProp, swarmSnapshot?.workers, run, log.events],
   );
 
   const backgroundTasks = useMemo(
     () =>
       backgroundTasksProp ??
-      extractOverviewBackgroundTasks(session, terminals.panes, cloudTerminals, log.events),
-    [backgroundTasksProp, session, terminals.panes, cloudTerminals, log.events],
+      (open
+        ? extractOverviewBackgroundTasks(session, terminals.panes, cloudTerminals, log.events)
+        : []),
+    [open, backgroundTasksProp, session, terminals.panes, cloudTerminals, log.events],
   );
 
   const goals = useMemo(
-    () => goalsProp ?? extractOverviewGoals(log.events, swarmSnapshot, run),
-    [goalsProp, log.events, swarmSnapshot, run],
+    () => goalsProp ?? (open ? extractOverviewGoals(log.events, swarmSnapshot, run) : []),
+    [open, goalsProp, log.events, swarmSnapshot, run],
   );
 
   const artifacts = useMemo<readonly OverviewArtifact[]>(
     () =>
       artifactsProp ??
-      (Array.isArray(localArtifacts) ? localArtifacts : []).map((item) => ({
-        slug: item.slug,
-        title: item.title,
-        kind: item.kind,
-        version: item.latestVersion,
-      })),
-    [artifactsProp, localArtifacts],
+      (open
+        ? (Array.isArray(localArtifacts) ? localArtifacts : []).map((item) => ({
+            slug: item.slug,
+            title: item.title,
+            kind: item.kind,
+            version: item.latestVersion,
+          }))
+        : []),
+    [open, artifactsProp, localArtifacts],
   );
 
   const modifiedFiles = modifiedFilesProp ?? liveModifiedFiles;
@@ -975,8 +986,8 @@ export function SessionOverviewMenu({
   }, [modifiedFiles]);
 
   const uploads = useMemo(
-    () => uploadsProp ?? extractOverviewUploads(log.events),
-    [uploadsProp, log.events],
+    () => uploadsProp ?? (open ? extractOverviewUploads(log.events) : []),
+    [open, uploadsProp, log.events],
   );
 
   const closeMenu = useCallback(() => setOpen(false), [setOpen]);
@@ -1215,7 +1226,7 @@ export function SessionOverviewMenu({
 
   const pluginItems = useMemo(() => {
     const items: { id: PanelTab; label: string; icon: typeof Network; testId: string }[] = [
-      { id: "swarm", label: "Swarm", icon: Network, testId: "overview-plugin-swarm" },
+      { id: "swarm", label: "Team", icon: Network, testId: "overview-plugin-swarm" },
     ];
     if (isGit) {
       items.push({ id: "branch", label: "Checks & PR", icon: GitPullRequest, testId: "overview-plugin-branch" });
@@ -1227,7 +1238,7 @@ export function SessionOverviewMenu({
       items.push({ id: "artifacts", label: "Artifacts", icon: Sparkles, testId: "overview-plugin-artifacts" });
     }
     if (hasComputer) {
-      items.push({ id: "computer", label: cloud ? "Desktop & Browser" : "Computer", icon: Monitor, testId: "overview-plugin-computer" });
+      items.push({ id: "computer", label: cloud ? "Desktop and browser" : "Computer", icon: Monitor, testId: "overview-plugin-computer" });
     }
     if (hasPorts) {
       items.push({ id: "ports", label: "Ports", icon: Plug, testId: "overview-plugin-ports" });
@@ -1274,7 +1285,7 @@ export function SessionOverviewMenu({
             aria-label="Session overview"
             aria-expanded={open}
             className={cn(
-              "rounded-full transition-colors",
+              "rounded-[9px] transition-colors",
               open
                 ? "bg-veil-strong text-foreground ring-1 ring-hairline-strong"
                 : calmHeader
@@ -1467,7 +1478,7 @@ export function SessionOverviewMenu({
           {pullRequests.length > 0 && (
             <OverviewSection
               sectionKey="prs"
-              label="Pull Requests"
+              label="Pull requests"
               count={pullRequests.length}
               expanded={expanded.prs}
               onToggle={() => toggleSection("prs")}
@@ -1566,7 +1577,7 @@ export function SessionOverviewMenu({
           {backgroundTasks.length > 0 && (
             <OverviewSection
               sectionKey="tasks"
-              label="Background Tasks"
+              label="Background tasks"
               count={backgroundTasks.length}
               expanded={expanded.tasks}
               onToggle={() => toggleSection("tasks")}
@@ -1671,7 +1682,7 @@ export function SessionOverviewMenu({
           {modifiedFiles.length > 0 && (
             <OverviewSection
               sectionKey="modifiedFiles"
-              label="Modified Files"
+              label="Modified files"
               count={modifiedFiles.length}
               expanded={expanded.modifiedFiles}
               onToggle={() => toggleSection("modifiedFiles")}

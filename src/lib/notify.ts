@@ -419,29 +419,35 @@ export async function notifyMention(actorName: string, workspaceName: string, au
  * tell: on desktop it always answers "granted". The app's own command reads
  * the system setting; until it answers "denied" nothing is said.
  */
-let blocked = false;
-async function notificationsBlocked(): Promise<boolean> {
+let missing: "denied" | "ask" | null = null;
+async function notificationsMissing(): Promise<"denied" | "ask" | null> {
   try {
-    blocked = (await invoke<string>("notification_permission")) === "denied";
+    const answer = await invoke<string>("notification_permission");
+    missing = answer === "denied" || answer === "ask" ? answer : null;
   } catch {
-    blocked = false;
+    missing = null;
   }
-  return blocked;
+  return missing;
 }
 
-/** A session needs the reader: if macOS blocks the banner, the card says so and names it. Main window, macOS only. */
+/**
+ * A session needs the reader: if macOS blocks the banner, the card says so and names it. If macOS has not been asked
+ * yet, it asks now, for the first banner, and the card says why. Main window, macOS only.
+ */
 function noteNeedsReader(sessionId: string, sessionTitle: string) {
   if (!desktopNotificationsEnabled() || !isMac || appWindow() !== "main" || notificationsOffHidden()) return;
-  void notificationsBlocked().then((off) => {
-    if (off && !notificationsOffHidden()) showNotificationsOff({ sessionId, sessionTitle });
+  void notificationsMissing().then((why) => {
+    if (why && !notificationsOffHidden()) showNotificationsOff({ sessionId, sessionTitle, ...(why === "ask" ? { asking: true } : {}) });
   });
 }
 
 /** Back in the app, perhaps from System Settings: allowed now, the card goes. */
 function recheckNotifications() {
-  if (!blocked || appWindow() !== "main") return;
-  void notificationsBlocked().then((off) => {
-    if (!off) clearNotificationsOff();
+  if (!missing || appWindow() !== "main") return;
+  const before = missing;
+  void notificationsMissing().then((why) => {
+    // Asked and refused is an answer too: the card does not go on about it.
+    if (!why || (before === "ask" && why === "denied")) clearNotificationsOff();
   });
 }
 
@@ -662,9 +668,71 @@ export function noteAutomationFailure(name: string, run: AutomationRun) {
   expireNotice(id);
 }
 
+/**
+ * An automation on a paired machine failed. `run` is missing for one that
+ * failed while this computer was away: what is known then is that it did.
+ */
+export function noteMachineAutomationFailure(name: string, run: AutomationRun | null, machineName: string) {
+  noteAutomationFailure(`${name} on ${machineName}`, run ?? ({ runNumber: 0, error: `Its last run on ${machineName} did not finish. Open Automations to see why.` } as AutomationRun));
+}
+
+/**
+ * An Autopilot run on a paired machine came to rest: it waits for a person,
+ * or its pull request was merged. Nobody sits in front of that machine, so a
+ * merge is news here, unlike one on this computer.
+ */
+export function noteMachinePipeline(pipeline: IssuePipeline, previous: IssuePipeline | undefined, machineName: string) {
+  const subject = pipeline.issue?.title ?? pipeline.branch;
+  if (pipeline.state !== "merged") {
+    notePipelineState({ ...pipeline, note: `${pipeline.note ?? subject} (${machineName})` }, previous);
+    return;
+  }
+  if (previous?.state === "merged") return;
+  readySeen.delete(pipeline.id);
+  raisePipelineNotice(pipeline, "done", `${pipeline.issue?.identifier ?? pipeline.branch} was merged`, `${subject} (${machineName})`);
+}
+
 /** Ready to merge as last said, or as first seen: pipeline id → what a person would merge. */
 const readySeen = new Map<string, string>();
 const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeline.reviewCommit ?? "";
+/** Last `needsYou` note already seen before an answered turn moved the pipeline to `working`. */
+const needsYouNoteSeen = new Map<string, string>();
+
+function sameStopValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, index) => sameStopValue(item, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+  const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && sameStopValue(left[key], right[key]));
+}
+
+/**
+ * When a person asks a follow-up question in a session whose pipeline is already
+ * stopped on `needsYou`, the engine temporarily marks it `working` with
+ * `answered` holding the prior stop and puts the exact same stop and note back
+ * if the turn settles nothing. If the note changed (for example `message_held`
+ * adding a terminal action note), it is new news and still notifies.
+ */
+function restoredSameStop(pipeline: IssuePipeline, previous?: IssuePipeline): boolean {
+  if (pipeline.state !== "needsYou" || previous?.state !== "working") return false;
+  if (!previous.answered || !pipeline.reason) return false;
+  if (!sameStopValue(previous.answered, pipeline.reason)) return false;
+  const nextNote = (pipeline.note ?? "").trim();
+  const seenNote = needsYouNoteSeen.get(pipeline.id);
+  if (seenNote !== undefined) return seenNote === nextNote;
+  const priorNeedsYou = pipeline.events?.filter((event) => event.kind === "needsYou") ?? [];
+  if (priorNeedsYou.length >= 2) {
+    return priorNeedsYou[priorNeedsYou.length - 2].message.trim() === nextNote;
+  }
+  return false;
+}
 
 /**
  * An issue pipeline's state changed from `previous`, and it now waits for a
@@ -676,7 +744,14 @@ const readyFor = (pipeline: IssuePipeline) => pipeline.verdict?.commit ?? pipeli
  */
 export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipeline) {
   if (previous?.state === "readyToMerge") readySeen.set(previous.id, readyFor(previous));
-  if (!needsPerson(pipeline)) return;
+  if (previous?.state === "needsYou") needsYouNoteSeen.set(previous.id, (previous.note ?? "").trim());
+  if (!needsPerson(pipeline)) {
+    if (!pipeline.answered) needsYouNoteSeen.delete(pipeline.id);
+    return;
+  }
+  if (restoredSameStop(pipeline, previous)) return;
+  if (pipeline.state === "needsYou") needsYouNoteSeen.set(pipeline.id, (pipeline.note ?? "").trim());
+  else needsYouNoteSeen.delete(pipeline.id);
   const ready = pipeline.state === "readyToMerge";
   // Stopped since: ready again is news again, whatever the commit.
   if (!ready) readySeen.delete(pipeline.id);
@@ -685,9 +760,10 @@ export function notePipelineState(pipeline: IssuePipeline, previous?: IssuePipel
     readySeen.set(pipeline.id, readyFor(pipeline));
     if (!getPrefs().readyToMergeNotifications) return;
   }
-  const kind: NoticeKind = "waiting";
-  const title = `${(pipeline.issue?.identifier ?? pipeline.branch)} ${ready ? "is ready to merge" : "needs you"}`;
-  const body = pipeline.note ?? (pipeline.issue?.title ?? pipeline.branch);
+  raisePipelineNotice(pipeline, "waiting", `${(pipeline.issue?.identifier ?? pipeline.branch)} ${ready ? "is ready to merge" : "needs you"}`, pipeline.note ?? (pipeline.issue?.title ?? pipeline.branch));
+}
+
+function raisePipelineNotice(pipeline: IssuePipeline, kind: AttentionKind, title: string, body: string) {
   const { sessionId, tabId } = pipeline.author;
   if (!looking()) {
     if (!sendsBanner()) return;

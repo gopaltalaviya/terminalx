@@ -146,6 +146,26 @@ describe("the session list", () => {
     expect(one(session("q", { kind: "quick", project: QUICK_CHATS, branch: "main" })).branch).toBeNull();
   });
 
+  it("matches desktop conversationTitle: prefers the single tab title over a stale session title and never substitutes branch", () => {
+    const singleTabRenamed = one(session("s1", {
+      title: "New session",
+      branch: "raccoon/fix-bot-permissions",
+      tabs: [{ id: "t1", harness: "claude", status: "idle", title: "Fix bot permissions" }],
+    }));
+    expect(singleTabRenamed.title).toBe("Fix bot permissions");
+    expect(singleTabRenamed.branch).toBe("raccoon/fix-bot-permissions");
+
+    const multiTab = one(session("s2", {
+      title: "Design review",
+      branch: "raccoon/design-review",
+      tabs: [
+        { id: "t1", harness: "claude", status: "idle", title: "Child tab A" },
+        { id: "t2", harness: "codex", status: "idle", title: "Child tab B" },
+      ],
+    }));
+    expect(multiTab.title).toBe("Design review");
+  });
+
   it("names a row as the computer's project list does: by branch, else by title", () => {
     const named = (fields: Partial<SessionSummary>) => { const row = one(session("s", { title: "Fix the login", ...fields })); return [row.name, row.branched]; };
     expect(named({ branch: "dc/design-tweaks" })).toEqual(["dc/design-tweaks", true]);
@@ -428,7 +448,7 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     ]);
   });
 
-  it("classifies, counts, and groups sessions by live runtime status (Needs attention → Running → Unread → Idle)", () => {
+  it("classifies, counts, and groups sessions by live runtime status (Needs you → Running → Unread → Idle)", () => {
     const liveRows = chatRows([
       session("s-wait", { tabs: [{ id: "t1", harness: "claude", status: "waiting" }] }),
       session("s-run", { tabs: [{ id: "t2", harness: "codex", status: "in_progress" }] }),
@@ -445,7 +465,7 @@ describe("archived and manual workflow status filtering & grouping (PRO-629)", (
     expect(liveStatusCounts(liveRows)).toEqual({ needs_attention: 1, running: 1, unread: 1, idle: 1 });
     const sections = liveStatusSections(liveRows);
     expect(sections.map((s) => [s.key, s.title, liveStatusFromSectionKey(s.key), s.data.map((r) => r.key)])).toEqual([
-      ["live-status:needs_attention", "Needs attention", "needs_attention", ["s-wait"]],
+      ["live-status:needs_attention", "Needs you", "needs_attention", ["s-wait"]],
       ["live-status:running", "Running", "running", ["s-run"]],
       ["live-status:unread", "Unread", "unread", ["s-unread"]],
       ["live-status:idle", "Idle", "idle", ["s-idle"]],

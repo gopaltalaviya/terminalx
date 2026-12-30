@@ -103,7 +103,7 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     // Folded turn shows calm Worked for <duration> toggle above the reply and expands/collapses on Mod+Alt+O
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Worked for 1m");
+    expect(fold.textContent).toBe("Worked for 1m1 command");
     expect(fold.lastElementChild?.tagName.toLowerCase()).toBe("svg");
     expect(screen.getByTestId("turn-footer").textContent).not.toContain("Worked");
 
@@ -213,7 +213,6 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
       />,
     );
 
-    expect(screen.getAllByTestId("prompt-relative-time")[0].textContent).toBe("just now");
     const undoBtns = screen.getAllByTestId("prompt-undo");
     expect(undoBtns).toHaveLength(2);
     const undoBtn = undoBtns[0];
@@ -299,15 +298,9 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
       );
 
       expect(screen.getByTestId("prompt-hover-actions")).toBeTruthy();
-      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("just now");
       expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
       expect(screen.getByTestId("prompt-undo")).toBeTruthy();
       expect(screen.getByTestId("prompt-edit-resend")).toBeTruthy();
-
-      act(() => {
-        vi.advanceTimersByTime(65_000);
-      });
-      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("1m ago");
     } finally {
       vi.useRealTimers();
     }

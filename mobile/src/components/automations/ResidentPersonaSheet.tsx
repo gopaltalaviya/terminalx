@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bot, Lock, X } from "lucide-react-native";
 import type {
   ResidentPersonaView,
@@ -23,6 +24,7 @@ import { Notice } from "@mobile/ui/Notice";
 import { Button } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import { summarizeResident, toneColors } from "./automation-format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 export interface ResidentPersonaSheetProps {
   resident: ResidentPersonaView | null;
@@ -40,6 +42,7 @@ export function ResidentPersonaSheet({
   onSave,
 }: ResidentPersonaSheetProps) {
   const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [model, setModel] = useState("");
@@ -120,6 +123,7 @@ export function ResidentPersonaSheet({
     <Modal
       visible={Boolean(resident)}
       transparent
+      statusBarTranslucent
       animationType="slide"
       onRequestClose={onClose}
     >
@@ -127,6 +131,12 @@ export function ResidentPersonaSheet({
         behavior={keyboardAvoidingBehavior()}
         style={styles.backdrop}
       >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close persona editor"
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
         <View
           testID="resident-edit-sheet"
           style={[
@@ -139,20 +149,16 @@ export function ResidentPersonaSheet({
               <View
                 style={[
                   styles.iconBadge,
-                  {
-                    backgroundColor: toneColors(palette, "accent").bg,
-                    borderColor: toneColors(palette, "accent").border,
-                  },
                 ]}
               >
                 <Bot size={18} color={palette.accent} />
               </View>
               <View style={styles.flex}>
                 <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>
-                  Edit Resident Persona
+                  Edit resident persona
                 </Text>
                 <View style={styles.subtitleRow}>
-                  <View style={[styles.statusPill, { backgroundColor: statusColors.bg }]}>
+                  <View style={[styles.statusPill]}>
                     <Text style={[styles.statusPillText, { color: statusColors.fg }]}>
                       {summary.statusLabel}
                     </Text>
@@ -164,7 +170,7 @@ export function ResidentPersonaSheet({
               </View>
             </View>
 
-            <Pressable
+            <Pressable hitSlop={5}
               testID="resident-sheet-close"
               accessibilityRole="button"
               accessibilityLabel="Close persona editor"
@@ -195,7 +201,7 @@ export function ResidentPersonaSheet({
                 value={name}
                 onChangeText={setName}
                 editable={canDrive}
-                placeholder="Release Shepherd"
+                placeholder="Release shepherd"
                 placeholderTextColor={palette.faint}
                 style={[
                   styles.input,
@@ -250,7 +256,7 @@ export function ResidentPersonaSheet({
                   value={enabled}
                   disabled={!canDrive}
                   onValueChange={setEnabled}
-                  trackColor={{ false: palette.selected, true: palette.accent }}
+                  {...switchColors(palette, enabled)}
                 />
               </View>
 
@@ -262,7 +268,7 @@ export function ResidentPersonaSheet({
                   value={heartbeatEnabled}
                   disabled={!canDrive}
                   onValueChange={setHeartbeatEnabled}
-                  trackColor={{ false: palette.selected, true: palette.accent }}
+                  {...switchColors(palette, heartbeatEnabled)}
                 />
               </View>
 
@@ -302,7 +308,7 @@ export function ResidentPersonaSheet({
             {resident.habits.length > 0 ? (
               <View style={styles.field}>
                 <Text style={[styles.label, { color: palette.muted }]}>
-                  Configured Habits ({resident.habits.length})
+                  Configured habits ({resident.habits.length})
                 </Text>
                 <View style={[styles.group, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                   {resident.habits.map((habit, index) => (
@@ -329,7 +335,7 @@ export function ResidentPersonaSheet({
             ) : null}
           </ScrollView>
 
-          <View style={[styles.footer, { borderTopColor: palette.border }]}>
+          <View style={[styles.footer, { borderTopColor: palette.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
             <Button
               label="Cancel"
               kind="secondary"
@@ -339,7 +345,7 @@ export function ResidentPersonaSheet({
             {canDrive ? (
               <Button
                 testID="resident-save-button"
-                label={saving ? "Saving…" : "Save Persona"}
+                label={saving ? "Saving…" : "Save persona"}
                 disabled={saving || mutating}
                 style={styles.flex}
                 onPress={() => void handleSave()}
@@ -360,8 +366,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "88%",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -381,17 +387,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  iconBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+  iconBadge: { width: 36,
     alignItems: "center",
-    justifyContent: "center",
-  },
+    justifyContent: "center" },
   title: {
     fontSize: 16,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   subtitleRow: {
     flexDirection: "row",
@@ -399,13 +400,9 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 2,
   },
-  statusPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  statusPill: {  },
   statusPillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   subtitle: {
@@ -468,7 +465,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   rowLabel: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
     flexShrink: 1,
   },
@@ -479,7 +476,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     textAlign: "right",
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   habitRow: {
@@ -490,7 +487,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   habitName: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   habitMeta: {

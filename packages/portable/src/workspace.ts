@@ -92,7 +92,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -112,8 +112,16 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * `machine/9` (PRO-487): `machine.setListen`, choosing where the machine
  * listens and whether it answers public callers. `machine.describe` says
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
+ * `machine/10` (#2149): `machine.setKeepUpToDate`, whether a server installs
+ * newer versions by itself.
+ * `machine/11`: `machine.phoneCode`, `machine.phoneStatus`,
+ * `machine.phoneAllow` and `machine.phoneDecline`, pairing a phone with the
+ * machine from its page; `machine.phones` and `machine.phoneRemove`, who was
+ * let in and putting one out. A person's step: the desktop refuses these from
+ * this client and sends them natively, after its own question.
+ * `automations/1`: the machine's own automations, read and changed from here.
  */
-export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9"] as const;
+export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9", "machine/10", "machine/11", "automations/1"] as const;
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
 
 /**
@@ -141,6 +149,22 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.prepareContinuation": "machine/8",
   "session.checkFailures": "machine/8",
   "machine.setListen": "machine/9",
+  "machine.setKeepUpToDate": "machine/10",
+  "machine.phoneCode": "machine/11",
+  "machine.phoneStatus": "machine/11",
+  "machine.phoneAllow": "machine/11",
+  "machine.phoneDecline": "machine/11",
+  "machine.phones": "machine/11",
+  "machine.phoneRemove": "machine/11",
+  "automations.list": "automations/1",
+  "automations.runs": "automations/1",
+  "automations.readiness": "automations/1",
+  "automations.save": "automations/1",
+  "automations.setEnabled": "automations/1",
+  "automations.delete": "automations/1",
+  "automations.runNow": "automations/1",
+  "automations.saveAutopilot": "automations/1",
+  "automations.leaveTrial": "automations/1",
   "pipeline.list": "pipeline/1",
   "pipeline.act": "pipeline/1",
   "pipeline.resolveConflicts": "pipeline/1",
@@ -160,6 +184,8 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.dismissFastModeNotice": "session/5",
   "session.answerTerminalPrompt": "session/6",
   "session.setUnread": "session/6",
+  "session.linkIssue": "session/7",
+  "session.unlinkIssue": "session/7",
   "session.askSideQuestion": "ai-assist/1",
   "session.cancelSideQuestion": "ai-assist/1",
   "session.aiEdit": "ai-assist/1",
@@ -274,6 +300,8 @@ export const MUTATING_METHODS = new Set([
   "session.setFastMode",
   "session.dismissFastModeNotice",
   "session.update",
+  "session.linkIssue",
+  "session.unlinkIssue",
   "session.addTab",
   "session.delete",
   "session.toTerminal",
@@ -326,6 +354,12 @@ export const MUTATING_METHODS = new Set([
   "swarm.setSticky",
   "semanticReview.postComment",
   "verifyPr.run",
+  "automations.save",
+  "automations.setEnabled",
+  "automations.delete",
+  "automations.runNow",
+  "automations.saveAutopilot",
+  "automations.leaveTrial",
   "verifyPr.cancel",
   "automations.pendingReviews.approve",
   "automations.pendingReviews.reject",
@@ -427,7 +461,18 @@ export interface MachineUpdateStatus {
   /** Versions on disk, newest first (at most three). */
   kept: string[];
   progress: MachineUpdateProgress;
+  /** Whether it installs newer versions by itself; null from a runtime that does not say. */
+  auto: MachineAutoUpdate | null;
+  /** Why the newer version is not there yet; null when there is nothing to say. */
+  waits: MachineUpdateWait | null;
+  /** Work a server that updates itself also waits for, beside `blockers`. */
+  atWork: MachineUpdateBlocker[];
 }
+
+export type MachineAutoUpdate = "on" | "off" | "neverAsked";
+export type MachineUpdateWait = "work" | "failed" | "off" | "unreachable" | "foreign";
+const AUTO_UPDATES: readonly unknown[] = ["on", "off", "neverAsked"] satisfies MachineAutoUpdate[];
+const UPDATE_WAITS: readonly unknown[] = ["work", "failed", "off", "unreachable", "foreign"] satisfies MachineUpdateWait[];
 
 /** `machine.update`'s params. */
 export interface MachineUpdateRequest {
@@ -457,6 +502,9 @@ export function machineUpdateStatus(value: unknown): MachineUpdateStatus | null 
     otherComputers: list<MachineUpdateOtherComputer>(raw.otherComputers, (item) => typeof item.id === "string" && typeof item.label === "string"),
     kept: Array.isArray(raw.kept) ? raw.kept.filter((entry): entry is string => typeof entry === "string") : [],
     progress,
+    auto: AUTO_UPDATES.includes(raw.auto) ? (raw.auto as MachineAutoUpdate) : null,
+    waits: UPDATE_WAITS.includes(raw.waits) ? (raw.waits as MachineUpdateWait) : null,
+    atWork: list<MachineUpdateBlocker>(raw.atWork, (item) => typeof item.id === "string" && typeof item.title === "string"),
   };
 }
 
@@ -1423,9 +1471,15 @@ export interface SessionSubscribeOptions {
   onCursor?(cursor: string | undefined): void;
   onStatus?(change: AgentTabStatusChange): void;
   /**
-   * The runtime's replay was handed to `onEvent`: everything its history
-   * holds after the cursor is here now. Again after each resume (a
-   * reconnect, a new runtime generation).
+   * Optional batch handler for replay pages (`session.subscribe` responses).
+   * When set, each replay page is delivered in one array instead of calling
+   * `onEvent` once per event, avoiding per-event store copies and renders.
+   */
+  onEvents?(events: unknown[]): void;
+  /**
+   * The runtime's replay was handed to `onEvent` (or `onEvents`): everything
+   * its history holds after the cursor is here now. Again after each resume
+   * (a reconnect, a new runtime generation).
    */
   onReplayed?(): void;
   /**
@@ -1605,8 +1659,12 @@ class PtyInput {
 }
 
 const RESEND_WAIT_MS = 15_000;
-/** Page budget for `session.subscribe` replay (stays well under the 4 MB base64 wire frame limit). */
-const SESSION_REPLAY_MAX_BYTES = 1_500_000;
+/**
+ * Page budget for `session.subscribe` replay. The hosted relay enforces a 1 MiB
+ * WebSocket frame limit; E2EE sealing (+82 B) and base64 expansion (~4/3) turn
+ * 512 KiB of JSON into ~683 KiB on the wire, leaving comfortable headroom.
+ */
+export const SESSION_REPLAY_MAX_BYTES = 512 * 1024;
 /** Older runtimes that ignore `maxBytes` drop the socket on oversized replays; stop looping after 2 drops. */
 const SESSION_OVERSIZED_DROP_LIMIT = 2;
 
@@ -2042,17 +2100,21 @@ export class WorkspaceRpcClient {
       cursor = next;
       options.onCursor?.(next);
     };
+    const deliverReplay = (result: Record<string, unknown>) => {
+      const entries = (result.events as { cursor: string; event: unknown }[] | undefined) ?? [];
+      if (entries.length) {
+        if (options.onEvents) options.onEvents(entries.map((entry) => entry.event));
+        else for (const entry of entries) onEvent(entry.event);
+      }
+      if (typeof result.cursor === "string") moved(result.cursor);
+    };
     return this.subscribe({
       method: "session.subscribe",
       params: { sessionId, tabId, maxBytes: SESSION_REPLAY_MAX_BYTES },
       resumeParams: () => (cursor ? { sinceCursor: cursor } : {}),
-      onPage: (result) => {
-        for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
-        if (typeof result.cursor === "string") moved(result.cursor);
-      },
+      onPage: deliverReplay,
       onReplay: (result) => {
-        for (const entry of (result.events as { cursor: string; event: unknown }[] | undefined) ?? []) onEvent(entry.event);
-        if (typeof result.cursor === "string") moved(result.cursor);
+        deliverReplay(result);
         options.onReplayed?.();
       },
       listener: (notification) => {
@@ -2385,6 +2447,20 @@ export class WorkspaceRpcClient {
     if (patch.manualStatus !== undefined) this.assertCapability("session-status/1", "session.update");
     const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
     const result = await this.mutate<{ session: RuntimeSession }>("session.update", { sessionId, ...defined });
+    return result.session;
+  }
+
+  /** Link a tracker issue to a remote session (`session/7`). */
+  async linkSessionIssue(sessionId: string, issue: RuntimeIssueRef): Promise<RuntimeSession> {
+    this.assertCapability("session/7", "session.linkIssue");
+    const result = await this.mutate<{ session: RuntimeSession }>("session.linkIssue", { sessionId, issue });
+    return result.session;
+  }
+
+  /** Unlink any tracker issue from a remote session (`session/7`). */
+  async unlinkSessionIssue(sessionId: string): Promise<RuntimeSession> {
+    this.assertCapability("session/7", "session.unlinkIssue");
+    const result = await this.mutate<{ session: RuntimeSession }>("session.unlinkIssue", { sessionId });
     return result.session;
   }
 
@@ -3056,6 +3132,13 @@ export class WorkspaceRpcClient {
     if (request.confirmedOthers) params.confirmedOthers = request.confirmedOthers;
     const status = machineUpdateStatus(await this.call("machine.update", params));
     if (!status) throw new WorkspaceRpcError("invalid_response", "The machine answered machine.update with something else", "machine.update");
+    return status;
+  }
+
+  /** `machine.setKeepUpToDate` (`machine/10`, a manager): whether the server installs newer versions by itself. */
+  async setMachineKeepUpToDate(on: boolean): Promise<MachineUpdateStatus> {
+    const status = machineUpdateStatus(await this.call("machine.setKeepUpToDate", { on }));
+    if (!status) throw new WorkspaceRpcError("invalid_response", "The machine answered machine.setKeepUpToDate with something else", "machine.setKeepUpToDate");
     return status;
   }
 

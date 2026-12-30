@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, agent, workStatus, type WorkspaceRemoveOptions } from "@/lib/api";
 import { forgetSidebarWindow, getPrefs, pruneSidebarWindows, setPrefs, sidebarChatWindowLabels } from "@/lib/prefs";
 import { getAccount } from "@/lib/account";
+import { botChats } from "@/lib/botChats";
 import { cloudKeyOrgId, mayStartCloudSessions } from "@/lib/multiOrg";
 import { runTerminalOpen } from "@/lib/errorToasts";
 import { activateLatestTerminal, closeSessionShells, dropSessionTerminals, dropTabTerminals, setArchivedTerminalSessions, setSelectedAgent } from "@/lib/terminal";
@@ -675,7 +676,7 @@ export function setSelectedPortfolioWorkstreamId(workstreamId: string | null) {
   }
 }
 
-/** The Bots page (PRO-467), shown only while Settings → Experimental → Bots is on. */
+/** The Bots page (PRO-467), shown only while Settings → Bots is on. */
 export function openBots() {
   set({ selectedSessionId: null, view: "bots", selectedAutomationId: null });
 }
@@ -695,9 +696,13 @@ export function openPlans() {
   set({ selectedSessionId: null, selectedCloudWorkspace: null, view: "plans", selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
-/** A bot's view (PRO-468): its header, tabs and chats. */
+/**
+ * A bot, on its home chat (PRO-468). The chat is selected like any session, so what acts on the open session (its
+ * terminals, its run, the palette) acts on it. A bot with no home chat yet has the `bot` view, which makes one.
+ */
 export function openBot(id: string) {
-  set({ selectedSessionId: null, view: "bot", selectedBotId: id, selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
+  const home = botChats(state.sessions, id).chats.find((chat) => chat.bot?.home);
+  set({ selectedSessionId: home?.id ?? null, view: home ? "welcome" : "bot", selectedBotId: id, selectedAutomationId: null, navigationVersion: state.navigationVersion + 1 });
 }
 
 /** Open a saved automation after creating it from another workspace. */
@@ -973,12 +978,19 @@ export async function setProjectLogo(path: string, source: string | null) {
  */
 export async function removeWorkspace(projectPath: string, path: string, options: WorkspaceRemoveOptions) {
   const report = await api.removeWorkspace(projectPath, path, options);
+  const current = state.workspaces[projectPath];
+  const patch: Partial<State> = {};
   if (state.newSessionPreset?.projectPath === projectPath && state.newSessionPreset.cwd === path) {
-    set({ newSessionPreset: { projectPath, cwd: projectPath } });
+    patch.newSessionPreset = { projectPath, cwd: projectPath };
   }
+  if (current) {
+    patch.workspaces = { ...state.workspaces, [projectPath]: current.filter((w) => w.path !== path) };
+  }
+  if (Object.keys(patch).length > 0) set(patch);
   if (options.keepSessions) for (const session of report.sessions) upsertSession(session);
   else removeSessions(report.sessions.map((s) => s.id));
-  await refreshWorkspaces(projectPath);
+  // Reconcile the full workspace list without blocking the caller or UI.
+  void refreshWorkspaces(projectPath);
   return report;
 }
 

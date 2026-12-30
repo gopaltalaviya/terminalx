@@ -13,6 +13,7 @@ import { getSessionStore, openWelcome } from "@/lib/sessions";
 import { clearSessionTabsUnder } from "@/lib/terminal";
 import { remoteLayoutKey } from "@/lib/sessionTabs";
 import { NO_LAYOUT, saveTabLayout } from "@/lib/tabLayouts";
+import type { SessionDeletion } from "@/lib/worktreeConfirm";
 import { cloudSessionKey, cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudKey, type CloudWorkspaceNode } from "@/types/target";
 import type { TabStatus } from "@/types/session";
 
@@ -253,7 +254,7 @@ function onConnected(target: CloudTarget, client: WorkspaceRpcClient): () => voi
     .catch((e: unknown) => {
       if (!open) return;
       if (left > 0) setTimeout(() => open && readTabs(left - 1), TABS_RETRY_MS);
-      else showError("Couldn’t read this workspace’s agent tabs", e, { key: tabsErrorKey, tone: "warning", actions: [{ label: "Try again", icon: "retry", primary: true, run: () => readTabs(0) }] });
+      else showError("Couldn’t read this VM’s agent tabs", e, { key: tabsErrorKey, tone: "warning", actions: [{ label: "Try again", icon: "retry", primary: true, run: () => readTabs(0) }] });
     });
   readTabs(3);
   let readingStatus = false;
@@ -602,7 +603,10 @@ export function updateCloudSession(row: CloudSessionRow, patch: RuntimeSessionPa
   });
 }
 
-/** How a runtime's refusal starts when a worktree is not clean and merged and needs the second confirmation. */
+/**
+ * How a runtime's refusal starts when a worktree is not clean and merged and needs the second confirmation.
+ * The engine writes it (`NEEDS_CONFIRMATION` in src-tauri `session_ops.rs`), so these are its words, not the app's.
+ */
 export const NEEDS_SECOND_CONFIRMATION = "This workspace needs a second confirmation before it is removed";
 
 /**
@@ -610,14 +614,14 @@ export const NEEDS_SECOND_CONFIRMATION = "This workspace needs a second confirma
  * only when no other session runs there, and, when it is not clean and
  * merged, only with `confirmedUnsafe`.
  */
-export function deleteCloudSession(row: CloudSessionRow, options: { confirmedUnsafe?: boolean } = {}): Promise<string[]> {
+export function deleteCloudSession(row: CloudSessionRow, options: { confirmedUnsafe?: boolean } = {}): Promise<SessionDeletion> {
   return onRuntime(row, async (client) => {
     const result = await client.deleteSession(row.sessionId, { removeWorktree: !!row.worktreeName, confirmedUnsafe: options.confirmedUnsafe });
     const deleted = result.deleted?.length ? result.deleted : [row.sessionId];
     applySession(row, null, deleted);
     // What this viewer arranged of each deleted session's tabs goes with it (#1325).
     for (const sessionId of deleted) saveTabLayout(remoteLayoutKey(cloudSessionKey(row.orgId, row.workspaceId, sessionId)), NO_LAYOUT);
-    return deleted;
+    return { keptBranch: result.keptBranch, worktreeKept: result.worktreeKept };
   });
 }
 

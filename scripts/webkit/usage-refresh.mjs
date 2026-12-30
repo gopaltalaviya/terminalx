@@ -82,6 +82,8 @@ try {
   page.on("pageerror", (error) => console.error(error.message));
   await page.clock.install({ time: new Date("2026-10-01T12:00:00Z") });
   await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${STATUS_BAR_SCRIPT}\n${stub}\n(${setup})();`);
+  // First with the sidebar closed; the bar is the same with it open (below).
+  await page.addInitScript(`localStorage.setItem("raccoon.prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}"), sidebarOpen: false }));`);
   await page.goto(server.url);
   const refreshes = () => page.evaluate(() => window.__USAGE_FIXTURE__.refreshes.length);
   const bar = page.locator("[data-status-bar]");
@@ -214,10 +216,25 @@ try {
   assert.equal(await claudeSession.getByText("5% used", { exact: true }).count(), 0);
   console.log("ok  #772: a replacing runtime's reattachment, events and timer show though it counts from 1 again");
 
-  // Settings → General (PRO-377): the control, laid out at a wide and a narrow window.
+  // Opening the sidebar changes nothing here: the bar stays along the window's edge, with its details and its timer.
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  await page.getByTestId("sidebar-footer").waitFor();
+  await bar.getByText("81% used", { exact: true }).waitFor();
+  const barBox = await bar.boundingBox();
+  assert.ok(barBox.y + barBox.height >= 800 - 8 && barBox.x < 40 && barBox.width > 1200, `the bar runs along the window's bottom edge: ${JSON.stringify(barBox)}`);
+  await bar.getByRole("button", { name: /Claude 5h/ }).click();
+  await popover.getByRole("button", { name: /^Codex, / }).waitFor();
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+  await page.clock.runFor(MINUTE);
+  await page.waitForFunction((n) => window.__USAGE_FIXTURE__.refreshes.length === n, ++replaced);
+  await bar.getByText("82% used", { exact: true }).waitFor();
+  console.log("ok  the status bar stays with the sidebar open: usage, its details and the timer");
+
+  // Settings → Appearance (PRO-377): the control, laid out at a wide and a narrow window.
   await page.locator('[data-testid="sidebar-rail"]').getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "General", exact: true }).click();
-  const group = page.getByRole("radiogroup", { name: "Usage auto-refresh interval" });
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const group = page.getByRole("radiogroup", { name: "Refresh usage every" });
   await group.scrollIntoViewIfNeeded();
   assert.deepEqual(await group.getByRole("radio").allTextContents(), ["Off", "1 min", "2 min", "5 min", "15 min"]);
   assert.equal(await group.getByRole("radio", { name: "1 min", exact: true }).getAttribute("aria-checked"), "true");
@@ -226,7 +243,7 @@ try {
     await group.scrollIntoViewIfNeeded();
     const g = await group.boundingBox();
     assert.ok(g.x >= 0 && g.x + g.width <= width, `interval control fits a ${width}px window`);
-    const label = await page.getByText("Usage auto-refresh interval", { exact: true }).boundingBox();
+    const label = await page.getByText("Refresh usage every", { exact: true }).boundingBox();
     assert.ok(label.x + label.width <= g.x || label.y + label.height <= g.y, `label and control do not overlap at ${width}px`);
     for (const radio of await group.getByRole("radio").all()) {
       assert.ok(await radio.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `option text is not clipped at ${width}px`);

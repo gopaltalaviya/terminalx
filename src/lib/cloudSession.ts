@@ -9,6 +9,7 @@ import { useAccount } from "@/lib/account";
 import { onAppResume } from "@/lib/appResume";
 import { experimental, type CloudWorkspaceConnection, type CloudWorkspaceListItem } from "@/lib/api";
 import {
+  CloudStartFailed,
   closeCloudConnection,
   noteCloudWorkspaceListed,
   retainCloudConnection,
@@ -34,7 +35,7 @@ import {
 } from "@/lib/cloudAgents";
 import { lastKnownWorkspace, refreshCloudCatalog, repositoryOf, useCloudCatalog } from "@/lib/cloudCatalog";
 import { phaseOf, settled } from "@/lib/cloudCreate";
-import { deletion, isOpen, machineReachable, machineRunning, machineStarting, resumeFailed, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
+import { deletion, failedStart, isOpen, lifecycleErrorMessage, machineReachable, machineRunning, machineStarting, resumeFailed, stopping, useCloudWorkspaceDeleted } from "@/lib/cloudLifecycle";
 import { ensureCloudSyncReady } from "@/lib/cloudMirror";
 import {
   accessLoss,
@@ -99,10 +100,10 @@ export function workspaceUnreachable(state: WorkspaceConnectionState, workspaceS
  */
 export function unreachableReason(item: CloudWorkspaceListItem | null, state: WorkspaceConnectionState): string {
   const workspaceState = item?.workspace.state ?? null;
-  if (workspaceState === "destroyed" || (state.state === "unavailable" && state.reason === "destroyed" && !workspaceState)) return "The workspace was deleted.";
+  if (workspaceState === "destroyed" || (state.state === "unavailable" && state.reason === "destroyed" && !workspaceState)) return "The VM was deleted.";
   const attention = item ? resolveCloudAttention(item) : null;
   if (attention) return attention.message;
-  return "The workspace needs attention and can't be reached until it is repaired. Open it to see why.";
+  return "The VM needs attention and can't be reached until it is repaired. Open it to see why.";
 }
 
 /** The workspace list says the machine is coming up: provisioning, its first launch still running, or a resume in flight. */
@@ -122,7 +123,7 @@ export const STOPPING_LABEL = "Stopping…";
 /** The workspace's machine coming up: being provisioned, or resumed from a stop. */
 export const STARTING_LABEL = "Starting…";
 /** This desktop woke a stopped workspace, and its machine is coming back. */
-export const RESUMING_LABEL = "Resuming…";
+export const RESUMING_LABEL = "Waking…";
 /**
  * Every label the chip shows while something is still happening. Each ends in
  * an ellipsis; a state that has settled ("Live", "Stopped") never does.
@@ -391,7 +392,7 @@ const REPO_RETRY_INITIAL_MS = 250;
 const REPO_RETRY_MAX_MS = 10_000;
 const NO_TABS: TabEntry[] = [];
 /** Why a driver or a viewer has no close on a cloud session's tabs. */
-export const CLOSE_NEEDS_MANAGER = "Closing tabs and terminals needs a workspace admin.";
+export const CLOSE_NEEDS_MANAGER = "Closing tabs and terminals needs a VM admin.";
 const NO_TERMINALS: CloudTerminal[] = [];
 
 function statusShown(tab: CloudAgentTab, asleep: boolean): TabEntry["status"] {
@@ -613,11 +614,12 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const listStopping = !!item && stopping(item);
   const listStarting = !!item && machineStarting(item);
   const listReachable = !!item && machineReachable(item);
+  const listFailedStart = item ? failedStart(item) : null;
   const listAt = catalog.orgs[orgId]?.requestedAt ?? null;
   useEffect(() => {
     if (!parsed || !item) return;
-    noteCloudWorkspaceListed({ orgId, workspaceId }, { running: listRunning, starting: listStarting, reachable: listReachable, at: listAt ?? 0 });
-  }, [orgId, workspaceId, !!item, listRunning, listStarting, listReachable, listAt, lease]);
+    noteCloudWorkspaceListed({ orgId, workspaceId }, { running: listRunning, starting: listStarting, reachable: listReachable, failedStart: listFailedStart, at: listAt ?? 0 });
+  }, [orgId, workspaceId, !!item, listRunning, listStarting, listReachable, listFailedStart, listAt, lease]);
   // The transport says stopped while the list says running: one of them is
   // stale. Read the list again; a list asked for after the transport stopped
   // decides (the manager then attaches again, with backoff).
@@ -946,7 +948,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   // A workspace gone from this person's list (made private again, unshared)
   // keeps the names their sidebar showed for it; one never listed has a neutral one.
   const lastKnown = item ? null : lastKnownWorkspace(workspaceId);
-  const workspaceName = item?.workspace.name ?? lastKnown?.name ?? "Cloud workspace";
+  const workspaceName = item?.workspace.name ?? lastKnown?.name ?? "Cloud VM";
   const projectName = repo?.fullName ?? repo?.identity.split("/").slice(1).join("/") ?? lastKnown?.project ?? workspaceName;
   const firstTitle = ownTabs.find((tab) => tab.info.title)?.info.title;
   // "Removed" needs a real transition: a role the runtime gave in this view, or the
@@ -999,6 +1001,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
       modified: runtimeSession?.modified ?? ownTabs[0]?.info.modified ?? "",
       archived: runtimeSession?.archived ?? false,
       pinned: runtimeSession?.pinned ?? false,
+      issue: locked ? undefined : runtimeSession?.issue ?? undefined,
       // A tab added to the session has no title of its own until its first message: it reads as its agent.
       tabs: locked
         ? NO_TABS
@@ -1019,14 +1022,17 @@ export function useCloudSession(key: string): CloudSessionModel | null {
       if (backend.readOnlyReason) throw new Error(backend.readOnlyReason);
       let target = client && connected ? client : null;
       if (!target) {
-        if (!options.wake || !asleep) throw new Error("Terminals open once the workspace is connected.");
+        if (!options.wake || !asleep) throw new Error("Terminals open once the VM is connected.");
         // Never wake compute for someone who could not open the terminal anyway.
-        if (!canWakeForTerminal) throw new Error("View only: opening terminals needs a workspace admin.");
+        if (!canWakeForTerminal) throw new Error("View only: opening terminals needs a VM admin.");
         // Chosen explicitly on a stopped workspace: one wake, then the terminal once it runs.
         const lease = await wakeCloudConnection({ orgId, workspaceId });
         try {
           // The lease's client of now: a workspace that came back has a new one.
           target = await waitCloudConnected(lease, undefined, { whileStarting: true });
+        } catch (error) {
+          if (!(error instanceof CloudStartFailed)) throw error;
+          throw new Error(`The VM did not start, so no terminal was opened.${error.refused ? ` ${lifecycleErrorMessage(error.refused)}` : ""}`);
         } finally {
           lease.release();
         }
@@ -1051,7 +1057,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
   const addAgentTab = useCallback(
     async (params: { agent: string; model?: string; effort?: string | null; mode?: string }) => {
       if (backend.readOnlyReason) throw new Error(backend.readOnlyReason);
-      if (!client || !connected) throw new Error("Agent tabs are added once the workspace is connected.");
+      if (!client || !connected) throw new Error("Agent tabs are added once the VM is connected.");
       const nativeCodex = (await experimental.nativeCodexFor(params.agent)) || undefined;
       const added = await client.addSessionTab(runtimeSessionId, { ...params, nativeCodex });
       await syncLiveTabs(scope, client).catch(() => undefined);
@@ -1070,7 +1076,7 @@ export function useCloudSession(key: string): CloudSessionModel | null {
       if (closeBlockedReason) throw new Error(closeBlockedReason);
       if (tab.kind === "terminal") return closeCloudTerminal(workspaceKey, connected ? client : null, tab.id);
       if (tab.kind !== "agent") return;
-      if (!client || !connected) throw new Error("Agent tabs close once the workspace is connected.");
+      if (!client || !connected) throw new Error("Agent tabs close once the VM is connected.");
       await closeCloudAgentTab(scope, tab.id, client);
       await syncLiveTabs(scope, client).catch(() => undefined);
     },

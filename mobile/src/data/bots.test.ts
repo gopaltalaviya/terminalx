@@ -19,6 +19,11 @@ describe("reading the bots", () => {
     expect(overview?.bots.bots.map((each) => each.id)).toEqual(["b1"]);
     expect(overview?.bots.unreadable).toBe(1);
     expect(overview?.needsYou.entries.map((entry) => entry.kind)).toEqual(["item", "agentQuestion"]);
+    // Whether a bot may do something waits for the owner like its questions: counted, so shown.
+    const permission = { kind: "permission", botId: "b1", at: "x", sessionId: "s", tabId: "t", requestId: "p", sessionTitle: "Chat", tool: "Bash", what: "`git push`", detail: "git push", cut: false, options: ["allow", "deny"] };
+    const asked = readOverview({ bots: { revision: 1, bots: [] }, needsYou: { entries: [permission, { ...permission, what: 5 }], counts: [] } })?.needsYou.entries ?? [];
+    expect(asked).toHaveLength(1);
+    expect(entryQuestion(asked[0])).toBe("May it do this? `git push`");
     expect(overview?.needsYou.counts).toHaveLength(1);
     expect(overview?.team).toEqual([{ botId: "b1", working: "Restarting the Phase 2 runs" }]);
     expect(readOverview({ bots: [] })).toBeNull();
@@ -86,6 +91,7 @@ describe("saying it", () => {
     const duty = (schedule: BotDuty["schedule"], events = false): BotDuty => ({ id: "d", name: "Check", enabled: true, schedule, events, nextRunAt: "" });
     expect(dutyWhen(duty({ kind: "preset", preset: "daily", hour: 9, minute: 5 }))).toBe("Daily at 09:05");
     expect(dutyWhen(duty({ kind: "preset", preset: "weekly", hour: 13, minute: 30, weekdays: ["MO"] }))).toBe("Mondays at 13:30");
+    expect(dutyWhen(duty({ kind: "preset", preset: "weekly", hour: 9, minute: 0, weekdays: ["MO", "WE", "FR"] }))).toBe("Mondays, Wednesdays and Fridays at 09:00");
     expect(dutyWhen(duty({ kind: "preset", preset: "hourly" }))).toBe("Hourly");
     expect(dutyWhen(duty({ kind: "cron", cron: "*/30 * * * *" }))).toBe("Every 30 minutes");
     expect(dutyWhen(duty({ kind: "cron", cron: "0 9 * * 2" }))).toBe("Custom schedule");
