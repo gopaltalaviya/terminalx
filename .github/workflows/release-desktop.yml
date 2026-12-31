@@ -19,6 +19,10 @@ on:
         description: 'A text the packed runtime must hold, so that no older code is taken for it; empty for an older commit'
         required: false
         default: 'close the turns the last runtime left open'
+      plain_name:
+        description: 'Give it the usual test name (com.terminalx.next.dev), for a test that has to sign in'
+        type: boolean
+        default: false
       server:
         description: 'Also build the Linux server from the same commit'
         type: boolean
@@ -28,6 +32,8 @@ permissions:
   contents: read
 
 env:
+  APP_NAME: ${{ inputs.plain_name && 'com.terminalx.next.dev' || 'com.terminalx.next.dev.two' }}
+  APP_LINKS: ${{ inputs.plain_name && 'terminalx-dev' || 'terminalx-dev-two' }}
   CARGO_TERM_COLOR: always
   # Built once and thrown away: nothing for a next build to reuse, and no symbols.
   CARGO_INCREMENTAL: "0"
@@ -71,10 +77,10 @@ jobs:
       - name: The app
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/test-app.conf.json" <<'JSON'
+          cat > "$RUNNER_TEMP/test-app.conf.json" <<JSON
           {
-            "identifier": "com.terminalx.next.dev.two",
-            "plugins": { "deep-link": { "desktop": { "schemes": ["terminalx-dev-two"] } } },
+            "identifier": "$APP_NAME",
+            "plugins": { "deep-link": { "desktop": { "schemes": ["$APP_LINKS"] } } },
             "build": { "beforeBuildCommand": "" }
           }
           JSON
@@ -99,8 +105,10 @@ jobs:
         run: |
           set -euo pipefail
           app=test-app/raccoon.exe; runtime=test-app/local-runtime/terminalx-serve.exe
-          grep -aqF 'com.terminalx.next.dev.two' "$app" || { echo "::error::the app has not the test app's name"; exit 1; }
-          grep -aqF 'terminalx-dev-two' "$app" || { echo "::error::the app has not the test app's links"; exit 1; }
+          grep -aqF "$APP_NAME" "$app" || { echo "::error::the app has not the test app's name"; exit 1; }
+          grep -aqF "$APP_LINKS" "$app" || { echo "::error::the app has not the test app's links"; exit 1; }
+          if [ "$APP_NAME" = com.terminalx.next.dev ] && grep -aqF 'com.terminalx.next.dev.two' "$app"; then echo "::error::the app has the other name"; exit 1; fi
+          echo "$APP_NAME" > test-app/name.txt
           if [ -n "$MUST_HAVE" ]; then
             grep -aqF -- "$MUST_HAVE" "$runtime" || { echo "::error::the packed runtime has not the code asked for"; exit 1; }
           fi
