@@ -14083,7 +14083,11 @@ impl SessionManager {
         rt.stopping = false;
         rt.stopping_process = None;
         rt.stopping_child = None;
-        if closes || process.is_some() {
+        // An agent that was never asked anything left no command behind. What
+        // is typed into its own terminal may be in its transcript alone.
+        let asked = || !unsent::only_started(&rt.log_path, rt.seq)
+            || rt.left_at.as_ref().is_some_and(|(transcript, _)| std::fs::metadata(transcript).is_ok_and(|file| file.len() > 0));
+        if (closes || process.is_some()) && asked() {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())

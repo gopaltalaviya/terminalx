@@ -8555,3 +8555,32 @@ fn stop_leaves_a_process_alone_of_which_it_has_only_the_number() {
     // With nobody left by that number, Stop is through.
     rig.manager.stop(SESSION, TAB).unwrap();
 }
+
+/// A chat that was opened and closed again with nothing written in it has
+/// no command that could still be running.
+#[test]
+fn stopping_an_agent_that_was_never_asked_anything_does_not_warn_of_its_commands() {
+    let closed = |rig: &Rig| rig.events().iter()
+        .filter(|event| matches!(&event.payload, Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE)).count();
+
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    rig.hook("StatusLine", serde_json::from_str(STATUS_FRAMES.lines().next().unwrap()).unwrap());
+    assert!(rig.kinds().iter().any(|kind| kind == "context_window_changed"), "{:?}", rig.kinds());
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.released(), "it is stopped all the same");
+    assert_eq!(closed(&rig), 0, "{:?}", rig.kinds());
+    drop(rig);
+
+    // A command typed into its terminal that the chat was not told of yet.
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    std::fs::write(&rig.transcript, "{\"type\":\"user\"}\n").unwrap();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(closed(&rig), 1, "{:?}", rig.kinds());
+    drop(rig);
+
+    // One that was at work may have left something running.
+    let rig = Rig::on(CliKind::Claude, "opus", Some("medium"));
+    rig.start_turn();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_eq!(closed(&rig), 1, "{:?}", rig.kinds());
+}
