@@ -21,6 +21,7 @@ import { dutyAt } from "@/lib/botCalendar";
 import { builtinOf } from "@/lib/botSuggestions";
 import { BotDuty, isDutyShellQuarantined } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
+import { DutiesUnreadable } from "./DutiesUnreadable";
 import { ChatAppDialog } from "./BotChatApps";
 import type { WakeGroup } from "./BotDutyWake";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView } from "./DutiesCalendar";
@@ -182,9 +183,11 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
             className="mt-3"
           />
         )}
+        {/* The runtime that does not answer is said once, above. */}
+        {!stateError && <DutiesUnreadable className="mt-3" />}
         {!automations.loaded ? (
           <p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>
-        ) : duties.length === 0 ? (
+        ) : duties.length === 0 ? !automations.error && (
           <p className="mt-6 text-sm text-muted-foreground">{bot.name} has no duties yet. Add one that wakes it on a schedule or an event.</p>
         ) : (
           <div className="mt-4 min-w-0 overflow-x-auto scrollbar-thin" data-testid="duties-table-scroll">
