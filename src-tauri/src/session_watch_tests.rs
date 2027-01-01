@@ -8496,3 +8496,24 @@ fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs()
         vec![(key_of(SESSION, TAB), TabStatus::Completed)]
     );
 }
+
+/// Of this one only the number is left, and Windows may have given that to a
+/// program with unsaved work: it is not ended, and Stop says it is not sure.
+#[cfg(windows)]
+#[test]
+fn stop_leaves_a_process_alone_of_which_it_has_only_the_number() {
+    let rig = Rig::new();
+    let mut other = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.stopping_pid = Some(other.id());
+    }
+    let stopped = rig.manager.stop(SESSION, TAB);
+    assert!(stopped.as_ref().is_err_and(|error| error.to_string().contains("could not be confirmed")), "{stopped:?}");
+    assert!(other.try_wait().unwrap().is_none(), "another program was ended");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // With nobody left by that number, Stop is through.
+    rig.manager.stop(SESSION, TAB).unwrap();
+}

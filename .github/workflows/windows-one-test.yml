@@ -1,0 +1,56 @@
+name: One Windows test
+
+on:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - name: Show the Rust toolchain
+        id: toolchain
+        run: |
+          rustup show && cargo --version
+          echo "rustc=$(rustc --version | tr -c '[:alnum:].\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore the cargo cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ci-v8-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ci-v8-desktop-platforms-main-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.rustc }}-
+      - name: Stand in for the frontend build
+        run: mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+      # A filter that matches nothing passes, so the count is checked too.
+      - name: The test
+        working-directory: src-tauri
+        run: |
+          set -o pipefail
+          cargo test --locked --lib --no-default-features -- stop_leaves_a_process_alone_of_which_it_has_only_the_number --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -q "running 1 test" "$RUNNER_TEMP/test.log"
