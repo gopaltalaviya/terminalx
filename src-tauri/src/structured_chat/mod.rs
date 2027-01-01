@@ -4128,7 +4128,9 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
             },
             Payload::TurnCompleted {
                 status: TurnStatus::Error,
-                final_text: None,
+                // At a usage limit the end says so as well: the chat then shows
+                // one card for it, and not the limit, the error and a failure.
+                final_text: (crate::recovery::RecoveryKind::classify(message) == crate::recovery::RecoveryKind::UsageLimit).then(|| message.clone()),
                 usage: None,
                 duration_ms: None,
                 head: None,

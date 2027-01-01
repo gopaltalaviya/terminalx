@@ -522,7 +522,10 @@ fn a_claude_chat_without_a_terminal_stands_at_the_limit_its_plan_names() {
     ] {
         for event in claude.parse_line(line, 1).events { log.extend(logged(crate::structured_chat::structured_event_to_payloads(&event))); }
     }
-    assert!(matches!(log.as_slice(), [_, Payload::RateLimited { .. }, Payload::Error { .. }, Payload::TurnCompleted { .. }]), "{log:?}");
+    let [_, Payload::RateLimited { message: Some(limit), .. }, Payload::Error { message: error, .. }, Payload::TurnCompleted { final_text: Some(end), detail: Some(detail), .. }] = log.as_slice() else { panic!("{log:?}") };
+    // The same words three times, which the chat shows as one card, with the agent's own under them.
+    assert_eq!((limit, error, end, detail.as_str()), (error, end, limit, "You've hit your session limit"));
+    assert_eq!(limit, crate::recovery::RecoveryKind::UsageLimit.message());
     assert_eq!(standing_limit(&said("2026-02-20T15:00:00Z", log), "claude"), Some(StandingLimit { seq: 2, ends_at_ms: 1_771_606_800_000 + RESET_SKEW_BUFFER_MS }));
 }
 

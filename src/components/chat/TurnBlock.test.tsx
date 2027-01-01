@@ -19,8 +19,10 @@ vi.mock("@/lib/clipboard", () => ({ copyText }));
 
 import { QueuedCard, SendingMessage, TurnBlock, countConsecutiveInvalidRequestFailures, effectiveTurnDurationMs, hasMarkdownTable, isDuplicateSwitchTurn, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
 import { SearchDisclosures } from "./disclosures";
+import { sanitizeRemoteTurn } from "./remoteTurn";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Turn } from "@/lib/transcript";
+import { buildTranscript, type Turn } from "@/lib/transcript";
+import type { AgentEvent, Payload } from "@/types/events";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { setPrefs } from "@/lib/prefs";
@@ -2389,6 +2391,25 @@ describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on F
     expect(onCancel).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("turn-auto-resume-switch-account"));
     expect(onSwitchAccount).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a turn refused at the plan's usage limit", () => {
+  it.each([["on this computer", false], ["on a paired computer", true]])("says so in one card, with the agent's own words under it, %s", (_, remote) => {
+    const limit = "Your plan's usage limit is reached. Wait for it to reset, or continue on another model.";
+    // As the log has it where Claude runs without a terminal: the limit, the error and the turn's end all say it.
+    const log: Payload[] = [
+      { type: "user_message", text: "Check the totals", queued: false },
+      { type: "rate_limited", status: "rejected", resetsAt: 1_791_745_200_000, window: "five_hour", message: limit },
+      { type: "error", message: limit, fatal: false },
+      { type: "turn_completed", status: "error", finalText: limit, detail: "You've hit your limit · resets 2:50pm" } as Payload,
+    ];
+    const events = log.map((payload, at): AgentEvent => ({ id: `e${at}`, seq: at + 1, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-09-29T00:00:00Z", payload }));
+    const turn = buildTranscript(events, false).turns[0]!;
+    render(<TurnBlock turn={remote ? sanitizeRemoteTurn(turn) : turn} remote={remote} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getAllByText(limit)).toHaveLength(1);
+    expect(screen.getByText("You've hit your limit · resets 2:50pm")).toBeTruthy();
+    expect(screen.queryByText(/The agent encountered an error/)).toBeNull();
   });
 });
 
