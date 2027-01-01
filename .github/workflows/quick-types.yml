@@ -1,0 +1,40 @@
+name: Quick types check
+on:
+  push:
+    branches: ['ci/quick-types-**']
+permissions:
+  contents: read
+jobs:
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: types, part: 1 }
+    name: ${{ matrix.what }} ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - name: types
+        if: matrix.what == 'types'
+        run: pnpm exec tsc --noEmit && pnpm --dir mobile exec tsc --noEmit && pnpm lint:type-scale && pnpm exec vite build
+      - name: phone
+        if: matrix.what == 'phone'
+        run: pnpm --dir mobile test
+      - name: unit
+        if: matrix.what == 'unit'
+        run: |
+          sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get update && sudo apt-get install -y zsh
+          pnpm vitest run --shard=${{ matrix.part }}/6
+      - name: layout
+        if: matrix.what == 'layout'
+        run: |
+          pnpm exec vite build
+          sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
+          node scripts/webkit/run-all.mjs --shard ${{ matrix.part }}/6
