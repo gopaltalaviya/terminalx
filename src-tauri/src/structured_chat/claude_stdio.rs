@@ -20,6 +20,7 @@ use std::sync::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::recovery::RecoveryKind;
 use crate::structured_chat::provider::{
     apply_custom_route_env, apply_login_path, is_accept_edits_permission_mode,
     is_bypass_permission_mode, is_plan_permission_mode, looks_like_auth_error,
@@ -314,6 +315,17 @@ pub struct ClaudeParserSnapshot {
     pub interrupt_requested: bool,
     pub failure_reported: bool,
     pub prompts_in_flight: u32,
+    #[serde(default)]
+    pub plan_refuses: Option<PlanLimit>,
+}
+
+/// The plan's used-up window, as Claude Code last told of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLimit {
+    /// When it resets, ms.
+    pub resets_at: Option<u64>,
+    pub window: Option<String>,
 }
 
 /// Result of parsing a single Claude NDJSON stdout line.
@@ -416,6 +428,9 @@ pub struct ClaudeStreamParser {
     /// Prompts sent whose `result` frame has not arrived yet. A follow-up can be
     /// sent before a stopped turn's result lands, so this is a count, not a flag.
     prompts_in_flight: u32,
+    /// Set while the plan refuses what is sent. Claude Code says so once, when it
+    /// changes, and not again for each turn refused after that.
+    plan_refuses: Option<PlanLimit>,
 }
 
 impl ClaudeStreamParser {
@@ -440,6 +455,7 @@ impl ClaudeStreamParser {
             interrupt_requested: false,
             failure_reported: false,
             prompts_in_flight: 0,
+            plan_refuses: None,
         }
     }
 
@@ -551,6 +567,7 @@ impl ClaudeStreamParser {
             interrupt_requested: self.interrupt_requested,
             failure_reported: self.failure_reported,
             prompts_in_flight: self.prompts_in_flight,
+            plan_refuses: self.plan_refuses.clone(),
         }
     }
 
@@ -573,7 +590,18 @@ impl ClaudeStreamParser {
             interrupt_requested: snap.interrupt_requested,
             failure_reported: snap.failure_reported,
             prompts_in_flight: snap.prompts_in_flight,
+            plan_refuses: snap.plan_refuses,
         }
+    }
+
+    /// The turn failed with `message`. One refused at the plan's limit says
+    /// until when first. That the plan refuses is not enough by itself: a turn
+    /// can fail for another reason meanwhile.
+    fn push_failed(&self, out: &mut ClaudeParseOutput, message: String) {
+        if let Some(limit) = self.plan_refuses.as_ref().filter(|_| RecoveryKind::classify(&message) == RecoveryKind::UsageLimit) {
+            out.events.push(StructuredEvent::UsageLimitReached { resets_at: limit.resets_at, window: limit.window.clone() });
+        }
+        out.events.push(StructuredEvent::TurnFailed { turn_id: None, message, recoverable: true });
     }
 
     /// Parse one NDJSON line from Claude stdout.
@@ -764,11 +792,13 @@ impl ClaudeStreamParser {
                             retry_attempts: self.auth_retry_attempts.max(1),
                         });
                     } else {
-                        out.events.push(StructuredEvent::TurnFailed {
-                            turn_id: None,
-                            message: err.to_string(),
-                            recoverable: true,
-                        });
+                        // `rate_limit` stands for a busy provider and for a spent plan.
+                        let message = if err == "rate_limit" && self.plan_refuses.is_some() {
+                            Some(error_message_text(v)).filter(|said| RecoveryKind::classify(said) == RecoveryKind::UsageLimit).unwrap_or_else(|| "usage_limit_reached".into())
+                        } else {
+                            err.to_string()
+                        };
+                        self.push_failed(&mut out, message);
                     }
                     return out;
                 }
@@ -922,6 +952,17 @@ impl ClaudeStreamParser {
                     reason: Some("cancelled_by_provider".to_string()),
                 });
             }
+            // What the plan has left changed. It refuses nothing by itself: the
+            // turn that fails does, and this says until when.
+            "rate_limit_event" => {
+                let info = &v["rate_limit_info"];
+                // Where extra usage takes over, the work goes on.
+                let refuses = info["status"] == "rejected" && info["isUsingOverage"] != true && info["overageInUse"] != true;
+                self.plan_refuses = refuses.then(|| {
+                    let (resets_at, window) = crate::harness::claude::transcript::plan_reset(info);
+                    PlanLimit { resets_at, window }
+                });
+            }
             "result" => {
                 // Ignore replayed empty task-notification results on resume.
                 if v["origin"]["kind"] == "task-notification" && v["num_turns"] == 0 {
@@ -965,11 +1006,7 @@ impl ClaudeStreamParser {
                             usage,
                         });
                     } else {
-                        out.events.push(StructuredEvent::TurnFailed {
-                            turn_id: None,
-                            message,
-                            recoverable: true,
-                        });
+                        self.push_failed(&mut out, message);
                     }
                 } else {
                     let result_text = v["result"].as_str().map(str::to_owned);
@@ -2188,6 +2225,57 @@ mod tests {
             out.events[0],
             StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, final_text: None, .. }
         ));
+    }
+
+    /// The line as the CLI sends it, with `status` and `isUsingOverage` given.
+    fn plan_line(status: &str, overage: bool) -> String {
+        json!({
+            "type": "rate_limit_event", "uuid": "u-1", "session_id": "cl-1",
+            "rate_limit_info": {"status": status, "resetsAt": 1_771_606_800, "rateLimitType": "five_hour", "isUsingOverage": overage, "overageStatus": "rejected"},
+        }).to_string()
+    }
+    const REFUSED: &str = r#"{"type":"assistant","error":"rate_limit","session_id":"cl-1","message":{"content":[{"type":"text","text":"You've hit your session limit · resets 5pm (UTC)"}]}}"#;
+    const REFUSED_END: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 5pm (UTC)"}"#;
+    fn limit_reached() -> StructuredEvent {
+        StructuredEvent::UsageLimitReached { resets_at: Some(1_771_606_800_000), window: Some("five_hour".into()) }
+    }
+    fn failed(message: &str) -> StructuredEvent {
+        StructuredEvent::TurnFailed { turn_id: None, message: message.into(), recoverable: true }
+    }
+
+    #[test]
+    fn a_turn_refused_at_the_plans_limit_says_until_when() {
+        let said = "You've hit your session limit · resets 5pm (UTC)";
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        assert!(parser.parse_line(&plan_line("rejected", false), 1).events.is_empty(), "by itself it refuses nothing");
+        assert_eq!(parser.parse_line(REFUSED, 2).events, vec![limit_reached(), failed(said)]);
+        assert!(parser.parse_line(REFUSED_END, 3).events.is_empty(), "the turn has failed already");
+        // Refused again: the CLI does not say it a second time. Nor after the app was replaced meanwhile.
+        let mut parser = ClaudeStreamParser::from_snapshot(serde_json::from_value(serde_json::to_value(parser.snapshot()).unwrap()).unwrap());
+        parser.begin_prompt();
+        assert_eq!(parser.parse_line(REFUSED_END, 4).events, vec![limit_reached(), failed(said)], "also when only the result tells of it");
+        parser.begin_prompt();
+        assert_eq!(parser.parse_line(r#"{"type":"assistant","error":"rate_limit"}"#, 5).events, vec![limit_reached(), failed("usage_limit_reached")], "and without a word");
+        // Something else fails meanwhile.
+        parser.parse_line(REFUSED_END, 6);
+        parser.begin_prompt();
+        assert_eq!(parser.parse_line(r#"{"type":"assistant","error":"server_error"}"#, 7).events, vec![failed("server_error")]);
+    }
+
+    #[test]
+    fn a_turn_that_fails_while_the_plan_has_room_names_no_reset() {
+        for before in [vec![], vec![plan_line("allowed", false)], vec![plan_line("allowed_warning", false)], vec![plan_line("rejected", true)], vec![plan_line("rejected", false), plan_line("allowed", false)]] {
+            let mut parser = ClaudeStreamParser::new("s1:t1");
+            parser.begin_prompt();
+            for line in &before { assert!(parser.parse_line(line, 1).events.is_empty()); }
+            assert_eq!(parser.parse_line(REFUSED, 2).events, vec![failed("rate_limit")], "{before:?}");
+        }
+        // An event without a time is no more than the refusal itself.
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.parse_line(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#, 1);
+        assert_eq!(parser.parse_line(REFUSED, 2).events[0], StructuredEvent::UsageLimitReached { resets_at: None, window: None });
     }
 
     #[test]

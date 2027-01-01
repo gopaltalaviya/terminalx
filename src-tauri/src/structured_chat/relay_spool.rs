@@ -370,6 +370,7 @@ fn approx_structured_event_bytes(event: &StructuredEvent) -> usize {
         StructuredEvent::AuthRequired { provider, message, .. } => {
             provider.len().saturating_add(message.len())
         }
+        StructuredEvent::UsageLimitReached { window, .. } => window.as_ref().map_or(0, String::len).saturating_add(16),
         StructuredEvent::Status { text } => text.len(),
         StructuredEvent::SubagentUpdate { child_id, label, error, .. } => child_id
             .len()

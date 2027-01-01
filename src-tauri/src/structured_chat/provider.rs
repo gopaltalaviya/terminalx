@@ -803,6 +803,14 @@ pub enum StructuredEvent {
         message: String,
         recoverable: bool,
     },
+    /// The turn that fails next was refused at the plan's usage limit, which
+    /// resets then (ms).
+    UsageLimitReached {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+    },
     /// The provider process ended. `code` is its exit code, or `None` when a
     /// signal ended it before it could set one.
     ProviderExited {

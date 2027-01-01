@@ -4191,6 +4191,13 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 detail: Some(message.clone()),
             },
         ],
+        // As the terminal's transcript says it.
+        StructuredEvent::UsageLimitReached { resets_at, window } => vec![Payload::RateLimited {
+            status: Some("rejected".into()),
+            resets_at: *resets_at,
+            window: window.clone(),
+            message: None,
+        }],
         StructuredEvent::Status { text } => vec![Payload::Status {
             text: text.clone(),
             handoff: None,

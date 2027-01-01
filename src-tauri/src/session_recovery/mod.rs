@@ -285,18 +285,38 @@ const REFUSED_AFTER_RESET_MS: i64 = 60 * 1000;
 /// not from the recovery it shows: that one is gone once its agent was stopped
 /// or this process started again, and the limit is not. Only what `harness`
 /// said counts: another agent used in the same tab has limits of its own.
+///
+/// What counts as a limit is what [`extract_rate_limit_reset`] takes for one,
+/// as where a chat goes on by itself. But that reads what an agent says as it
+/// says it, and the log keeps less ([`crate::recovery::sanitize`]): an error's
+/// own words are gone, and only the last line of them is left in a `detail`. So
+/// one event can say that it was a limit, and another until when.
 pub fn standing_limit(events: &[AgentEvent], harness: &str) -> Option<StandingLimit> {
+    // A time the turn's later events name without saying what for.
+    let mut time = None;
     for event in events.iter().rev().filter(|event| event.subagent.is_none() && event.harness == harness) {
         match &event.payload {
             // The agent has worked since, or is at it.
             Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. }
             | Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. } => return None,
-            payload if crate::recovery::failure(payload) == Some(RecoveryKind::UsageLimit) => {
-                // A reset said in words, "at 3pm", is meant from when it was said.
+            // A warning: nothing was refused.
+            Payload::RateLimited { status, .. } if status.as_deref() != Some("rejected") => {}
+            payload @ (Payload::RateLimited { .. } | Payload::Error { .. } | Payload::TurnCompleted { status: TurnStatus::Error, auth_failed: false, .. }) => {
+                // "Retry after 180 seconds" is meant from when it was said.
                 let Some(said_ms) = DateTime::parse_from_rfc3339(&event.ts).ok().map(|at| at.timestamp_millis()) else { continue };
-                let Some(reset) = extract_rate_limit_reset(payload, said_ms) else { continue };
-                let ends_at_ms = if reset.resets_at_ms > said_ms {
-                    reset.resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS)
+                let resets_at_ms = match extract_rate_limit_reset(payload, said_ms) {
+                    Some(reset) => reset.resets_at_ms,
+                    None => {
+                        if let Payload::Error { detail: Some(detail), .. } | Payload::TurnCompleted { detail: Some(detail), .. } = payload {
+                            time = parse_reset_timestamp_from_text(detail, said_ms).or(time);
+                        }
+                        let limit = matches!(crate::recovery::failure(payload), Some(RecoveryKind::UsageLimit | RecoveryKind::Capacity));
+                        let Some(time) = time.filter(|_| limit) else { continue };
+                        time
+                    }
+                };
+                let ends_at_ms = if resets_at_ms > said_ms {
+                    resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS)
                 } else {
                     said_ms.saturating_add(REFUSED_AFTER_RESET_MS)
                 };

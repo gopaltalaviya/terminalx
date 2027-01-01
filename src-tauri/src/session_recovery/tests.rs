@@ -443,9 +443,80 @@ fn nothing_waits_for_a_limit_that_is_over_or_has_no_end() {
     assert_eq!(stands(vec![asked(), refused(Some(start + 400 * 24 * 60 * 60 * 1000), None), ended(TurnStatus::Error)]), None, "a year away is no reset");
     assert_eq!(stands(vec![asked(), ended(TurnStatus::Error)]), None, "it failed for another reason");
     let warned = Payload::RateLimited { status: Some("allowed_warning".into()), resets_at: Some(soon as u64), window: None, message: None };
-    assert_eq!(stands(vec![asked(), warned, ended(TurnStatus::Error)]), None, "a warning refuses nothing");
+    assert_eq!(stands(vec![asked(), warned.clone(), ended(TurnStatus::Error)]), None, "a warning refuses nothing");
+    assert_eq!(stands([vec![asked()], logged(vec![warned, ended(TurnStatus::Error)])].concat()), None, "nor as the log keeps it");
+    let lost = Payload::Error { message: "Connection closed".into(), fatal: false, detail: Some("retry-after: 180".into()) };
+    assert_eq!(stands([vec![asked()], logged(vec![lost, ended(TurnStatus::Error)])].concat()), None, "a time, but no limit");
     let events = said(at, vec![asked(), refused(Some(soon), None), ended(TurnStatus::Error)]);
     assert_eq!(standing_limit(&events, "codex"), None, "another agent in the same tab has limits of its own");
+}
+
+/// What the log keeps of `payloads`.
+fn logged(mut payloads: Vec<Payload>) -> Vec<Payload> {
+    payloads.iter_mut().for_each(crate::recovery::sanitize);
+    payloads
+}
+/// What the log keeps of a turn that ended with `message`, for every agent the
+/// app runs without a terminal: Claude, Codex, and those that speak ACP.
+fn failed(message: &str) -> Vec<Payload> {
+    logged(crate::structured_chat::structured_event_to_payloads(&crate::structured_chat::StructuredEvent::TurnFailed {
+        turn_id: None, message: message.into(), recoverable: true,
+    }))
+}
+
+/// Two events as they stood in a log: the first says that it was a limit, and
+/// only the second says until when.
+#[test]
+fn the_limit_is_found_in_the_two_events_a_failed_turn_leaves_in_the_log() {
+    let error: Payload = serde_json::from_value(serde_json::json!({
+        "type": "error", "message": "Your plan's usage limit is reached. Wait for it to reset, or continue on another model.", "fatal": false,
+    })).unwrap();
+    let end: Payload = serde_json::from_value(serde_json::json!({
+        "type": "turn_completed", "status": "error", "finalText": "The agent encountered an error. Review the conversation before continuing.",
+        "durationMs": 9, "authFailed": false, "detail": "You've hit your usage limit. resets_at: 1798788402",
+    })).unwrap();
+    let limit = Some(StandingLimit { seq: 3, ends_at_ms: 1_798_788_402_000 + RESET_SKEW_BUFFER_MS });
+    let events = said("2027-01-01T07:25:25Z", vec![asked(), error.clone(), end.clone()]);
+    assert_eq!(standing_limit(&events, "claude"), limit);
+    // The turn's checkpoint is written in the background, and can come after them.
+    let late = Payload::TurnCheckpoint { seq: 3, base: "a".into(), head: "b".into() };
+    assert_eq!(standing_limit(&said("2027-01-01T07:25:25Z", vec![asked(), error.clone(), end.clone(), late]), "claude"), limit);
+    // The next message went out: what it meets is not known yet.
+    assert_eq!(standing_limit(&said("2027-01-01T07:25:25Z", vec![asked(), error, end, asked()]), "claude"), None);
+}
+
+/// What Claude says at its limit without a terminal, line by line: the plan's
+/// event, the refusal and the turn's end.
+#[test]
+fn a_claude_chat_without_a_terminal_stands_at_the_limit_its_plan_names() {
+    let mut claude = crate::structured_chat::claude_stdio::ClaudeStreamParser::new("s:t");
+    claude.begin_prompt();
+    let mut log = vec![asked()];
+    for line in [
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1771606800,"rateLimitType":"five_hour","isUsingOverage":false,"overageStatus":"rejected"},"uuid":"u-1","session_id":"c-1"}"#,
+        r#"{"type":"assistant","error":"rate_limit","session_id":"c-1","message":{"content":[{"type":"text","text":"You've hit your session limit"}]}}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit","session_id":"c-1"}"#,
+    ] {
+        for event in claude.parse_line(line, 1).events { log.extend(logged(crate::structured_chat::structured_event_to_payloads(&event))); }
+    }
+    assert!(matches!(log.as_slice(), [_, Payload::RateLimited { .. }, Payload::Error { .. }, Payload::TurnCompleted { .. }]), "{log:?}");
+    assert_eq!(standing_limit(&said("2026-02-20T15:00:00Z", log), "claude"), Some(StandingLimit { seq: 2, ends_at_ms: 1_771_606_800_000 + RESET_SKEW_BUFFER_MS }));
+}
+
+#[test]
+fn a_limit_is_found_in_the_log_however_the_agent_names_its_reset() {
+    let at = "2026-12-31T12:00:00Z";
+    let start = DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+    let stands = |message: &str| standing_limit(&said(at, [vec![asked()], failed(message)].concat()), "claude").map(|limit| limit.ends_at_ms - RESET_SKEW_BUFFER_MS - start);
+    assert_eq!(stands(r#"usage_limit_reached {"resetAt":"2026-12-31T15:00:00Z"}"#), Some(3 * 60 * 60 * 1000));
+    assert_eq!(stands("You've hit your usage limit. resets_at: 1798729200"), Some(3 * 60 * 60 * 1000));
+    // The log keeps the last line alone: the limit is in the one event, and the time in the other, a second later.
+    assert_eq!(stands("429 Too Many Requests: rate_limit exceeded\nretry-after: 180"), Some(182_000));
+    assert_eq!(stands("You've hit your usage limit.\nresets_at: 1798729200"), Some(3 * 60 * 60 * 1000));
+    // No time a program can read: nothing waits, for it would not be known until when.
+    for message in ["You've hit your usage limit.", "RESOURCE_EXHAUSTED (code 429): rate limited", "You've hit your weekly limit · resets Oct 11", "rate_limit"] {
+        assert_eq!(stands(message), None, "{message}");
+    }
 }
 
 /// Two clocks can differ. The next message then waits a minute, so that a

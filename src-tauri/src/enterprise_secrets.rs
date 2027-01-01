@@ -3959,6 +3959,7 @@ impl ApprovedSecretHandleStore {
                 message,
                 recoverable: _,
             } => scrub_str(message, &mut changed),
+            StructuredEvent::UsageLimitReached { resets_at: _, window } => scrub_opt(window, &mut changed),
             StructuredEvent::ProviderExited { code: _, stderr } => scrub_str(stderr, &mut changed),
             StructuredEvent::AuthRequired {
                 provider,
@@ -6131,6 +6132,10 @@ mod tests {
             },
             StructuredEvent::RetryNotice {
                 cause: format!("retry {sentinel}"),
+            },
+            StructuredEvent::UsageLimitReached {
+                resets_at: None,
+                window: Some(format!("window {sentinel}")),
             },
         ];
 
