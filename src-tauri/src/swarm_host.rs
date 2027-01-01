@@ -4197,6 +4197,7 @@ mod tests {
     /// The coordinator can take the work over only when it hears where it is.
     #[test]
     fn a_stopped_workers_worktree_with_work_in_it_is_named_with_the_reason() {
+        let _home = crate::store::temp_home();
         let stopped = |work: &dyn Fn(&std::path::Path)| {
             let tmp = tempfile::tempdir().unwrap();
             let repo = git_repo(tmp.path())?;

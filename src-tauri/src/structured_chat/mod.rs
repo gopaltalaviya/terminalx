@@ -170,6 +170,9 @@ struct StructuredSessionEntry {
     lent_grant: Option<(String, String)>,
     /// Monotonic identifier unique to this entry instance.
     instance_id: u64,
+    /// How many agents took this session over from one that had ended
+    /// ([`StructuredChatEngine::take_over`]).
+    taken_over: AtomicU64,
     /// Set atomically when a non-prewarm foreground start claims or creates this
     /// entry so a racing prewarm teardown can never terminate an adopted driver.
     adopted_by_foreground: AtomicBool,
@@ -1635,6 +1638,7 @@ impl StructuredChatEngine {
                 active_sidekick_drivers: Mutex::new(Vec::new()),
                 lent_grant: lent_binding.clone(),
                 instance_id,
+                taken_over: AtomicU64::new(0),
                 adopted_by_foreground: AtomicBool::new(!prewarm_only),
             });
             map.insert(key.clone(), Arc::clone(&fresh));
@@ -1971,6 +1975,17 @@ impl StructuredChatEngine {
         }
     }
 
+    /// Another agent is about to take `entry` over from one that has ended.
+    /// What that one still asks is settled now, since the end of it no longer
+    /// counts once it is told.
+    fn take_over(&self, session_key: &str, entry: &StructuredSessionEntry, provider_session_id: Option<&str>) {
+        entry.taken_over.fetch_add(1, Ordering::SeqCst);
+        let (reason, now_ms) = (exit_reason(None, ""), current_unix_ms());
+        for id in provider_session_id.into_iter().chain([session_key]) {
+            self.requests.on_process_died(id, &reason, now_ms);
+        }
+    }
+
     fn build_event_handlers(
         &self,
         session_key: &str,
@@ -2218,12 +2233,15 @@ impl StructuredChatEngine {
         let spool_exit = Arc::clone(&entry.spool);
         let outputs_exit = Arc::clone(&self.command_outputs);
         let entry_exit = Arc::clone(entry);
+        let taken_over = entry.taken_over.load(Ordering::SeqCst);
         let exit_scrub_store = Arc::clone(&self.secret_handles);
         let exit_scrub_snapshot = Arc::clone(&injected_secrets);
         let exit_stream_scrub = Arc::clone(&stream_scrub);
 
         let on_exit = move |code: Option<i32>, stderr: String| {
-            if entry_exit.stopped.load(Ordering::SeqCst) {
+            // The end is told a moment after the process is gone. The turn and
+            // the requests are another agent's if one was started meanwhile.
+            if entry_exit.stopped.load(Ordering::SeqCst) || entry_exit.taken_over.load(Ordering::SeqCst) != taken_over {
                 return;
             }
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -2432,6 +2450,7 @@ impl StructuredChatEngine {
                     }
                 }
                 let cfg = entry.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                self.take_over(&key, &entry, cfg.provider_session_id.as_deref());
                 let fresh =
                     self.spawn_driver(&key, &cfg, &[], &entry, entry.lent_grant.is_some())?;
                 // Revalidate grant liveness and entry lifecycle AFTER `spawn_driver`
@@ -3012,6 +3031,7 @@ impl StructuredChatEngine {
             active_sidekick_drivers: Mutex::new(Vec::new()),
             lent_grant: None,
             instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
+            taken_over: AtomicU64::new(0),
             adopted_by_foreground: AtomicBool::new(true),
         });
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(tab_key(session_id, tab_id), entry);
@@ -3608,6 +3628,7 @@ impl StructuredChatEngine {
                         active_sidekick_drivers: Mutex::new(Vec::new()),
                         lent_grant: None,
                         instance_id,
+                        taken_over: AtomicU64::new(0),
                         adopted_by_foreground: AtomicBool::new(true),
                     });
 
@@ -4238,6 +4259,56 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// An agent's end is told a moment after its process is gone. A message
+    /// sent in between has started another one by then, in the same
+    /// conversation: the turn and the open requests are that one's.
+    #[test]
+    fn an_end_told_late_does_not_touch_the_agent_started_since() {
+        use crate::structured_chat::runtime_request::RuntimeRequestStatus;
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = StructuredChatEngine::new();
+        engine.install_for_tests("s", "t", "token");
+        let key = tab_key("s", "t");
+        let entry = engine.entry_of("s", "t").unwrap();
+        {
+            let mut config = entry.config.lock().unwrap();
+            config.provider_session_id = Some("conversation".into());
+            config.binary = Some(dir.path().join("no-such-agent"));
+        }
+        let ends: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&ends);
+        let callback: EventCallback = Arc::new(move |spooled| {
+            if let StructuredEvent::ProviderExited { stderr, .. } = &spooled.event {
+                seen.lock().unwrap().push(stderr.clone());
+            }
+        });
+        *entry.callback.lock().unwrap() = Some(callback);
+        let asks = |id: &str| {
+            engine.requests.register(serde_json::from_value(serde_json::json!({
+                "requestId": id, "sessionKey": key, "kind": "approval", "status": "pending",
+                "capability": {"type": "live", "providerSessionId": "conversation"}, "title": "Run a command", "createdAtMs": 1,
+            })).unwrap());
+        };
+        let status = |id: &str| engine.requests.get(id).unwrap().status;
+
+        let (_, first_ended) = engine.build_event_handlers(&key, &entry, Arc::new(Vec::new()));
+        asks("first");
+        *entry.driver.lock().unwrap() = None;
+        assert!(engine.send_prompt("s", "t", "go on").is_err(), "there is no such program to start");
+        assert_eq!(status("first"), RuntimeRequestStatus::Cancelled, "nobody is left to answer");
+
+        let (_, second_ended) = engine.build_event_handlers(&key, &entry, Arc::new(Vec::new()));
+        asks("second");
+        first_ended(Some(1), "why the first ended".into());
+        assert!(ends.lock().unwrap().is_empty(), "the turn is the second one's");
+        assert_eq!(status("second"), RuntimeRequestStatus::Pending);
+
+        second_ended(Some(1), "why the second ended".into());
+        assert_eq!(*ends.lock().unwrap(), ["why the second ended"]);
+        assert_eq!(status("second"), RuntimeRequestStatus::Cancelled);
+    }
 
     #[test]
     fn structured_is_default_unless_legacy_pty_flag_is_on() {

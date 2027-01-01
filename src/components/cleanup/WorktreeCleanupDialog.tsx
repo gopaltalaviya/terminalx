@@ -194,38 +194,6 @@ export function WorktreeCleanupDialog() {
 
         {stage === "review" && (
           <>
-            {scans && (safeRows.length > 0 || blockedRows.length > 0 || (merged.ready && !autoCleanupAnywhere)) && (
-              <div data-testid="cleanup-summary" className="tx-quiet mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-3">
-                <div className="min-w-0 flex-1 text-support leading-relaxed text-muted-foreground">
-                  {safeRows.length > 0 && (
-                    <span className="text-body font-medium tabular-nums text-foreground">
-                      {formatSize(reclaimableBytes)} reclaimable across {plural(safeRows.length, "safe worktree", "safe worktrees")}
-                    </span>
-                  )}
-                  {blockedRows.length > 0 && (
-                    <span className={safeRows.length > 0 ? "block tabular-nums" : "text-body font-medium tabular-nums text-foreground"}>
-                      {formatSize(blockedBytes)} held by {plural(blockedRows.length, "worktree", "worktrees")} that cannot be removed automatically
-                    </span>
-                  )}
-                  {merged.ready && !autoCleanupAnywhere && (
-                    <span className="block">Automatic cleanup is off. Turn it on to remove merged and idle workspaces automatically.</span>
-                  )}
-                  {autoError && <span role="alert" className="block text-destructive">{autoError}</span>}
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {safeRows.length > 0 && !allSafeSelected && (
-                    <Button variant="outline" size="xs" onClick={() => setMany(safeRows.map((row) => row.key), true)}>
-                      Select all safe ({safeRows.length})
-                    </Button>
-                  )}
-                  {merged.ready && !autoCleanupAnywhere && (
-                    <Button variant="outline" size="xs" disabled={enablingAuto} onClick={enableAutoCleanup}>
-                      {enablingAuto ? <ProcessingMark size="icon" tone="current" decorative /> : null} Turn on auto-cleanup
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
             <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2 text-body">
               <label className="flex items-center gap-2">
                 <Switch checked={includeIgnored} onCheckedChange={setIncludeIgnored} aria-label="Allow worktrees with ignored local files" />
@@ -251,6 +219,39 @@ export function WorktreeCleanupDialog() {
               )}
             </div>
             <DialogScrollArea aria-label="Worktrees">
+              {/* It scrolls with the list: with it among the fixed parts, they are too tall for a small window. */}
+              {scans && (safeRows.length > 0 || blockedRows.length > 0 || (merged.ready && !autoCleanupAnywhere)) && (
+                <div data-testid="cleanup-summary" className="tx-quiet mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl px-4 py-3">
+                  <div className="min-w-0 flex-1 text-support leading-relaxed text-muted-foreground">
+                    {safeRows.length > 0 && (
+                      <span className="text-body font-medium tabular-nums text-foreground">
+                        {formatSize(reclaimableBytes)} reclaimable across {plural(safeRows.length, "safe worktree", "safe worktrees")}
+                      </span>
+                    )}
+                    {blockedRows.length > 0 && (
+                      <span className={safeRows.length > 0 ? "block tabular-nums" : "text-body font-medium tabular-nums text-foreground"}>
+                        {formatSize(blockedBytes)} held by {plural(blockedRows.length, "worktree", "worktrees")} that cannot be removed automatically
+                      </span>
+                    )}
+                    {merged.ready && !autoCleanupAnywhere && (
+                      <span className="block">Automatic cleanup is off. Turn it on to remove merged and idle workspaces automatically.</span>
+                    )}
+                    {autoError && <span role="alert" className="block text-destructive">{autoError}</span>}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {safeRows.length > 0 && !allSafeSelected && (
+                      <Button variant="outline" size="xs" onClick={() => setMany(safeRows.map((row) => row.key), true)}>
+                        Select all safe ({safeRows.length})
+                      </Button>
+                    )}
+                    {merged.ready && !autoCleanupAnywhere && (
+                      <Button variant="outline" size="xs" disabled={enablingAuto} onClick={enableAutoCleanup}>
+                        {enablingAuto ? <ProcessingMark size="icon" tone="current" decorative /> : null} Turn on auto-cleanup
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
               {!scans && (
                 <div className="flex items-center gap-2 py-6 text-support text-muted-foreground">
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Scanning worktrees…

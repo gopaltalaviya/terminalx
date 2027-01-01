@@ -35,6 +35,10 @@ pub const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum stderr tail kept in memory per provider child for diagnostics.
 pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
 
+/// How long the report of a child's end waits for the last of its stderr. A
+/// program the child started can keep stderr open long after it.
+const LAST_STDERR_WAIT: Duration = Duration::from_secs(1);
+
 /// Supported structured providers across Tier-1 native protocols, first-party
 /// ACP dialects, and generic ACP Registry / custom local ACP commands.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2034,6 +2038,17 @@ pub(crate) fn resolved_exit_code(retired: bool, raw_code: Option<i32>) -> Option
     }
 }
 
+/// What an ended child last wrote to stderr, which is read on a thread of its
+/// own: `read` is closed once that is through, and is waited for
+/// [`LAST_STDERR_WAIT`] at most. One the app retired is not asked for a reason.
+fn last_stderr(retired: bool, read: &mpsc::Receiver<()>, tail: &Mutex<Vec<u8>>) -> String {
+    if !retired {
+        let _ = read.recv_timeout(LAST_STDERR_WAIT);
+    }
+    let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+    String::from_utf8_lossy(&tail).trim().to_string()
+}
+
 enum ChildOwner {
     Spawned(Child),
     #[cfg(unix)]
@@ -2519,6 +2534,7 @@ impl StdioChild {
                 })?;
         }
 
+        let (reading_stderr, stderr_read) = mpsc::channel::<()>();
         {
             let hold_stderr = Arc::clone(&hold);
             let stderr_slot = Arc::clone(&stderr_file);
@@ -2572,6 +2588,7 @@ impl StdioChild {
                             }
                         }
                     }
+                    drop(reading_stderr);
                     hold_stderr.wait_thawed();
                     let _ = stderr_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                 })?;
@@ -2718,6 +2735,7 @@ impl StdioChild {
                         .lock()
                         .ok()
                         .and_then(|mut c| c.wait_code());
+                    let stderr_text = last_stderr(retired_for_exit.load(Ordering::SeqCst), &stderr_read, &tail_for_exit);
                     // Closed by the app: reported with no code so `on_exit` does not
                     // treat it as a provider failure. Any unretired exit (including a
                     // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
@@ -2725,10 +2743,6 @@ impl StdioChild {
                         retired_for_exit.load(Ordering::SeqCst),
                         raw_code,
                     );
-                    let stderr_text = {
-                        let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
-                        String::from_utf8_lossy(&tail).trim().to_string()
-                    };
                     on_exit(exit_code, stderr_text);
                 })?;
         }
@@ -2914,9 +2928,11 @@ impl StdioChild {
 
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         let stderr_tail_writer = Arc::clone(&stderr_tail);
+        let (reading_stderr, stderr_read) = mpsc::channel::<()>();
         thread::Builder::new()
             .name(format!("tx-structured-stderr-{pid}"))
             .spawn(move || {
+                let _reading_stderr = reading_stderr;
                 let mut reader = BufReader::new(raw_stderr);
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = reader.read(&mut buf) {
@@ -2959,6 +2975,7 @@ impl StdioChild {
                     .lock()
                     .ok()
                     .and_then(|mut c| c.wait_code());
+                let stderr_text = last_stderr(retired_for_exit.load(Ordering::SeqCst), &stderr_read, &tail_for_exit);
                 // Closed by the app: reported with no code so `on_exit` does not
                 // treat it as a provider failure. Any unretired exit (including a
                 // signal kill such as SIGKILL / OOM kill) reports a non-zero code.
@@ -2966,10 +2983,6 @@ impl StdioChild {
                     retired_for_exit.load(Ordering::SeqCst),
                     raw_code,
                 );
-                let stderr_text = {
-                    let tail = tail_for_exit.lock().unwrap_or_else(|e| e.into_inner());
-                    String::from_utf8_lossy(&tail).trim().to_string()
-                };
                 on_exit(exit_code, stderr_text);
             })?;
 
@@ -3357,6 +3370,38 @@ mod retire_tests {
     fn a_child_that_fails_by_itself_keeps_its_exit_code() {
         let (_child, exited) = spawn(fails_with_one());
         assert_eq!(exited.recv_timeout(Duration::from_secs(15)).expect("the child exits"), Some(1));
+    }
+
+    /// What a child said on stderr by the time its end is reported. It runs
+    /// `script` and then ends with code 1.
+    #[cfg(unix)]
+    fn said_at_the_end(script: &str) -> String {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("{script}\nexit 1")]);
+        let (tx, rx) = mpsc::channel();
+        let _child = StdioChild::spawn(&mut command, |_| {}, move |code, stderr| {
+            let _ = tx.send((code, stderr));
+        })
+        .expect("spawn the test child");
+        let (code, stderr) = rx.recv_timeout(Duration::from_secs(15)).expect("its end is reported");
+        assert_eq!(code, Some(1));
+        stderr
+    }
+
+    /// The reason an agent gives as it ends is part of what the chat says
+    /// about it. Here it comes a moment after the child's own end.
+    #[cfg(unix)]
+    #[test]
+    fn a_childs_end_is_reported_with_the_last_it_wrote_to_stderr() {
+        assert_eq!(said_at_the_end("(sleep 0.1; echo 'limit reached' >&2) >/dev/null &"), "limit reached");
+    }
+
+    /// A program that outlives the child holds its stderr open: the end is
+    /// reported all the same, with what there is.
+    #[cfg(unix)]
+    #[test]
+    fn a_childs_end_is_reported_while_another_program_holds_its_stderr_open() {
+        assert_eq!(said_at_the_end("echo 'limit reached' >&2; sleep 20 >/dev/null &"), "limit reached");
     }
 
     /// Finding #10: if stdio initialization fails after spawning the child

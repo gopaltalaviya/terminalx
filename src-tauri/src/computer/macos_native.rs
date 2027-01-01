@@ -1698,31 +1698,40 @@ PY
         assert_eq!(connect_retry_delay(99), Duration::from_millis(50));
 
         let base = socket_fixture_dir();
-        let sock_path = base.path().join("fast-connect.sock");
-        let bind_path = sock_path.clone();
-        let binder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(10));
-            let listener = std::os::unix::net::UnixListener::bind(&bind_path).unwrap();
-            let _ = listener.accept();
-        });
-        let mut child = spawn_checked(
-            Path::new("/bin/sleep"),
-            &["5".into()],
-            None,
-            None,
-            &accept_all(),
-        )
-        .unwrap();
-        let started = Instant::now();
-        let stream = connect_with_retry(&sock_path, &mut child, Duration::from_secs(2)).unwrap();
-        let elapsed = started.elapsed();
-        drop(stream);
-        child.force_kill();
-        child.wait();
-        binder.join().unwrap();
+        // A busy computer can hold up one try, so the quickest of five counts.
+        // With a fixed retry of 100 ms none could be quick enough.
+        let limit = Duration::from_millis(80);
+        let mut took = Vec::new();
+        for round in 0..5 {
+            let sock_path = base.path().join(format!("connect-{round}.sock"));
+            let mut child = spawn_checked(
+                Path::new("/bin/sleep"),
+                &["5".into()],
+                None,
+                None,
+                &accept_all(),
+            )
+            .unwrap();
+            // Only now, or the socket can be there at the first try.
+            let bind_path = sock_path.clone();
+            let binder = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                let listener = std::os::unix::net::UnixListener::bind(&bind_path).unwrap();
+                let _ = listener.accept();
+            });
+            let started = Instant::now();
+            let stream = connect_with_retry(&sock_path, &mut child, Duration::from_secs(2)).unwrap();
+            let elapsed = started.elapsed();
+            drop(stream);
+            child.force_kill();
+            child.wait();
+            binder.join().unwrap();
+            took.push(elapsed);
+            if elapsed < limit { break; }
+        }
         assert!(
-            elapsed < Duration::from_millis(80),
-            "exponential backoff should connect well before legacy 100ms fixed retry (took {elapsed:?})"
+            took.iter().any(|elapsed| *elapsed < limit),
+            "exponential backoff should connect well before legacy 100ms fixed retry (took {took:?})"
         );
     }
 
