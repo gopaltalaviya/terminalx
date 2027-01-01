@@ -1,0 +1,35 @@
+name: Windows render test
+on:
+  push:
+    branches: [ci/windows-render-test]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: What PowerShell 7 misses
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+          $text = Get-Content -Raw native/computer-use-windows/runtime.ps1
+          $source = [regex]::Match($text, '(?s)using System;\r?\nusing System\.Collections\.Generic;.*?\r?\n["'']@').Value -replace '\r?\n["'']@$', ''
+          "source: $($source.Length) characters"
+          $base = @([Windows.Automation.AutomationElement].Assembly.Location, [Windows.Automation.ControlType].Assembly.Location, [System.Windows.Rect].Assembly.Location)
+          foreach ($more in @(@(), @("System.Collections"), @("System.Collections", "System.Runtime.InteropServices"))) {
+            "--- with: $($more -join ', ')"
+            $errs = $null
+            Add-Type -TypeDefinition $source -ReferencedAssemblies ($base + $more) -OutputAssembly "$env:TEMP\t$([guid]::NewGuid().ToString('N')).dll" -OutputType Library -ErrorAction SilentlyContinue -ErrorVariable errs
+            if ($errs) { $errs | ForEach-Object { ($_.ToString() -split "`n")[0] } } else { "compiled" }
+          }
+      - name: The render test in PowerShell 7
+        if: always()
+        shell: pwsh
+        run: ./native/computer-use-windows/runtime-render.test.ps1
+      - name: The render test in Windows PowerShell
+        if: always()
+        shell: powershell
+        run: ./native/computer-use-windows/runtime-render.test.ps1
