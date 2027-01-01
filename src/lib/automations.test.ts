@@ -14,12 +14,13 @@ vi.mock("@/lib/notify", () => ({ noteAutomationFailure, noteAutomationWaits }));
 const runNow = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 const runs = vi.hoisted(() => vi.fn());
+const takeNotice = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("@/lib/api", () => ({
-  automationsApi: { list, issueStates: vi.fn(async () => []), runNow, runs },
+  automationsApi: { list, issueStates: vi.fn(async () => []), runNow, runs, takeNotice },
   errorMessage: (cause: unknown) => String(cause),
 }));
 
-const { bootAutomations, getAutomationStore, loadAutomationRuns, runAutomationNow } = await import("./automations");
+const { bootAutomations, getAutomationStore, loadAutomationRuns, refreshAutomations, runAutomationNow } = await import("./automations");
 
 function run(runId: string, runNumber: number): AutomationRun {
   return { runId, runNumber, automationId: "a1", trigger: "manual", status: "pending", repeatCount: 1 };
@@ -90,15 +91,56 @@ describe("a run behind a paused queue", () => {
 });
 
 describe("a list that cannot be read", () => {
-  it("is not an empty one: it says why, keeps what was read, and is well again once it is read", async () => {
+  const noAnswer = "The TerminalX runtime did not answer runtime.session.automations within 10 seconds.";
+  const damaged = "The file with your automations and duties is damaged.\n/data/automations.json: expected value";
+  const attached = async () => { handlers.get("local_runtime_reattached")!({ payload: null }); await vi.advanceTimersByTimeAsync(0); };
+  beforeEach(async () => {
     await bootAutomations();
+    vi.useFakeTimers();
     handlers.get("automations_changed")!({ payload: [{ id: "a1", name: "Nightly" }] });
-    list.mockRejectedValueOnce("the runtime does not answer");
-    handlers.get("local_runtime_reattached")!({ payload: null });
-    await vi.waitFor(() => expect(getAutomationStore().error).toBe("the runtime does not answer"));
-    expect(getAutomationStore().automations.map((automation) => automation.name)).toEqual(["Nightly"]);
-    handlers.get("local_runtime_reattached")!({ payload: null });
-    await vi.waitFor(() => expect(getAutomationStore()).toMatchObject({ error: null, loaded: true, automations: [] }));
+    list.mockReset().mockResolvedValue([]);
+    takeNotice.mockClear();
+  });
+  afterEach(() => { handlers.get("automations_changed")!({ payload: [] }); vi.useRealTimers(); });
+
+  it("is read again by itself before anybody hears of it", async () => {
+    list.mockRejectedValueOnce(noAnswer);
+    await attached();
+    expect(getAutomationStore()).toMatchObject({ error: null, automations: [{ name: "Nightly" }] });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(getAutomationStore()).toMatchObject({ error: null, automations: [] });
+  });
+
+  it("says why when that did not help, keeps what was read, and is well again by itself", async () => {
+    list.mockRejectedValue(noAnswer);
+    await attached();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getAutomationStore()).toMatchObject({ error: noAnswer, automations: [{ name: "Nightly" }] });
+    await vi.advanceTimersByTimeAsync(5_000 + 15_000 + 60_000);
+    expect(list).toHaveBeenCalledTimes(5);
+    list.mockResolvedValue([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getAutomationStore()).toMatchObject({ error: null, loaded: true, automations: [] });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(list, "and not read for ever").toHaveBeenCalledTimes(6);
+  });
+
+  it("is said at once to a person who asked, and when reading again cannot help", async () => {
+    list.mockRejectedValueOnce(noAnswer);
+    await refreshAutomations().catch(() => {});
+    expect(getAutomationStore().error).toBe(noAnswer);
+    list.mockRejectedValue(damaged);
+    await attached();
+    expect(getAutomationStore().error).toBe(damaged);
+    list.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(list, "a damaged file does not mend by itself").not.toHaveBeenCalled();
+  });
+
+  it("asks after each read whether a damaged file was put right", async () => {
+    await refreshAutomations();
+    expect(takeNotice).toHaveBeenCalledTimes(1);
   });
 });
 

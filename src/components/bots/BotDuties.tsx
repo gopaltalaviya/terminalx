@@ -4,6 +4,7 @@ import { ProcessingMark, WorkingIndicator } from "@/components/ui/StatusPinwheel
 import { Button } from "@/components/ui/button";
 import { StateWord } from "@/components/ui/page";
 import { OnyxTimePicker } from "@/components/ui/select";
+import { AutomationsUnreadable } from "@/components/automations/AutomationsUnreadable";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { errorMessage } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
@@ -21,7 +22,6 @@ import { dutyAt } from "@/lib/botCalendar";
 import { builtinOf } from "@/lib/botSuggestions";
 import { BotDuty, isDutyShellQuarantined } from "./BotDuty";
 import { BotDutyEditor } from "./BotDutyEditor";
-import { DutiesUnreadable } from "./DutiesUnreadable";
 import { ChatAppDialog } from "./BotChatApps";
 import type { WakeGroup } from "./BotDutyWake";
 import { DutiesCalendar, DutiesViewSwitch, type DutiesView } from "./DutiesCalendar";
@@ -177,7 +177,9 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
           <Button size="sm" variant="secondary" onClick={() => setScreen({ kind: "edit", id: null })} data-testid="duty-add"><Plus /> Add a duty</Button>
         </div>
         <p className="mt-2 text-support text-muted-foreground">What wakes {bot.name}. A quick check runs first; the model runs only when there is something to say.</p>
-        {stateError && shownStateError && (
+        {/* What keeps the duties from being read keeps this from it too, and is said once. */}
+        <AutomationsUnreadable what="duties" className="mt-3" />
+        {stateError && shownStateError && !automations.error && (
           <MachineHostError
             error={shownStateError}
             onRestarted={() => { setRestartFailure(null); reload(); }}
@@ -185,8 +187,6 @@ export function BotDuties({ bot, onOpenSession }: { bot: Bot; onOpenSession: (se
             className="mt-3"
           />
         )}
-        {/* The runtime that does not answer is said once, above. */}
-        {!stateError && <DutiesUnreadable className="mt-3" />}
         {!automations.loaded ? (
           <p className="mt-6 flex items-center gap-2 text-body text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>
         ) : duties.length === 0 ? !automations.error && (

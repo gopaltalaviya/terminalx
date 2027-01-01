@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Moon, Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { AutomationsUnreadable } from "@/components/automations/AutomationsUnreadable";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -161,7 +162,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
     // A week that could not be read leaves nothing of the one before drawn under the error.
     calendarApi.week(botId, week, firstDay).then((value) => { if (live) { setData(value); setError(null); } }, (cause) => { if (live) { setData(null); setError(errorMessage(cause)); } });
     return () => { live = false; };
-  }, [botId, week, changeKey, tick, epoch, firstDay]);
+  }, [botId, week, changeKey, tick, epoch, firstDay, automations.error]);
   // Only while the window is shown: hidden, nothing ticks, and on coming back the week is read again at once.
   useEffect(() => {
     let timers: number[] = [];
@@ -414,7 +415,9 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
       <div className="@container/calendar flex min-h-0 flex-1 border-t border-hairline">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col @4xl/calendar:flex-row">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto px-4 pt-3 pb-3 scrollbar-thin @2xl/calendar:px-6" data-testid="calendar-main">
-          {error && <WeekError error={error} onRestarted={() => { setError(null); setTick((value) => value + 1); }} />}
+          {/* The week is read from the same list. */}
+          <AutomationsUnreadable what="duties" className="mb-2" />
+          {error && !automations.error && <WeekError error={error} onRestarted={() => { setError(null); setTick((value) => value + 1); }} />}
           {moveError && pending && (
             <MachineHostError error={moveError} onRestarted={() => { setMoveError(null); move(pending); }} onFailed={setMoveError} className="mb-2" />
           )}

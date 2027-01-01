@@ -219,6 +219,11 @@ impl Sessions {
         self.call("runtime.session.automationDelete", json!({"id":id}))
     }
 
+    /// Only where the saved automations are damaged beyond repair ([`crate::store::automations::start_over`]).
+    pub fn start_automations_over(&self) -> Result<()> {
+        self.call("runtime.session.automationsStartOver", json!({}))
+    }
+
     /// Room for an automation's longest first check (Try it waits for it)
     /// plus the usual call.
     fn precheck_timeout() -> std::time::Duration {

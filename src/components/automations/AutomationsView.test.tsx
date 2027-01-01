@@ -1618,7 +1618,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     try {
       render(<AutomationsView />);
       const notice = screen.getByTestId("automations-unreadable");
-      expect(notice.textContent).toContain("cannot be read");
+      expect(notice.textContent).toContain("Couldn't read the automations");
       expect(notice.textContent).toContain("automations.json is damaged");
       expect(screen.queryByTestId("automations-empty-state")).toBeNull();
       const { refreshAutomations } = await import("@/lib/automations");

@@ -1041,6 +1041,8 @@ fn duties_that_could_not_be_made_at_hire_are_made_later() {
     assert!(whole.len() > 2, "{whole:?}");
     let file = crate::store::root().unwrap().join("automations.json");
     let kept = std::fs::read(&file).unwrap();
+    // No copy to put back: it cannot be read until somebody repairs it.
+    std::fs::remove_file(file.with_file_name("automations-copy.json")).unwrap();
     std::fs::write(&file, "{broken").unwrap();
     let iris = rig.hire("cto", "Iris");
     std::fs::write(&file, kept).unwrap();

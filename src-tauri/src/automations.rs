@@ -1087,6 +1087,13 @@ pub fn remove_definition(app: &impl AutomationHost, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Begin with no automations where their damaged file cannot be put right.
+pub fn start_over(app: &impl AutomationHost) -> Result<()> {
+    automation_store::start_over()?;
+    emit_definitions(app);
+    Ok(())
+}
+
 pub fn emit_definitions(app: &impl AutomationHost) {
     if let Ok(values) = automation_store::list() {
         app.sink().emit("automations_changed", &values);

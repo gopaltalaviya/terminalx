@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Calendar, ChevronRight, MessageSquarePlus, Moon, Play, Plus } from "@/icons";
 import { FoldBody } from "@/components/ui/Fold";
+import { AutomationsUnreadable } from "@/components/automations/AutomationsUnreadable";
 import { StateWord } from "@/components/ui/page";
 import {
   AddBotAppsModal,
@@ -20,7 +21,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
-import { loadAutomationRuns, refreshAutomations, useAutomationStore } from "@/lib/automations";
+import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
 import { refreshChatApps, useChatApps, useChatAppsError } from "@/lib/botChatApps";
 import { cancelBotCheckin, formatCheckinIn, formatRemainingCount, useBotCheckins } from "@/lib/botCheckins";
 import { allBotSessions, botChats, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
@@ -402,7 +403,7 @@ function HomeTab({
           </ul>
         )}
 
-        {automations.error && <ReadAgain what="the duties" error={automations.error} onRetry={() => refreshAutomations().catch(() => {})} testId="inspector-duties-unreadable" />}
+        <AutomationsUnreadable what="duties" />
         {duties.length === 0 && !automations.error && <p className="px-2 text-support text-muted-foreground">None yet. Ask {bot.name} in chat to do something on a schedule, or when something happens.</p>}
 
         {dutyState?.quietHours && (

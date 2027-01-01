@@ -3274,6 +3274,20 @@ pub async fn automation_delete(window: tauri::WebviewWindow, state: State<'_, Ap
     tauri::async_runtime::spawn_blocking(move || sessions.delete_automation(&id).map_err(err)).await.map_err(err)?
 }
 
+/// Begin with no automations where their file is damaged and there is no copy to put back.
+#[tauri::command]
+pub async fn automations_start_over(window: tauri::WebviewWindow, state: State<'_, AppState>) -> CmdResult<()> {
+    require_main_window(&window)?;
+    let sessions = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || sessions.start_automations_over().map_err(err)).await.map_err(err)?
+}
+
+/// What became of damaged automations since this was last asked.
+#[tauri::command]
+pub async fn take_automations_notice() -> CmdResult<Option<index::ListNotice>> {
+    tauri::async_runtime::spawn_blocking(crate::store::automations::take_notice).await.map_err(err)?.map_err(err)
+}
+
 /// What this computer still needs before the automation can be switched on.
 #[tauri::command]
 pub async fn automation_readiness(state: State<'_, AppState>, input: crate::automations::AutomationInput) -> CmdResult<serde_json::Value> {

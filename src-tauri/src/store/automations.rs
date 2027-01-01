@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::automations::ticket_claims::Waits;
 use crate::automations::{Automation, AutomationRun, AutomationRunStatus};
 
+#[path = "automations_backup.rs"]
+mod backup;
+pub use backup::{start_over, take_notice};
+
 /// How many finished runs each automation's log keeps; older ones are dropped.
 pub const RUN_RETENTION: usize = 100;
 /// Hysteresis threshold before compacting `runs.jsonl` back down to
@@ -147,8 +151,8 @@ pub(crate) fn list_cached_with_root() -> Result<(PathBuf, Arc<Vec<Automation>>)>
     #[cfg(test)]
     TEST_DEFINITIONS_READS.with(|count| count.set(count.get() + 1));
 
-    let loaded = match super::read_json::<AutomationFile>(&path) {
-        Ok(file) => file.unwrap_or_default().automations,
+    let loaded = match backup::read(&path) {
+        Ok(automations) => automations,
         Err(error) => {
             invalidate_definitions_cache(&path);
             return Err(error);
@@ -199,12 +203,8 @@ pub fn save(automations: &[Automation]) -> Result<()> {
 
 fn save_unlocked(automations: &[Automation]) -> Result<()> {
     let path = definitions_path()?;
-    let result = super::write_json(
-        &path,
-        &AutomationFile {
-            automations: automations.to_vec(),
-        },
-    );
+    let file = AutomationFile { automations: automations.to_vec() };
+    let result = backup::save(&path, &file);
     invalidate_definitions_cache(&path);
     result
 }
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "written by a newer one");
     }
 
-    fn automation() -> Automation {
+    pub(super) fn automation() -> Automation {
         Automation {
             tickets: None,
             id: "auto-1".into(),
@@ -853,8 +853,9 @@ mod tests {
         assert_eq!(get(&definition.id).unwrap(), definition);
         assert_eq!(TEST_DEFINITIONS_READS.with(|c| c.get()), 1);
 
-        // Corrupting automations.json externally invalidates cache and keeps returning Err.
+        // Corrupting automations.json externally invalidates cache and keeps returning Err while there is no copy of it.
         let defs_path = definitions_path().unwrap();
+        std::fs::remove_file(defs_path.with_file_name("automations-copy.json")).unwrap();
         std::fs::write(&defs_path, "{broken").unwrap();
         assert!(list_cached().is_err());
         assert!(list_cached().is_err());
