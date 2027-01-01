@@ -1,0 +1,56 @@
+name: Icon test on a Mac and the CI scripts' tests
+
+# One commit on top of main: this file and the two patches.
+on:
+  push:
+    branches: [ci/mac-icon-test]
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: As it was, which has to fail
+        run: |
+          git show HEAD~1:infra/ci-runners/test_macos_rust.py > infra/ci-runners/was_macos_rust.py
+          if (cd infra/ci-runners && python3 -m unittest was_macos_rust); then echo "it did not fail"; exit 1; fi
+          rm infra/ci-runners/was_macos_rust.py
+      - name: With the patch
+        run: python3 -m unittest discover -s infra/ci-runners -p 'test_*.py'
+
+  icons:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install --quiet Pillow==11.1.0
+      - name: How the launcher finds its program
+        run: grep -n "exec " mobile/node_modules/.bin/expo
+      - name: As it was, which has to fail
+        run: |
+          git show HEAD~1:scripts/test_compiled_icons.py > scripts/was_compiled_icons.py
+          if python3 scripts/was_compiled_icons.py; then echo "it did not fail"; exit 1; fi
+          rm scripts/was_compiled_icons.py
+      - name: With the patch
+        run: python3 scripts/test_compiled_icons.py
