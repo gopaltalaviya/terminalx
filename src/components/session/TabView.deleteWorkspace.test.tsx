@@ -148,6 +148,8 @@ describe("the chat's Delete workspace action", () => {
     // Not before the conversation has had five prompts.
     const early = { turns: Array.from({ length: 4 }, () => ({ completed: { status: "ok" } })) } as unknown as Transcript;
     expect(handoffsFor(early, true)).toBeUndefined();
+    // A long chat has had them, though only its last turns are loaded.
+    expect(handoffsFor(early, true, undefined, true, null, true)?.map((step) => step.label)).toEqual(["Commit", "Create PR", "Run it"]);
     expect(handoffsFor(early, true, run)).toEqual([{ label: "Delete workspace", run }]);
   });
 

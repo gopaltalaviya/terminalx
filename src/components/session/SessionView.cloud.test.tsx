@@ -994,11 +994,11 @@ describe("cloud session actions", () => {
     }
   });
 
-  it("shows the end of a long chat on a paired computer, says that earlier messages are missing when they could not be read, and reads them again", async () => {
+  it("shows the end of a long chat on a paired computer, and reads what came before when somebody scrolls up, tries again or searches", async () => {
     const ask = (text: string) => ev({ type: "user_message", text, queued: false } as Payload);
     const answer = (text: string) => ev({ type: "assistant_text", text } as Payload);
-    runtime.events = [ask("The first question"), answer("The first answer"), ask("The last question"), answer("The last answer")];
-    runtime.tabs = [tabInfo({ status: "completed", lastSeq: runtime.events[3].seq })];
+    runtime.events = [ask("The first question"), answer("The first answer"), ask("The next question"), answer("The next answer"), ask("The last question"), answer("The last answer")];
+    runtime.tabs = [tabInfo({ status: "completed", lastSeq: runtime.events[5].seq })];
     const send = runtime.send.bind(runtime);
     let refuses = true;
     runtime.send = (frame) => {
@@ -1009,22 +1009,43 @@ describe("cloud session actions", () => {
       }
       return send(frame);
     };
+    const connected = { state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.3.0", authority: "manage",
+      capabilities: ["session/1", "session/2", "session-tail/1"] } as WorkspaceConnectionState;
     paired.client = client;
     paired.session = { ...runtimeSession(), projectId: "p1" };
     try {
       selectSessionTab("machine:m1:p1:s-1", { kind: "agent", id: "t-1" });
       render(wrap(<PairedHarness />));
-      await act(async () => runtime.emit({ state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.3.0", authority: "manage",
-        capabilities: ["session/1", "session/2", "session-tail/1"] } as WorkspaceConnectionState));
+      await act(async () => runtime.emit(connected));
       await screen.findByText("The last answer");
-      expect(screen.queryByText("The first question")).toBeNull();
+      expect(screen.queryByText("The next question")).toBeNull();
+      expect(runtime.methods("session.tail"), "nobody has asked for more").toHaveLength(1);
+      fireEvent.wheel(document.querySelector("[data-chat-scroller]")!, { deltaY: -40 });
       const missing = await screen.findByTestId("chat-load-earlier-error");
 
       refuses = false;
       await act(async () => within(missing).getByRole("button", { name: "Retry" }).click());
-      await waitFor(() => expect(getTabLog("s-1", "t-1").hasMoreOlder).toBe(false));
-      expect(getTabLog("s-1", "t-1").events.map((event) => event.seq)).toEqual(runtime.events.map((event) => event.seq));
+      const here = () => getTabLog("s-1", "t-1").events.map((event) => event.seq);
+      const whole = runtime.events.map((event) => event.seq);
+      await waitFor(() => expect(here()).toEqual(whole.slice(2)));
       await waitFor(() => expect(screen.queryByTestId("chat-load-earlier-error")).toBeNull());
+      // The search looks through all of it, or says what is missing.
+      refuses = true;
+      const chat = document.querySelector<HTMLElement>("[data-find-scope='chat']")!;
+      chat.focus();
+      fireEvent.keyDown(chat, { key: "f", ctrlKey: true });
+      const search = await screen.findByRole("search", { name: "Find in chat" });
+      await waitFor(() => expect(within(search).getByRole("alert").textContent).toMatch(/^Couldn't read earlier messages/));
+      // The connection breaks off and comes back: nothing is read by itself, and the search does not claim it is.
+      const asked = runtime.methods("session.tail").length;
+      await act(async () => runtime.emit({ state: "suspended" } as WorkspaceConnectionState));
+      await act(async () => runtime.emit(connected));
+      expect(runtime.methods("session.subscribe").length, "it follows again").toBeGreaterThan(1);
+      expect(runtime.methods("session.tail")).toHaveLength(asked);
+      expect(within(search).getByRole("alert")).toBeTruthy();
+      refuses = false;
+      fireEvent.click(within(search).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(here()).toEqual(whole));
     } finally {
       paired.client = null;
     }

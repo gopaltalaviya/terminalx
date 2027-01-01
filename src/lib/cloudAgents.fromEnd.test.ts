@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { applyLiveTabs, attachCloudAgentTab, getCloudAgents, resetCloudAgents } from "./cloudAgents";
-import { dropTabLog, getTabLog, loadAllOlderTabEvents, subscribeTabLog } from "./agentEvents";
+import { dropTabLog, getTabLog, loadAllOlderTabEvents, loadOlderTabEvents, subscribeTabLog } from "./agentEvents";
 
 /** A paired computer: no organization. */
 const scope = { organizationId: "", workspaceId: "studio" };
@@ -17,9 +17,10 @@ const tabInfo = (fields: Partial<AgentTabInfo> = {}): AgentTabInfo => ({
   sessionId: "s-1", tabId: "t-1", title: null, harness: "claude", model: "", effort: null, permissionMode: "manual", status: "idle", process: "running",
   pendingPermissions: [], followUps: [], lastSeq: 0, created: "2026-09-29T00:00:00Z", modified: "2026-09-29T00:00:00Z", ...fields,
 });
-const said = (seq: number, history = ""): AgentEvent => ({
+/** Every third event is a question, so each piece of three holds one. */
+const said = (seq: number, history = "", question = seq % 3 === 0): AgentEvent => ({
   id: `e${history}${seq}`, seq, sessionId: "s-1", tabId: "t-1", harness: "claude", ts: "2026-09-29T00:00:00Z",
-  payload: { type: "assistant_text", text: `line ${seq}` } as Payload,
+  payload: (question ? { type: "user_message", text: `question ${seq}`, queued: false } : { type: "assistant_text", text: `line ${seq}` }) as Payload,
 });
 const upTo = (last: number, history = "") => Array.from({ length: last }, (_, at) => said(at + 1, history));
 const seqs = () => getTabLog("s-1", "t-1").events.map((event) => event.seq);
@@ -73,6 +74,8 @@ async function follow(one: ReturnType<typeof device>) {
   following.push(stop);
   return stop;
 }
+/** What search, "Copy chat" and an earlier conversation ask for. */
+const all = () => loadAllOlderTabEvents("s-1", "t-1");
 /** Older pieces stay on their way until `arrive`. */
 function held(one: ReturnType<typeof device>) {
   let arrive = () => {};
@@ -88,11 +91,43 @@ afterEach(() => {
 });
 
 describe("a long chat on a paired computer", () => {
-  it("shows its end at once, and the rest in front of it in one go", async () => {
+  it("shows its end at once and asks for no more, until somebody scrolls up", async () => {
+    const studio = device(upTo(10));
+    await follow(studio);
+    await new Promise((done) => setTimeout(done));
+    expect(seqs()).toEqual([8, 9, 10]);
+    expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true });
+    expect(studio.client.readSessionTail).toHaveBeenCalledTimes(1);
+    await loadOlderTabEvents("s-1", "t-1");
+    expect(seqs(), "one piece more").toEqual([5, 6, 7, 8, 9, 10]);
+    expect(studio.client.readSessionTail).toHaveBeenCalledTimes(2);
+  });
+
+  it("has the whole last turn from its question on, though that is longer than one piece, and nothing before it", async () => {
+    const long = Array.from({ length: 13 }, (_, at) => said(at + 1, "", at + 1 === 2 || at + 1 === 5));
+    const studio = device(long);
+    const answer = studio.client.readSessionTail.getMockImplementation()!;
+    studio.client.readSessionTail.mockImplementation(async (session, tab, before) => {
+      if (before === 8) throw new Error("The connection was lost.");
+      return answer(session, tab, before);
+    });
+    await follow(studio);
+    await vi.waitFor(() => expect(getTabLog("s-1", "t-1").olderLoadError).toBeTruthy());
+    expect(seqs()).toEqual([8, 9, 10, 11, 12, 13]);
+    // It broke off before the question: that is still missing when the connection is back.
+    studio.client.readSessionTail.mockImplementation(answer);
+    studio.resumes(13);
+    await vi.waitFor(() => expect(seqs()).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13]));
+    await new Promise((done) => setTimeout(done));
+    expect(seqs(), "the turn before is not read").toHaveLength(9);
+    expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true, loadingOlder: false, olderLoadError: undefined });
+  });
+
+  it("puts the rest in front in one go for whoever needs all of it", async () => {
     const studio = device(upTo(10));
     const arrive = held(studio);
     await follow(studio);
-    expect(seqs()).toEqual([8, 9, 10]);
+    void all();
     expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true, loadingOlder: true });
     expect(getCloudAgents(scope).tabs[0]).toMatchObject({ historyRead: true, live: true });
     expect(studio.client.subscribeSession.mock.calls[0]![3]).toMatchObject({ sinceCursor: "1:e:10" });
@@ -111,6 +146,7 @@ describe("a long chat on a paired computer", () => {
     const studio = device(upTo(10));
     const arrive = held(studio);
     await follow(studio);
+    void all();
     studio.says(said(11));
     expect(seqs()).toEqual([8, 9, 10, 11]);
     arrive();
@@ -128,31 +164,39 @@ describe("a long chat on a paired computer", () => {
       return answer(session, tab, before);
     });
     await follow(studio);
-    await vi.waitFor(() => expect(getTabLog("s-1", "t-1").olderLoadError).toBe("The connection was lost."));
+    await all();
+    expect(getTabLog("s-1", "t-1").olderLoadError).toBe("The connection was lost.");
     expect(seqs()).toEqual([5, 6, 7, 8, 9, 10]);
     expect(getTabLog("s-1", "t-1").hasMoreOlder).toBe(true);
 
     studio.client.readSessionTail.mockImplementation(answer);
     studio.history = upTo(12);
     studio.resumes(10);
-    await vi.waitFor(() => expect(seqs()).toEqual(counted(12)));
-    expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: false, olderLoadError: undefined });
+    await new Promise((done) => setTimeout(done));
+    // Nothing is read by itself: whoever asked is still told of it, and offered to try again.
+    expect(seqs()).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true, loadingOlder: false, olderLoadError: "The connection was lost." });
+    await all();
+    expect(seqs()).toEqual(counted(12));
   });
 
   it("reads no further once nobody follows it, and goes on when somebody does again", async () => {
     const studio = device(upTo(10));
     const arrive = held(studio);
-    (await follow(studio))();
+    const stop = await follow(studio);
+    void all();
+    stop();
     arrive();
     await vi.waitFor(() => expect(getTabLog("s-1", "t-1").loadingOlder).toBe(false));
     expect(studio.client.readSessionTail).toHaveBeenCalledTimes(2);
     expect(getTabLog("s-1", "t-1").hasMoreOlder).toBe(true);
     // Whoever needs all of it meanwhile is told that it is not there.
-    await loadAllOlderTabEvents("s-1", "t-1");
+    await all();
     expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true, olderLoadError: "The device this chat is on is not connected." });
 
     await follow(studio);
-    await vi.waitFor(() => expect(seqs()).toEqual(counted(10)));
+    await all();
+    expect(seqs()).toEqual(counted(10));
     expect(studio.client.subscribeSession.mock.calls[1]![3]).toMatchObject({ sinceCursor: "1:e:10" });
   });
 
@@ -172,23 +216,25 @@ describe("a long chat on a paired computer", () => {
       return says(session, tab, before);
     });
     await follow(studio);
-    await vi.waitFor(() => expect(getTabLog("s-1", "t-1").olderLoadError).toBeTruthy());
+    await all();
     expect(getTabLog("s-1", "t-1")).toMatchObject({ oldestLoadedSeq: 5, leadingConversation: "second" });
     // The next one says nothing, and then it breaks off again.
     breaksAt = 2;
-    studio.resumes(10);
-    await vi.waitFor(() => expect(getTabLog("s-1", "t-1").oldestLoadedSeq).toBe(2));
+    await all();
+    expect(getTabLog("s-1", "t-1").oldestLoadedSeq).toBe(2);
     expect(getTabLog("s-1", "t-1")).toMatchObject({ hasMoreOlder: true, leadingConversation: "second" });
   });
 
   it("is there again when its events were dropped here meanwhile", async () => {
     const studio = device(upTo(10));
     const stop = await follow(studio);
-    await vi.waitFor(() => expect(seqs()).toEqual(counted(10)));
+    await all();
     stop();
     dropTabLog("s-1", "t-1");
     await follow(studio);
-    await vi.waitFor(() => expect(seqs()).toEqual(counted(10)));
+    expect(seqs()).toEqual([8, 9, 10]);
+    await all();
+    expect(seqs()).toEqual(counted(10));
   });
 
   it("goes on reading when one of two places that show it is closed", async () => {
@@ -196,6 +242,7 @@ describe("a long chat on a paired computer", () => {
     const arrive = held(studio);
     const first = await follow(studio);
     const second = await follow(studio);
+    void all();
     first();
     arrive();
     await vi.waitFor(() => expect(seqs()).toEqual(counted(10)));
@@ -206,6 +253,7 @@ describe("a long chat on a paired computer", () => {
     const studio = device(upTo(10));
     const arrive = held(studio);
     await follow(studio);
+    void all();
     studio.history = upTo(11);
     studio.startedAgain();
     expect(seqs()).toEqual(counted(11));
@@ -219,6 +267,7 @@ describe("a long chat on a paired computer", () => {
     const studio = device(upTo(10));
     const arrive = held(studio);
     await follow(studio);
+    void all();
     studio.history = upTo(2, "new-");
     applyLiveTabs(scope, [tabInfo({ lastSeq: 2, history: "generation-2" })]);
     await vi.waitFor(() => expect(getTabLog("s-1", "t-1").events.map((event) => event.id)).toEqual(["enew-1", "enew-2"]));

@@ -903,14 +903,15 @@ export async function loadOlderTabEvents(sessionId: string, tabId: string): Prom
  * go: a chat is built again from its start whenever something is put before
  * it, so adding page by page took a long chat ever longer.
  * Awaits any in-flight older-page fetch and retries past a stale prior error.
+ * `enough`: read no further than the page for which it is true.
  */
-export async function loadAllOlderTabEvents(sessionId: string, tabId: string): Promise<void> {
+export async function loadAllOlderTabEvents(sessionId: string, tabId: string, enough?: (page: AgentEvent[]) => boolean): Promise<void> {
   const k = key(sessionId, tabId);
   for (;;) {
     const log = logs.get(k);
     if (!log?.hasMoreOlder) return;
     const token = historyReadToken(log);
-    const joined = await readAllOlder(sessionId, tabId, token);
+    const joined = await readAllOlder(sessionId, tabId, token, enough);
     // History was read again meanwhile (a resume, a new connection), which dropped these reads. The chat is still
     // the same one, and whoever asked still waits for all of it.
     const now = logs.get(k);
@@ -919,7 +920,7 @@ export async function loadAllOlderTabEvents(sessionId: string, tabId: string): P
 }
 
 /** Resolves to false when what was read no longer joins on to what is loaded, and has to be read again from there. */
-async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<typeof historyReadToken>): Promise<boolean> {
+async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<typeof historyReadToken>, enough?: (page: AgentEvent[]) => boolean): Promise<boolean> {
   const k = key(sessionId, tabId);
 
   // Await any in-flight older-page fetch (or concurrent loadAllOlderTabEvents) for this generation.
@@ -989,7 +990,7 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
       if (page.events.length > 0) {
         fetchedPages.push(page.events);
       }
-      if (!hasMoreOlder || !further) break;
+      if (!hasMoreOlder || !further || enough?.(page.events)) break;
     }
 
     const current = logs.get(k);
@@ -1236,7 +1237,7 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
   touch(k, true);
 }
 
-/** Show the end of a chat on another device, of which nothing is here yet. Its older turns are read with `loadAllOlderTabEvents`. */
+/** Show the end of a chat on another device, of which nothing is here yet. Its older turns are read as those of a chat here, when they are asked for. */
 export function showTabEnd(sessionId: string, tabId: string, page: EventsTailPage): boolean {
   const log = getLog(key(sessionId, tabId));
   if (log.events.length || !page.events.length) return false;

@@ -1088,6 +1088,9 @@ function noteCaughtUp(sessionId: string, tabId: string, feed: object, on: boolea
   setFeedContinuity(sessionId, tabId, feeds.size > 0);
 }
 
+/** Whether a turn begins among these events with what the reader asked. */
+const asks = (events: AgentEvent[]) => events.some((event) => !event.subagent && event.payload.type === "user_message" && !event.payload.queued);
+
 /**
  * Stream a tab live. Call only while the connection is up: reading never
  * wakes compute. Resumes after the cached cursor; overlapping replays are
@@ -1124,7 +1127,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       if (!ended) holdPieces(sessionId, tabId);
     }
   });
-  // A machine hands out a chat from its end: that is shown and followed at once, and the rest is read behind it.
+  // A machine hands out a chat from its end: that is shown and followed at once, and older turns are read when they are asked for.
   const fromEnd = isDevScope(scope) && client.hasCapability("session-tail/1");
   /** The conversation before the piece read last. */
   let leading: string | null = null;
@@ -1282,8 +1285,8 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         caught(client.connection.state === "connected");
         replayed(live);
         if (fromStart) tabIsWhole(sessionId, tabId);
-        // Also where the connection broke off in the middle of it: what came is kept, and it goes on from there.
-        else if (fromEnd && getTabLog(sessionId, tabId).hasMoreOlder) void loadAllOlderTabEvents(sessionId, tabId);
+        // The last turn is there from its question on, however long it is.
+        else if (fromEnd && getTabLog(sessionId, tabId).hasMoreOlder && !asks(getTabLog(sessionId, tabId).events)) void loadAllOlderTabEvents(sessionId, tabId, asks);
         fromStart = false;
       },
       onOversized: () => {

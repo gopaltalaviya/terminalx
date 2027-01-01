@@ -207,12 +207,15 @@ export const HANDOFF_AFTER_PROMPTS = 5;
  * has merged. It is the app's own action, not a prompt: an agent is never
  * asked to remove the worktree it runs in. It does not wait for a turn.
  */
-/** `target`: the session the steps go to, whose organization's Create PR prompt they carry (PRO-154). */
-export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: () => void, github = true, target: string | null = null): Handoff[] | undefined {
+/**
+ * `target`: the session the steps go to, whose organization's Create PR prompt they carry (PRO-154).
+ * `older`: the chat has turns that are not loaded, so it has had its prompts.
+ */
+export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: () => void, github = true, target: string | null = null, older = false): Handoff[] | undefined {
   const last = t.turns[t.turns.length - 1];
   // Early in a conversation the work is still being shaped: the steps wait until it has had some prompts.
   const prompts: Handoff[] =
-    last?.completed?.status === "ok" && changed && t.turns.length >= HANDOFF_AFTER_PROMPTS
+    last?.completed?.status === "ok" && changed && (older || t.turns.length >= HANDOFF_AFTER_PROMPTS)
       ? [
           { label: "Commit", prompt: "Commit the current changes with a clear, conventional message. Do not push." },
           ...(github ? [{
@@ -2806,8 +2809,8 @@ export function TabView({
     if (local && v) noteComposerTyping(session.id, tab.id);
   }, [viewError, tab.id, collabLive, shared, local, session.id]);
   const handoffs = useMemo(
-    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
-    [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
+    () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id, !!log.hasMoreOlder),
+    [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id, log.hasMoreOlder],
   );
   const remoteClient = !local && backend.modelClient && backend.modelClient.connection.state === "connected" ? backend.modelClient : null;
   const remoteAiAssist = !!remoteClient?.hasCapability("ai-assist/1");
