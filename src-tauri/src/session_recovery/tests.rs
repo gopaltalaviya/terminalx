@@ -116,20 +116,21 @@ fn extracts_structured_rate_limit_reset_timestamps() {
 }
 
 #[test]
-fn caps_wait_at_24h_and_dispatches_exact_continue_prompt_for_session_and_swarm() {
+fn waits_for_a_far_reset_and_dispatches_exact_continue_prompt_for_session_and_swarm() {
     let now = 1_800_000_000_000i64;
     let worker = AutoResumeWorker::new(None);
     let sink = Arc::new(RecordingSink::default());
     let dispatcher = Arc::new(MockDispatcher::default());
     worker.attach_runtime(sink.clone(), dispatcher.clone());
 
-    // 48h out -> clamped to 24h max wait
+    // A weekly limit, five days off.
+    let reset = now + 5 * 24 * 3600 * 1000;
     let entry = worker
         .arm_at(
             ArmAutoResumeRequest {
                 session_id: "sess-cap".into(),
                 tab_id: "tab-cap".into(),
-                resets_at_ms: now + 48 * 3600 * 1000,
+                resets_at_ms: reset,
                 window: Some("seven_day".into()),
                 is_swarm_worker: true,
                 swarm_id: Some("swarm-1".into()),
@@ -138,15 +139,16 @@ fn caps_wait_at_24h_and_dispatches_exact_continue_prompt_for_session_and_swarm()
             now,
         )
         .unwrap();
-    assert!(entry.capped);
-    assert_eq!(entry.resume_at_ms, now + MAX_WAIT_MS);
+    assert!(!entry.capped);
+    assert_eq!(entry.resume_at_ms, reset + RESET_SKEW_BUFFER_MS);
     assert_eq!(entry.status, AutoResumeStatus::Armed);
     assert!(entry.is_swarm_worker);
 
-    // Not due yet 1s before deadline
-    assert_eq!(worker.process_due(now + MAX_WAIT_MS - 1_000), 0);
-    // Fires at deadline
-    assert_eq!(worker.process_due(now + MAX_WAIT_MS), 1);
+    // Not tried after a day, nor at any time before the reset.
+    assert_eq!(worker.process_due(now + MAX_WAIT_MS), 0);
+    assert_eq!(worker.process_due(reset), 0);
+    // Fires right after it
+    assert_eq!(worker.process_due(reset + RESET_SKEW_BUFFER_MS), 1);
 
     let sent = dispatcher.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
@@ -157,6 +159,27 @@ fn caps_wait_at_24h_and_dispatches_exact_continue_prompt_for_session_and_swarm()
     let after = worker.get("sess-cap", "tab-cap").unwrap();
     assert_eq!(after.status, AutoResumeStatus::Dispatched);
     assert_eq!(after.attempts_used, 1);
+}
+
+#[test]
+fn a_snooze_never_brings_a_far_reset_nearer_and_an_unlikely_one_sets_no_timer() {
+    let now = 1_800_000_000_000i64;
+    let day = 24 * 3600 * 1000;
+    let worker = AutoResumeWorker::new(None);
+    let ask = |tab: &str, resets_at_ms: i64| ArmAutoResumeRequest {
+        session_id: "sess-far".into(), tab_id: tab.into(), resets_at_ms, window: Some("seven_day".into()),
+        is_swarm_worker: false, swarm_id: None, worker_name: None,
+    };
+    let armed = worker.arm_at(ask("weekly", now + 5 * day), now).unwrap();
+    let snoozed = worker.snooze_at("sess-far", "weekly", None, now + 1_000).unwrap().unwrap();
+    assert_eq!(snoozed.resume_at_ms, armed.resume_at_ms + DEFAULT_SNOOZE_MS);
+
+    assert!(worker.arm_at(ask("unlikely", now + 400 * day), now).is_err());
+    assert!(worker.get("sess-far", "unlikely").is_none());
+
+    // Said as a length of time, it counts in full as well.
+    assert_eq!(parse_reset_timestamp_from_text("usage limit, retry-after: 432000", now), Some(now + 5 * day));
+    assert_eq!(parse_reset_timestamp_from_text("usage limit, retry-after-ms: 432000000", now), Some(now + 5 * day));
 }
 
 #[test]
@@ -459,7 +482,7 @@ fn logged(mut payloads: Vec<Payload>) -> Vec<Payload> {
 /// What the log keeps of a turn that ended with `message`, for every agent the
 /// app runs without a terminal: Claude, Codex, and those that speak ACP.
 fn failed(message: &str) -> Vec<Payload> {
-    logged(crate::structured_chat::structured_event_to_payloads(&crate::structured_chat::StructuredEvent::TurnFailed {
+    logged(crate::structured_chat::structured_event_to_payloads(&crate::structured_chat::provider::StructuredEvent::TurnFailed {
         turn_id: None, message: message.into(), recoverable: true,
     }))
 }

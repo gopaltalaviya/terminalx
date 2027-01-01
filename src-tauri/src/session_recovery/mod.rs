@@ -4,7 +4,8 @@
 //! timestamp (`resetsAt`, `resetAt`, `retry-after`, etc.) on active sessions
 //! and Swarm workers, and arms an idempotent, user-cancellable, snoozable
 //! auto-resume timer:
-//! - Wait duration is strictly capped at 24 hours (`MAX_WAIT_MS`).
+//! - It waits for the reset the provider named, however far off that is. One
+//!   more than `LONGEST_LIMIT_MS` away is not believed and sets no timer.
 //! - Retry budget is strictly bounded per turn/window (`MAX_AUTO_RESUMES_PER_WINDOW`).
 //! - Every armed entry carries a persistent idempotent `dispatch_id` recorded
 //!   on disk before dispatch so restarts never double-fire.
@@ -42,7 +43,7 @@ mod tests;
 pub const AUTO_RESUME_PROMPT: &str = "Continue where you left off.";
 /// Tauri / EventSink event emitted whenever an auto-resume timer changes state.
 pub const SESSION_AUTO_RESUME_EVENT: &str = "session_auto_resume_changed";
-/// Maximum allowed wait duration before auto-resume fires (24 hours).
+/// The most one snooze puts a timer off (24 hours).
 pub const MAX_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// Small safety buffer added past a provider reset timestamp for clock skew.
 pub const RESET_SKEW_BUFFER_MS: i64 = 2_000;
@@ -127,12 +128,13 @@ pub struct AutoResumeEntry {
     pub status: AutoResumeStatus,
     /// Original reset timestamp reported by the provider (epoch ms).
     pub resets_at_ms: i64,
-    /// Scheduled dispatch timestamp (epoch ms) after skew buffer, cap, or snooze.
+    /// Scheduled dispatch timestamp (epoch ms) after skew buffer or snooze.
     pub resume_at_ms: i64,
     pub armed_at_ms: i64,
     pub updated_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// Due before its reset: only in a timer an older version saved.
     pub capped: bool,
     pub attempts_used: u32,
     pub max_attempts: u32,
@@ -244,7 +246,7 @@ pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
     if let Some(caps) = retry_ms_re.captures(text) {
         if let Ok(delta) = caps[1].parse::<i64>() {
             if delta > 0 {
-                return now_ms.checked_add(delta.min(MAX_WAIT_MS));
+                return now_ms.checked_add(delta);
             }
         }
     }
@@ -256,7 +258,7 @@ pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
     if let Some(caps) = retry_sec_re.captures(text) {
         if let Ok(secs) = caps[1].parse::<i64>() {
             if secs > 0 {
-                let delta = secs.saturating_mul(1_000).min(MAX_WAIT_MS);
+                let delta = secs.saturating_mul(1_000);
                 return now_ms.checked_add(delta);
             }
         }
@@ -819,10 +821,11 @@ impl AutoResumeWorker {
         }
         let resets_at_ms = normalize_epoch_ms(req.resets_at_ms)
             .ok_or_else(|| "invalid reset timestamp".to_string())?;
-        let raw_target = resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS);
-        let max_target = now_ms.saturating_add(MAX_WAIT_MS);
-        let capped = raw_target > max_target;
-        let resume_at_ms = raw_target.min(max_target).max(now_ms.saturating_add(1_000));
+        // Tried before the reset it would only be refused, and use up a try.
+        if resets_at_ms.saturating_sub(now_ms) > LONGEST_LIMIT_MS {
+            return Err("the reset is too far off to be believed".to_string());
+        }
+        let resume_at_ms = resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS).max(now_ms.saturating_add(1_000));
 
         let key = entry_key(&req.session_id, &req.tab_id);
         let (previous, entry, action, snapshot_rev, snapshot) = {
@@ -858,7 +861,7 @@ impl AutoResumeWorker {
                     armed_at_ms: now_ms,
                     updated_at_ms: now_ms,
                     window: req.window,
-                    capped,
+                    capped: false,
                     attempts_used: prior_attempts,
                     max_attempts: MAX_AUTO_RESUMES_PER_WINDOW,
                     snooze_count: 0,
@@ -885,7 +888,7 @@ impl AutoResumeWorker {
                     armed_at_ms: now_ms,
                     updated_at_ms: now_ms,
                     window: req.window,
-                    capped,
+                    capped: false,
                     attempts_used: prior_attempts,
                     max_attempts: MAX_AUTO_RESUMES_PER_WINDOW,
                     snooze_count: 0,
@@ -966,10 +969,7 @@ impl AutoResumeWorker {
                 return Ok(Some(existing.clone()));
             }
             let previous = existing.clone();
-            let max_target = now_ms.saturating_add(MAX_WAIT_MS);
-            let next_target = existing.resume_at_ms.max(now_ms).saturating_add(delta);
-            existing.capped = next_target > max_target;
-            existing.resume_at_ms = next_target.min(max_target);
+            existing.resume_at_ms = existing.resume_at_ms.max(now_ms).saturating_add(delta);
             existing.status = AutoResumeStatus::Snoozed;
             existing.snooze_count = existing.snooze_count.saturating_add(1);
             existing.updated_at_ms = now_ms;
