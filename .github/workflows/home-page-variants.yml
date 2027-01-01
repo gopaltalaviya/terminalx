@@ -1,0 +1,154 @@
+name: One layout check on five variants of the Home page
+
+on:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+env:
+  CHECK: sidebar-design
+  ROUNDS: "7"
+  COMMIT: "12ed1509d"
+  # What watches the page's size: as it is; the look at its lower edge a frame later; the list's look at its place a
+  # frame later; both; nothing at all, to see whether the complaint comes from there in the first place.
+  STATES: "asis look rows lookrows none"
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: The variants, each built by itself
+        run: |
+          cat > "$RUNNER_TEMP/vary.mjs" <<'SCRIPT'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const [folder, variant] = process.argv.slice(2);
+          const change = (file, before, after) => {
+            const path = `${folder}/src/components/desk/${file}`;
+            const text = readFileSync(path, "utf8");
+            if (text.split(before).length !== 2) throw new Error(`the place to change is not there once: ${file}: ${before}`);
+            writeFileSync(path, text.replace(before, () => after));
+          };
+          if (variant === "look" || variant === "lookrows") {
+            change("FrontDesk.tsx", "    const observer = new ResizeObserver(look);\n", "    let frame = 0;\n    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(look); });\n");
+            change("FrontDesk.tsx", "    return () => observer.disconnect();\n  }, [look]);", "    return () => { cancelAnimationFrame(frame); observer.disconnect(); };\n  }, [look]);");
+          }
+          if (variant === "rows" || variant === "lookrows") {
+            change("useDeskRows.ts", "    observer.current = new ResizeObserver(() => {\n      const now = place();\n      if (now !== before) moved();\n      before = now;\n    });", "    observer.current = new ResizeObserver(() => requestAnimationFrame(() => {\n      const now = place();\n      if (now !== before) moved();\n      before = now;\n    }));");
+          }
+          if (variant === "none") {
+            change("FrontDesk.tsx", 'if (typeof ResizeObserver === "undefined" || !page.current) return;', "if (page.current || !page.current) return;");
+            change("useDeskRows.ts", 'if (!element || typeof ResizeObserver === "undefined") return;', "if (element || !element) return;");
+          }
+          SCRIPT
+          for name in $STATES; do
+            git worktree add --detach "$RUNNER_TEMP/$name" "$COMMIT"
+            node "$RUNNER_TEMP/vary.mjs" "$RUNNER_TEMP/$name" "$name"
+            (cd "$RUNNER_TEMP/$name" && git diff --stat && pnpm install --frozen-lockfile --ignore-scripts && pnpm exec vite build)
+          done
+      - name: Install WebKit and the libraries it needs
+        timeout-minutes: 20
+        run: cd "$RUNNER_TEMP/asis" && sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
+      - name: Note what changed its size when the browser complains
+        run: |
+          cat > "$RUNNER_TEMP/note-sizes.mjs" <<'SCRIPT'
+          import { readFileSync, writeFileSync } from "node:fs";
+          function noteSizes() {
+            const Native = window.ResizeObserver;
+            if (!Native) return;
+            const told = new Map();
+            const recent = [];
+            const size = (element) => { const box = element.getBoundingClientRect(); return [Math.round(box.width * 100) / 100, Math.round(box.height * 100) / 100]; };
+            const named = (element) => {
+              const parts = [];
+              for (let at = element; at && at !== document.body && parts.length < 4; at = at.parentElement) {
+                parts.unshift(at.tagName.toLowerCase() + (at.dataset?.testid ? `[${at.dataset.testid}]` : at.getAttribute("aria-label") ? `(${at.getAttribute("aria-label")})` : ""));
+              }
+              return parts.join(" > ");
+            };
+            window.ResizeObserver = class extends Native {
+              constructor(callback) {
+                super((entries, observer) => {
+                  // What the browser measured, before anything here makes it measure again.
+                  const measured = entries.map(({ contentRect: box }) => [box.width, box.height]);
+                  for (const [index, { target }] of entries.entries()) {
+                    const now = size(target);
+                    const rows = target.tagName === "UL" ? [...target.children].map((row) => size(row)[1]) : undefined;
+                    recent.push({ at: performance.now(), what: target, from: told.get(target) ?? null, measured: measured[index], to: now, rows });
+                    told.set(target, now);
+                  }
+                  if (recent.length > 60) recent.splice(0, recent.length - 60);
+                  return callback(entries, observer);
+                });
+              }
+              observe(target, options) { if (!told.has(target)) told.set(target, null); super.observe(target, options); }
+              unobserve(target) { told.delete(target); super.unobserve(target); }
+            };
+            window.addEventListener("error", (event) => {
+              if (!/ResizeObserver/.test(event.message)) return;
+              const now = performance.now();
+              const waiting = [];
+              for (const [target, before] of told) {
+                if (!target.isConnected) continue;
+                const after = size(target);
+                if (!before || before[0] !== after[0] || before[1] !== after[1]) waiting.push({ what: named(target), from: before, to: after });
+              }
+              console.log(`SIZES ${JSON.stringify({ atMs: Math.round(now), waiting, justBefore: recent.filter((one) => now - one.at < 50).map((one) => ({ at: Math.round(one.at * 10) / 10, what: named(one.what), from: one.from, measured: one.measured, to: one.to, rows: one.rows })) })}`);
+            }, true);
+          }
+          const file = process.argv[2];
+          const text = readFileSync(file, "utf8");
+          const before = "  await page.goto(url, { waitUntil, timeout: navigationTimeout });";
+          if (text.split(before).length !== 2) throw new Error(`the place to add to is not there once: ${file}`);
+          const added = `  await page.addInitScript(${JSON.stringify(`(${noteSizes})();`)});\n  page.on("console", (message) => { if (message.text().startsWith("SIZES ")) console.log(message.text()); });\n`;
+          writeFileSync(file, text.replace(before, () => added + before));
+          SCRIPT
+          for name in $STATES; do node "$RUNNER_TEMP/note-sizes.mjs" "$RUNNER_TEMP/$name/scripts/webkit/harness.mjs"; done
+      - name: The check in turns, each variant once a round
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          names=($STATES)
+          for round in $(seq 1 "$ROUNDS"); do
+            # Another one begins each round, so that none has always the same place.
+            for turn in 0 1 2 3 4; do
+              name=${names[$(( (round + turn) % 5 ))]}
+              log="$RUNNER_TEMP/logs/$name-$round.log"
+              if (cd "$RUNNER_TEMP/$name" && timeout 300 node "scripts/webkit/$CHECK.mjs") > "$log" 2>&1; then result=green; else result="red ($?)"; fi
+              echo "round $round, $name: $result, load $(cut -d' ' -f1 /proc/loadavg)"
+              grep -E '^(FAIL|SIZES)' "$log" | cut -c1-3000 || true
+              grep -oE '"errors":\[[^]]+\]' "$log" || true
+              if [ "$result" != green ] && ! grep -q '^FAIL' "$log"; then tail -n 15 "$log" | cut -c1-500; fi
+            done
+          done
+      - name: How often each variant was red
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "| Machine | Variant | Runs | Red | Steps |"; echo "|---|---|---|---|---|"
+            for name in $STATES; do
+              runs=0; red=0
+              for log in "$RUNNER_TEMP/logs/$name"-*.log; do
+                [ -e "$log" ] || continue
+                runs=$((runs + 1))
+                # A run is green only if it checked something and nothing failed.
+                if grep -q '^FAIL' "$log" || ! grep -q '^ok' "$log" || grep -q 'check(s) failed' "$log"; then red=$((red + 1)); fi
+              done
+              steps=$(cat "$RUNNER_TEMP/logs/$name"-*.log | grep '^FAIL' | sort | uniq -c | sed 's/^ *//' | paste -sd ';' | tr '|' '/' || true)
+              echo "| ${{ matrix.machine }} | $name | $runs | $red | $steps |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
