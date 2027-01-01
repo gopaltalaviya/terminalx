@@ -505,7 +505,8 @@ export const Chat = memo(function Chat({
     const next = visibleTurns(tops.current, Math.max(0, el.scrollTop - listTop), height, false);
     const count = turnList.current.length;
     const last = turnList.current[next.end - 1]?.key;
-    setBand((was) => (was.start === next.start && was.end === next.end && was.height === height && was.last === last && was.count === count
+    // A chat that lost its size keeps what it drew, for when it has one again.
+    setBand((was) => ((height <= 0 && was.height > 0) || (was.start === next.start && was.end === next.end && was.height === height && was.last === last && was.count === count)
       ? was : { ...next, height, last, count }));
   }, []);
 
@@ -514,7 +515,9 @@ export const Chat = memo(function Chat({
    * shorter than was taken for it (a turn drawn for the first time, or one
    * still settling) moved the turn the reader is on by the difference, so
    * scrollTop takes that back; so did anything ahead of the turns. What was
-   * above the view before it grew counts as above it, however tall it is now.
+   * above the view before it grew counts as above it, however tall it is now,
+   * and so does a turn first drawn above the one being read: at the very top
+   * of the list it reaches into the view from the start.
    * A height that changed changes the turns'
    * tops, so they are worked out again here, before anything picks a band
    * from them: a band picked on the estimate a turn was drawn at can leave
@@ -546,6 +549,14 @@ export const Chat = memo(function Chat({
     }
     const before = drawnAt.current;
     const now = new Map<string, { top: number; bottom: number }>();
+    // The topmost turn in the view that was drawn already.
+    let reading = -1;
+    for (const [key, { top, bottom }] of before) {
+      const index = turnIndices.current.get(key);
+      if (index === undefined || bottom <= el.scrollTop) continue;
+      if (top < el.scrollTop + el.clientHeight) reading = index;
+      break;
+    }
     let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
@@ -556,9 +567,10 @@ export const Chat = memo(function Chat({
       if (rect.height === was) continue;
       heights.current.set(key, rect.height);
       changed = true;
-      firstChanged = Math.min(firstChanged, turnIndices.current.get(key) ?? turnList.current.length);
+      const index = turnIndices.current.get(key) ?? turnList.current.length;
+      firstChanged = Math.min(firstChanged, index);
       const taken = was ?? ESTIMATED_TURN_PX;
-      if (rect.top - shift + Math.min(taken, rect.height) <= box.top) shift += rect.height - taken;
+      if ((was === undefined && index < reading) || rect.top - shift + Math.min(taken, rect.height) <= box.top) shift += rect.height - taken;
     }
     if (changed) topsOf(turnList.current, heights.current, tops.current, firstChanged);
     drawnAt.current = now;
@@ -582,7 +594,7 @@ export const Chat = memo(function Chat({
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, activeBackgroundTasks.length, footerHeight, measure, readView]);
+  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, activeBackgroundTasks.length, footerHeight, loadingOlder, olderLoadError, measure, readView]);
   // While streaming and unpinned, measure so above-viewport height shifts stay anchored;
   // when pinned to bottom, ResizeObserver already keeps scrollTop pinned without 60fps DOM queries.
   useLayoutEffect(() => {

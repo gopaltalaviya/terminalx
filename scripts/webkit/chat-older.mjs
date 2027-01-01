@@ -66,8 +66,8 @@ try {
   check(climb.steps > 20 && climb.top <= 1000, "climbing: the top of what is loaded was reached");
   check(climb.worst <= 2, `climbing: the turn being read moved ${climb.worst}px off the step`);
 
-  for (const [step, name] of [[0, "holding still"], [6, "scrolling up"], [0, "the rest of a turn cut in two"], [6, "scrolling up again"]]) {
-    const result = await scroller.evaluate(async (el, step) => {
+  for (const [step, from, name] of [[0, 200, "holding still"], [6, 200, "scrolling up"], [0, 200, "the rest of a turn cut in two"], [0, 0, "at the very top"]]) {
+    const result = await scroller.evaluate(async (el, [step, from]) => {
       const wait = async (ready, what) => {
         for (let i = 0; i < 600; i++) {
           if (ready()) return;
@@ -78,8 +78,8 @@ try {
       // After a frame is drawn, so what the page corrects before it paints has been corrected.
       const painted = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       const turns = () => [...el.querySelectorAll("[data-turn]")];
-      // Up to the top, where the next page is asked for, then a little way into the first turn.
-      await wait(() => { el.scrollTop = 200; return window.__letThrough; }, "the older page to be asked for");
+      // Up to the top, where the next page is asked for, then a little way into the first turn or to the very top.
+      await wait(() => { el.scrollTop = from; return window.__letThrough; }, "the older page to be asked for");
       await painted();
       await painted();
       // Followed by its words: a turn cut in two is drawn anew once it is whole.
@@ -114,7 +114,7 @@ try {
       await painted();
       look();
       return { words, worst, grown, above: !!above };
-    }, step);
+    }, [step, from]);
     console.log(`${name}: ${JSON.stringify(result)}`);
     check(result.grown > 1000, `${name}: older turns came in front`);
     // In the other rounds the turn above reaches into the view, and none is wholly above it.
