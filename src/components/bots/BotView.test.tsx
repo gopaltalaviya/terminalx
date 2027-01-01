@@ -432,8 +432,8 @@ describe("a bot's page", () => {
   it("says in the panel that the duties cannot be read, and not that there are none", () => {
     mocks.automations = { ...mocks.automations, automations: [], error: "the runtime does not answer" } as typeof mocks.automations;
     view();
-    const why = screen.getByTestId("inspector-duties-unreadable");
-    expect(why.textContent).toContain("Couldn't read the duties: the runtime does not answer");
+    const why = screen.getByTestId("automations-unreadable");
+    expect(why.textContent).toContain("Couldn't read the duties");
     expect(within(why).getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(screen.queryByText(/None yet\. Ask/)).toBeNull();
   });

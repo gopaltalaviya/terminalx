@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { automationsApi, errorMessage } from "@/lib/api";
+import { showAutomationsNotice } from "@/lib/automationsNotice";
+import { mayPass } from "@/lib/automationsUnreadable";
 import type { Automation, AutomationInput, AutomationIssueState, AutomationRun } from "@/types/automations";
 import { couldNotStart, endedBadly, heldByPause } from "@/lib/automationOutcome";
 import { noteAutomationFailure, noteAutomationWaits } from "@/lib/notify";
@@ -79,7 +81,7 @@ export async function bootAutomations() {
   booted = true;
   try {
     await Promise.all([
-      listen<Automation[]>("automations_changed", (event) => set({ automations: event.payload, loaded: true, error: null })),
+      listen<Automation[]>("automations_changed", (event) => { readAtLast(); set({ automations: event.payload, loaded: true, error: null }); }),
       listen<AutomationRun>("automation_run", (event) => upsertRun(event.payload)),
       listen<{ automationId: string; runId: string }>("automation_run_removed", (event) => removeRun(event.payload.automationId, event.payload.runId)),
       listen<AutomationIssueState>("automation_issue_state", (event) => {
@@ -95,8 +97,20 @@ export async function bootAutomations() {
   await listAutomations();
 }
 
+/** Read by the app itself: a first failure that may pass is tried again before anybody hears of it. */
 async function listAutomations() {
-  await refreshAutomations().catch(() => {});
+  await read(true).catch(() => {});
+}
+
+/** When a list that could not be read is read again, as long as that can help; then once a minute. */
+const AGAIN_AFTER_MS = [2_000, 5_000, 15_000];
+const AGAIN_EVERY_MS = 60_000;
+let failures = 0;
+let again: ReturnType<typeof setTimeout> | undefined;
+
+function readAtLast() {
+  clearTimeout(again);
+  failures = 0;
 }
 
 export function useAutomationStore(): State {
@@ -114,7 +128,11 @@ export function getAutomationStore(): State {
   return state;
 }
 
-export async function refreshAutomations() {
+export function refreshAutomations() {
+  return read(false);
+}
+
+async function read(unasked: boolean) {
   try {
     const [automations, issueStates] = await Promise.all([automationsApi.list(), automationsApi.issueStates()]);
     set({
@@ -123,8 +141,15 @@ export async function refreshAutomations() {
       loaded: true,
       error: null,
     });
+    readAtLast();
+    void showAutomationsNotice();
   } catch (cause) {
-    set({ loaded: true, error: errorMessage(cause) });
+    const error = errorMessage(cause);
+    clearTimeout(again);
+    const passes = mayPass(error);
+    if (passes) again = setTimeout(() => void listAutomations(), AGAIN_AFTER_MS[failures] ?? AGAIN_EVERY_MS);
+    failures += 1;
+    if (!(unasked && passes && failures === 1)) set({ loaded: true, error });
     throw cause;
   }
 }

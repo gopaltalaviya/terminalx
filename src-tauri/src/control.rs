@@ -6259,7 +6259,7 @@ fn runtime_reach(manager: &SessionManager, command: &str, params: &Value) -> Rea
             "workspaceSetup" if operation == "stop" => named(params),
             "resourceKill" => pane_reach(params["paneId"].as_str()),
             // An automation's runs are its own sessions: which ones run cannot be told here.
-            "automationDelete" => Reach::Unknown,
+            "automationDelete" | "automationsStartOver" => Reach::Unknown,
             "swarm" if operation == "killWorker" => swarm_worker_reach(manager, inner),
             "orchestration" if matches!(operation, "stop" | "skip" | "merge" | "finish" | "takeOver") => {
                 match inner["id"].as_str().map(crate::orchestration::store::get) {
@@ -9404,6 +9404,7 @@ mod tests {
             ("runtime.session.closeTab", json!({"sessionId": other.id, "tabId": tab})),
             ("runtime.session.deleteSession", json!({"sessionId": other.id})),
             ("runtime.session.automationDelete", json!({"id": "a"})),
+            ("runtime.session.automationsStartOver", json!({})),
         ] {
             assert!(refuse_runtime_sender(&service.manager, command, &params, Sender::Person).is_ok(), "{command}");
         }

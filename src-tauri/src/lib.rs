@@ -1281,6 +1281,8 @@ pub fn run() {
             commands::automation_create,
             commands::automation_update,
             commands::automation_delete,
+            commands::automations_start_over,
+            commands::take_automations_notice,
             commands::automation_precheck_try,
             commands::automation_readiness,
             commands::automation_run_now,

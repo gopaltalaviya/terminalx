@@ -613,13 +613,14 @@ describe("a duty's page after review (PRO-492)", () => {
 
 describe("duties that cannot be read", () => {
   afterEach(() => { mocks.automations = { ...mocks.automations, error: null }; });
+  const noAnswer = "The TerminalX runtime did not answer runtime.session.automations within 10 seconds.";
 
   it("are not said to be none in the list of every bot, and can be read again", async () => {
     mocks.bots = { ...mocks.bots, bots: [argus, atlas] };
-    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: "the runtime does not answer" };
+    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: noAnswer };
     const { rerender } = render(<BotsDuties />);
     fireEvent.click(screen.getByRole("radio", { name: "List" }));
-    expect(screen.getByRole("alert").textContent).toContain("the runtime does not answer");
+    expect(screen.getByRole("alert").textContent).toContain("Couldn't read the duties");
     expect(screen.queryByText("No bot has a duty yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
@@ -628,20 +629,22 @@ describe("duties that cannot be read", () => {
     mocks.automations = { ...mocks.automations, automations: [duty("d1", "Failed jobs")] };
     rerender(<BotsDuties />);
     expect(screen.getByTestId("bots-duties-row").textContent).toContain("Failed jobs");
-    expect(screen.getByTestId("duties-unreadable")).toBeTruthy();
+    expect(screen.getByTestId("automations-unreadable")).toBeTruthy();
 
     mocks.automations = { ...mocks.automations, automations: [], error: null };
     rerender(<BotsDuties />);
     expect(screen.getByText("No bot has a duty yet")).toBeTruthy();
-    expect(screen.queryByTestId("duties-unreadable")).toBeNull();
+    expect(screen.queryByTestId("automations-unreadable")).toBeNull();
   });
 
-  it("are not said to be none on the bot's own tab", async () => {
-    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: "the runtime does not answer" };
+  it("are not said to be none on the bot's own tab, and the reason is said once", async () => {
+    mocks.invoke.mockRejectedValue(noAnswer);
+    mocks.automations = { ...mocks.automations, automations: [], runs: {}, error: noAnswer };
     render(<BotDuties bot={argus} onOpenSession={vi.fn()} />);
     fireEvent.click(screen.getByRole("radio", { name: "List" }));
-    expect((await screen.findByTestId("duties-unreadable")).textContent).toContain("the runtime does not answer");
-    expect(screen.queryByText(/has no duties yet/)).toBeNull();
-    expect(screen.queryByText(/Nothing has run/)).toBeNull();
+    expect(await screen.findByTestId("automations-unreadable")).toBeTruthy();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText(/has no duties yet|Nothing has run/)).toBeNull();
   });
 });

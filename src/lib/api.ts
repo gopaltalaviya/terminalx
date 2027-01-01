@@ -2974,6 +2974,10 @@ export const automationsApi = {
   create: (input: AutomationInput) => invoke<Automation>("automation_create", { input }),
   update: (id: string, input: AutomationInput) => invoke<Automation>("automation_update", { id, input }),
   remove: (id: string) => invoke<void>("automation_delete", { id }),
+  /** Begin with none, where their file is damaged and there is no copy to put back. The damaged file is kept. */
+  startOver: () => invoke<void>("automations_start_over"),
+  /** What became of a damaged file since this was last asked; null when it never was damaged. */
+  takeNotice: () => invoke<{ restored: boolean; setAside: string } | null>("take_automations_notice"),
   runNow: (id: string) => invoke<AutomationRun>("automation_run_now", { id }),
   readiness: (input: AutomationInput) => invoke<AutomationReadiness>("automation_readiness", { input }),
   tryPrecheck: (input: PrecheckTryInput) => invoke<PrecheckTrial>("automation_precheck_try", { input }),

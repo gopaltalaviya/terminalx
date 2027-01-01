@@ -278,6 +278,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         // Asked here and not in the window: what automations find is what this process finds.
         "automationReadiness" => return Ok(serde_json::to_value(crate::automations::readiness::report(&crate::automations::readiness::Need::of(&serde_json::from_value(params["input"].clone())?)))?),
         "automationDelete" => { crate::automations::remove_definition(&manager.automation_host(), string(&params, "id")?)?; return Ok(Value::Null); }
+        "automationsStartOver" => { crate::automations::start_over(&manager.automation_host())?; return Ok(Value::Null); }
         "automationPrecheckTry" => return Ok(serde_json::to_value(crate::automations::precheck::try_precheck(serde_json::from_value(params["input"].clone())?)?)?),
         "automationRun" => return Ok(serde_json::to_value(crate::automations::precheck::run_now(&manager.automation_host(), string(&params, "id")?)?)?),
         "paneAgents" => return Ok(serde_json::to_value(manager.pane_agents())?),

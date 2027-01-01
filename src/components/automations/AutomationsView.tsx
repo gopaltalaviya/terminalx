@@ -37,6 +37,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { CopySwap } from "@/components/ui/CopySwap";
+import { AutomationsUnreadable } from "./AutomationsUnreadable";
 import { Facts, Notice, Page, PageHeader, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
@@ -662,13 +663,7 @@ export function AutomationsView({
       </PageHeader>
 
       {failure}
-      {store.error && (
-        <div data-testid="automations-unreadable">
-          <Notice tone="failed" title={`The automations on ${thisComputer} cannot be read`} action={<Button variant="secondary" size="sm" busy={refreshing} onClick={() => void refresh()}>Try again</Button>}>
-            <span className="break-words">{store.error}</span>
-          </Notice>
-        </div>
-      )}
+      <AutomationsUnreadable what="automations" onAgain={refresh} />
       {reviews(null)}
 
       {drafts.length > 0 && (
