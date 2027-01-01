@@ -377,14 +377,21 @@ export const Chat = memo(function Chat({
   }, [transcript, terminalsState.panes, sessionId, isBackgroundTaskKilled]);
   /** Each drawn turn's height as last measured, by key; one never drawn is taken to be `ESTIMATED_TURN_PX`. */
   const heights = useRef(new Map<string, number>());
-  /** The turns drawn while the reader is off the bottom, and the scroller's height. */
-  const [band, setBand] = useState({ start: 0, end: 0, height: 0 });
-  const beforeTurnsRef = useRef<HTMLDivElement>(null);
-  const beforeTurnsHeight = useRef(0);
+  /**
+   * The turns drawn while the reader is off the bottom, and the scroller's height. `last` names the last of them
+   * and `count` is how many turns there were, to find them again once older ones came in front.
+   */
+  const [band, setBand] = useState<{ start: number; end: number; height: number; last?: string; count: number }>({ start: 0, end: 0, height: 0, count: 0 });
+  /** How much room everything ahead of the turns took when last measured. */
+  const leadHeight = useRef<number | null>(null);
+  /** Where each drawn turn was in the scroller's content when last measured, by key and top to bottom, and which turn came first then. */
+  const drawnAt = useRef(new Map<string, { top: number; bottom: number }>());
+  const measuredHead = useRef<string | undefined>(undefined);
   const topSpacer = useRef<HTMLDivElement>(null);
   /** Each turn's top and the list's end, on the heights in `heights`: worked out again whenever one changes. */
   const tops = useRef<number[]>([0]);
   const turnIndices = useRef(new Map<string, number>());
+  const headKey = useRef<string | undefined>(undefined);
   /** The turns this render drew from, for working `tops` out again between renders. */
   const turnList = useRef(turns);
   const [disclosures] = useState<Disclosures>(() => new Map());
@@ -432,7 +439,6 @@ export const Chat = memo(function Chat({
       requestLoadOlder();
     }
   }, [requestLoadOlder]);
-  const prevHeadTurn = useRef<{ key: string | undefined; top: number }>({ key: undefined, top: 0 });
 
   const follow = useCallback((on: boolean) => {
     pinned.current = on;
@@ -466,6 +472,7 @@ export const Chat = memo(function Chat({
   // in place, so readView and the next render share the same current offsets.
   const turnTops = useMemo(() => {
     turnIndices.current = new Map(turns.map((turn, index) => [turn.key, index]));
+    headKey.current = turns[0]?.key;
     return topsOf(turns, heights.current);
   }, [turns]);
   tops.current = turnTops;
@@ -476,13 +483,15 @@ export const Chat = memo(function Chat({
   const followedSend = useRef<number | null>(localSendAt);
   const tail = pinned.current || (!find.hasMatch && localSendAt !== null && followedSend.current !== localSendAt);
   // Off the bottom, the band the view last asked for; one not worked out yet (or for a list since cut short) is the tail's.
-  const known = band.end > band.start && band.end <= turns.length;
+  // Turns put in front since then move it along, so the turns on screen stay drawn and the new ones wait in the spacer.
+  // It is found by its last turn: the first can have been cut in two by the page's edge, and has another key once whole.
+  const lastDrawn = band.last === undefined ? undefined : turnIndices.current.get(band.last);
+  const putInFront = lastDrawn !== undefined ? lastDrawn + 1 - band.end : Math.max(0, turns.length - band.count);
+  const known = band.end > band.start && band.start + putInFront >= 0 && band.end + putInFront <= turns.length;
   const soughtTurn = seeking?.turnKey ? turns.findIndex((turn) => turn.key === seeking.turnKey) : -1;
   const { start, end } = seeking != null
     ? soughtTurn >= 0 ? { start: soughtTurn, end: soughtTurn + 1 } : { start: 0, end: turns.length }
-    : tail || !known ? visibleTurns(turnTops, 0, band.height, true) : band;
-  const startRef = useRef(start);
-  startRef.current = start;
+    : tail || !known ? visibleTurns(turnTops, 0, band.height, true) : { start: band.start + putInFront, end: band.end + putInFront };
 
   /** Which turns the view needs drawn, from where it is over the list now. */
   const readView = useCallback(() => {
@@ -494,85 +503,81 @@ export const Chat = memo(function Chat({
     const listTop = spacer.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
     const height = el.clientHeight;
     const next = visibleTurns(tops.current, Math.max(0, el.scrollTop - listTop), height, false);
-    setBand((was) => (was.start === next.start && was.end === next.end && was.height === height ? was : { ...next, height }));
+    const count = turnList.current.length;
+    const last = turnList.current[next.end - 1]?.key;
+    setBand((was) => (was.start === next.start && was.end === next.end && was.height === height && was.last === last && was.count === count
+      ? was : { ...next, height, last, count }));
   }, []);
 
   /**
    * Measure the turns drawn. One wholly above the view that is taller or
    * shorter than was taken for it (a turn drawn for the first time, or one
    * still settling) moved the turn the reader is on by the difference, so
-   * scrollTop takes that back. A height that changed changes the turns'
+   * scrollTop takes that back; so did anything ahead of the turns. What was
+   * above the view before it grew counts as above it, however tall it is now.
+   * A height that changed changes the turns'
    * tops, so they are worked out again here, before anything picks a band
    * from them: a band picked on the estimate a turn was drawn at can leave
    * the view over a spacer, and nothing picks again while the reader holds
-   * still (#771). Says whether any height changed.
+   * still (#771).
+   *
+   * When older turns came in front, the turn at the top of the view stays at
+   * the height it had. It is held by where it is drawn, not by what the turns
+   * in front are taken to measure. If the page's edge had cut the only turn
+   * drawn in two, it has another key now, and its bottom is held.
+   *
+   * Says whether any turn moved in the list. A chat without a size (its tab is
+   * hidden) has nothing to measure, and keeps what it knew.
    */
   const measure = useCallback((): boolean => {
     const el = scroller.current;
     const c = content.current;
-    if (!el || !c) return false;
+    if (!el || !c || el.clientHeight <= 0) return false;
     const box = el.getBoundingClientRect();
-    let beforeShift = 0;
+    let shift = 0;
     let changed = false;
-    const beforeNode = beforeTurnsRef.current;
-    if (beforeNode) {
-      const beforeRect = beforeNode.getBoundingClientRect();
-      const prevHeight = beforeTurnsHeight.current;
-      if (beforeRect.height !== prevHeight) {
-        beforeTurnsHeight.current = beforeRect.height;
-        // Compare the pre-growth bottom against the scroller's top so mounting
-        // or growing above the viewport anchors scrollTop even when the new
-        // height exceeds the remaining scrollTop.
-        if (beforeRect.top + prevHeight <= box.top) beforeShift = beforeRect.height - prevHeight;
-      }
-    } else if (beforeTurnsHeight.current !== 0) {
-      const prevHeight = beforeTurnsHeight.current;
-      beforeTurnsHeight.current = 0;
-      // When start moved past 0, beforeTurns unmounted strictly above the
-      // viewport; subtract its removed height so scrollTop stays anchored.
-      if (startRef.current > 0) beforeShift = -prevHeight;
+    const spacer = topSpacer.current;
+    if (spacer) {
+      const contentTop = c.getBoundingClientRect().top;
+      const lead = spacer.getBoundingClientRect().top - contentTop;
+      const was = leadHeight.current ?? lead;
+      leadHeight.current = lead;
+      if (contentTop + Math.min(was, lead) <= box.top) shift = lead - was;
     }
-    let shift = beforeShift;
+    const before = drawnAt.current;
+    const now = new Map<string, { top: number; bottom: number }>();
     let firstChanged = turnList.current.length;
     for (const node of c.querySelectorAll<HTMLElement>(":scope > [data-turn]")) {
       const rect = node.getBoundingClientRect();
       const key = node.dataset.turn!;
       const was = heights.current.get(key);
-      if (rect.height <= 0 || rect.height === was) continue;
+      if (rect.height <= 0) continue;
+      now.set(key, { top: rect.top - box.top + el.scrollTop, bottom: rect.bottom - box.top + el.scrollTop });
+      if (rect.height === was) continue;
       heights.current.set(key, rect.height);
       changed = true;
       firstChanged = Math.min(firstChanged, turnIndices.current.get(key) ?? turnList.current.length);
-      // Account for pending beforeShift so newly mounted turns are classified against their anchored viewport position.
-      if (rect.bottom - beforeShift <= box.top) shift += rect.height - (was ?? ESTIMATED_TURN_PX);
+      const taken = was ?? ESTIMATED_TURN_PX;
+      if (rect.top - shift + Math.min(taken, rect.height) <= box.top) shift += rect.height - taken;
     }
     if (changed) topsOf(turnList.current, heights.current, tops.current, firstChanged);
+    drawnAt.current = now;
+    const headMoved = measuredHead.current !== undefined && measuredHead.current !== headKey.current;
+    measuredHead.current = headKey.current;
+    if (headMoved && !pinned.current) {
+      let held: string | undefined;
+      for (const [key, { top }] of before) {
+        if (now.has(key) && (held === undefined || top <= el.scrollTop)) held = key;
+      }
+      if (held !== undefined) shift = now.get(held)!.top - before.get(held)!.top;
+      else shift = Math.max(0, ([...now.values()].at(-1)?.bottom ?? 0) - ([...before.values()].at(-1)?.bottom ?? Infinity));
+    }
     if (shift && !pinned.current) {
       el.scrollTop = Math.max(0, el.scrollTop + shift);
       lastTop.current = el.scrollTop;
     }
-    return changed;
+    return changed || headMoved;
   }, []);
-
-  // Anchor viewport when older turns prepend at the top while unpinned so scrollTop
-  // stays on the exact message the user was reading and does not re-trigger top loads.
-  useLayoutEffect(() => {
-    const prev = prevHeadTurn.current;
-    const headKey = turns[0]?.key;
-    const headTop = turnTops[0] ?? 0;
-    if (prev.key && headKey && prev.key !== headKey && !pinned.current) {
-      const shiftedIndex = turnIndices.current.get(prev.key);
-      const el = scroller.current;
-      if (shiftedIndex !== undefined && shiftedIndex > 0 && el) {
-        const delta = (turnTops[shiftedIndex] ?? 0) - prev.top;
-        if (delta > 0) {
-          el.scrollTop += delta;
-          lastTop.current = el.scrollTop;
-          readView();
-        }
-      }
-    }
-    prevHeadTurn.current = { key: headKey, top: headTop };
-  }, [turns, turnTops, readView]);
 
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
@@ -1134,7 +1139,7 @@ export const Chat = memo(function Chat({
               {emptyState ?? <p className="text-center text-support text-faint">Nothing here yet. Ask for something below.</p>}
             </div>
           )}
-          {start === 0 && beforeTurns ? <div ref={beforeTurnsRef} data-before-turns>{beforeTurns}</div> : null}
+          {start === 0 && beforeTurns ? <div data-before-turns>{beforeTurns}</div> : null}
           {!loading && loadError == null && (loadingOlder ? (
             <div role="status" data-testid="chat-load-earlier-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-support text-faint">
               <ProcessingMark tone="current" decorative className="size-3" />

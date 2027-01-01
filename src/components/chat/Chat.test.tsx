@@ -881,6 +881,126 @@ describe("chat scroll follow", () => {
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 
+  it("moves the turns by the wheel's step alone while turns far taller than taken for are drawn above for the first time", () => {
+    const { transcript } = setup(30);
+    transcript.turns.forEach((turn, index) => heights.set(turn.key, tallTurn(index)));
+    setTop(maxTop());
+    frame();
+    for (let step = 0; step < 400 && top > 200; step++) {
+      const node = [...content.querySelectorAll<HTMLElement>("[data-turn]")].find((turn) => turn.getBoundingClientRect().bottom > 0)!;
+      const before = node.getBoundingClientRect().top;
+      wheel(-180);
+      expect(node.isConnected && node.getBoundingClientRect().top, `step ${step}`).toBe(before + 180);
+    }
+    expect(top).toBeLessThanOrEqual(200);
+  });
+
+  it.each([["short", shortTurn], ["far taller than taken for", tallTurn]])("keeps the turn being read at its height when older turns, %s, are put in front", (_, size) => {
+    const all = buildTranscript(syntheticLog(40, false), false);
+    all.turns.forEach((turn, index) => heights.set(turn.key, size(index)));
+    const from = (index: number) => ({ ...all, turns: all.turns.slice(index) });
+    const props = {
+      sessionId: "s", cwd: "/tmp/repo", stream: [] as StreamBlock[], live: false, answering: false,
+      onAnswerPermission: () => {}, onAnswerQuestions: () => {}, onLoadOlder: () => {}, footer: null,
+    };
+    const view = render(<Chat {...props} transcript={from(30)} hasMoreOlder />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+    const topOf = (index: number) =>
+      content.querySelector<HTMLElement>(`[data-turn="${all.turns[index]!.key}"]`)?.getBoundingClientRect().top;
+    wheel(-50);
+    for (const head of [30, 20, 10]) {
+      setTop(150);
+      frame();
+      const before = topOf(head);
+      expect(before).toBeLessThan(0);
+      view.rerender(<Chat {...props} transcript={from(head)} hasMoreOlder loadingOlder />);
+      frame();
+      expect(screen.getByTestId("chat-load-earlier-loading")).toBeTruthy();
+      expect(topOf(head), "while the older turns are read").toBe(before);
+      view.rerender(<Chat {...props} transcript={from(head - 10)} hasMoreOlder />);
+      expect(topOf(head), "as they are put in front").toBe(before);
+      frame();
+      expect(topOf(head), "once they are measured").toBe(before);
+      // The reader goes on up, and a turn above the view grows late.
+      wheel(-60);
+      expect(topOf(head)).toBe(before! + 60);
+      const above = all.turns[head - 1]!.key;
+      heights.set(above, heights.get(above)! + 400);
+      frame();
+      expect(topOf(head), "after a late change above").toBe(before! + 60);
+    }
+  });
+
+  it.each([
+    ["with whole turns below it", 20, 0],
+    ["with whole turns below it and a new turn at the same moment", 20, 1],
+    ["alone", 30, 0],
+  ])("keeps the place when the oldest turn was cut in two and the rest of it comes in front, %s", (_, cut, added) => {
+    const log = syntheticLog(31 + added, false);
+    const prompts = log.filter((event) => event.payload.type === "user_message").map((event) => event.seq);
+    const upTo = (turns: number) => log.filter((event) => event.seq < (prompts[turns] ?? Infinity));
+    const whole = buildTranscript(upTo(31 + added), false);
+    const part = buildTranscript(upTo(31).filter((event) => event.seq > prompts[cut]! + 1), false);
+    whole.turns.forEach((turn, index) => heights.set(turn.key, shortTurn(index)));
+    const wholeKey = whole.turns[cut]!.key;
+    const partKey = part.turns[0]!.key;
+    expect(partKey).not.toBe(wholeKey);
+    // The missing half is 2,500 px and comes in above what is shown of the turn.
+    heights.set(partKey, 1500);
+    heights.set(wholeKey, 4000);
+    const props = {
+      sessionId: "s", cwd: "/tmp/repo", stream: [] as StreamBlock[], live: false, answering: false,
+      onAnswerPermission: () => {}, onAnswerQuestions: () => {}, onLoadOlder: () => {}, footer: null,
+    };
+    const view = render(<Chat {...props} transcript={part} hasMoreOlder />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+    wheel(-50);
+    setTop(150);
+    frame();
+    const bottomOf = (key: string) =>
+      content.querySelector<HTMLElement>(`[data-turn="${key}"]`)?.getBoundingClientRect().bottom;
+    const before = bottomOf(partKey);
+    view.rerender(<Chat {...props} transcript={whole} hasMoreOlder />);
+    expect(bottomOf(wholeKey), "as the rest comes").toBe(before);
+    frame();
+    frame();
+    expect(bottomOf(wholeKey), "once it is measured").toBe(before);
+  });
+
+  it("keeps the place each time the chat loses its size and gets it back", () => {
+    const transcript = buildTranscript(syntheticLog(40, false), false);
+    // The line about the failed load stands ahead of the turns.
+    const view = render(<Chat sessionId="s" transcript={transcript} cwd="/tmp/repo" stream={[]} live={false} answering={false} hasMoreOlder
+      olderLoadError="disk busy" onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={null} />, { wrapper: TooltipProvider });
+    mountScrollModel(view.container);
+    setTop(maxTop());
+    frame();
+    const turnTop = (key: string) => content.querySelector<HTMLElement>(`[data-turn="${key}"]`)!.getBoundingClientRect().top;
+    wheel(-50);
+    setTop(3000);
+    frame();
+    const key = transcript.turns[10]!.key;
+    const before = turnTop(key);
+    const rects = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+    const laidOut = rects.getMockImplementation()!;
+    for (const time of ["once", "twice"]) {
+      rects.mockImplementation(() => new DOMRect(0, 0, 0, 0));
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 0 });
+      // Something not laid out doesn't scroll.
+      Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: () => {} });
+      frame();
+      Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: setTop });
+      rects.mockImplementation(laidOut);
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => VIEWPORT });
+      frame();
+      expect(turnTop(key), time).toBe(before);
+    }
+  });
+
   it.each([
     ["upward wheel", () => {
       act(() => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 })); });
