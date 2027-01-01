@@ -1,0 +1,124 @@
+name: One layout check on three states
+
+on:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+env:
+  CHECK: sidebar-design
+  ROUNDS: "10"
+  # In the order they were made: before, the first change, both changes.
+  STATES: "before=523ca5d92 first=492484f3a both=2dab389b0"
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: The three states, each built by itself
+        run: |
+          for state in $STATES; do
+            name=${state%%=*}; commit=${state##*=}
+            git worktree add --detach "$RUNNER_TEMP/$name" "$commit"
+            (cd "$RUNNER_TEMP/$name" && pnpm install --frozen-lockfile --ignore-scripts && pnpm exec vite build)
+          done
+      - name: Install WebKit and the libraries it needs
+        timeout-minutes: 20
+        run: cd "$RUNNER_TEMP/before" && sudo infra/ci-runners/apt-mirrors.sh && pnpm exec playwright install --with-deps webkit
+      - name: Note what changed its size when the browser complains
+        run: |
+          cat > "$RUNNER_TEMP/note-sizes.mjs" <<'SCRIPT'
+          import { readFileSync, writeFileSync } from "node:fs";
+          function noteSizes() {
+            const Native = window.ResizeObserver;
+            if (!Native) return;
+            const told = new Map();
+            const recent = [];
+            const size = (element) => { const box = element.getBoundingClientRect(); return [Math.round(box.width * 100) / 100, Math.round(box.height * 100) / 100]; };
+            const named = (element) => {
+              const parts = [];
+              for (let at = element; at && at !== document.body && parts.length < 4; at = at.parentElement) {
+                parts.unshift(at.tagName.toLowerCase() + (at.dataset?.testid ? `[${at.dataset.testid}]` : at.getAttribute("aria-label") ? `(${at.getAttribute("aria-label")})` : ""));
+              }
+              return parts.join(" > ");
+            };
+            window.ResizeObserver = class extends Native {
+              constructor(callback) {
+                super((entries, observer) => {
+                  for (const { target } of entries) {
+                    const now = size(target);
+                    recent.push({ at: performance.now(), what: target, from: told.get(target) ?? null, to: now });
+                    told.set(target, now);
+                  }
+                  if (recent.length > 60) recent.splice(0, recent.length - 60);
+                  return callback(entries, observer);
+                });
+              }
+              observe(target, options) { if (!told.has(target)) told.set(target, null); super.observe(target, options); }
+              unobserve(target) { told.delete(target); super.unobserve(target); }
+            };
+            window.addEventListener("error", (event) => {
+              if (!/ResizeObserver/.test(event.message)) return;
+              const now = performance.now();
+              const waiting = [];
+              for (const [target, before] of told) {
+                if (!target.isConnected) continue;
+                const after = size(target);
+                if (!before || before[0] !== after[0] || before[1] !== after[1]) waiting.push({ what: named(target), from: before, to: after });
+              }
+              console.log(`SIZES ${JSON.stringify({ atMs: Math.round(now), waiting, justBefore: recent.filter((one) => now - one.at < 50).map((one) => ({ what: named(one.what), from: one.from, to: one.to })) })}`);
+            }, true);
+          }
+          const file = process.argv[2];
+          const text = readFileSync(file, "utf8");
+          const before = "  await page.goto(url, { waitUntil, timeout: navigationTimeout });";
+          if (text.split(before).length !== 2) throw new Error(`the place to add to is not there once: ${file}`);
+          const added = `  await page.addInitScript(${JSON.stringify(`(${noteSizes})();`)});\n  page.on("console", (message) => { if (message.text().startsWith("SIZES ")) console.log(message.text()); });\n`;
+          writeFileSync(file, text.replace(before, () => added + before));
+          SCRIPT
+          for state in $STATES; do node "$RUNNER_TEMP/note-sizes.mjs" "$RUNNER_TEMP/${state%%=*}/scripts/webkit/harness.mjs"; done
+      - name: The check in turns, each state once a round
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          names=(); for state in $STATES; do names+=("${state%%=*}"); done
+          for round in $(seq 1 "$ROUNDS"); do
+            # Another one begins each round, so that none has always the same place.
+            for turn in 0 1 2; do
+              name=${names[$(( (round + turn) % 3 ))]}
+              log="$RUNNER_TEMP/logs/$name-$round.log"
+              if (cd "$RUNNER_TEMP/$name" && timeout 300 node "scripts/webkit/$CHECK.mjs") > "$log" 2>&1; then result=green; else result="red ($?)"; fi
+              echo "round $round, $name: $result, load $(cut -d' ' -f1 /proc/loadavg)"
+              grep -E '^(FAIL|SIZES)' "$log" | cut -c1-3000 || true
+              grep -oE '"errors":\[[^]]+\]' "$log" || true
+              if [ "$result" != green ] && ! grep -q '^FAIL' "$log"; then tail -n 15 "$log" | cut -c1-500; fi
+            done
+          done
+      - name: How often each state was red
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "| State | Commit | Runs | Red | Steps |"; echo "|---|---|---|---|---|"
+            for state in $STATES; do
+              name=${state%%=*}; runs=0; red=0
+              for log in "$RUNNER_TEMP/logs/$name"-*.log; do
+                [ -e "$log" ] || continue
+                runs=$((runs + 1))
+                # A run is green only if it checked something and nothing failed.
+                if grep -q '^FAIL' "$log" || ! grep -q '^ok' "$log" || grep -q 'check(s) failed' "$log"; then red=$((red + 1)); fi
+              done
+              steps=$(cat "$RUNNER_TEMP/logs/$name"-*.log | grep '^FAIL' | sort | uniq -c | sed 's/^ *//' | paste -sd ';' | tr '|' '/' || true)
+              echo "| $name | ${state##*=} | $runs | $red | $steps |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
