@@ -187,11 +187,12 @@ test('streaming sha256File matches full-buffer hashing across multi-megabyte fil
 })
 
 test('runtimeStampPath isolates stamps per CARGO_TARGET_DIR and falls back to src-tauri/target', () => {
-  const repoRoot = '/fixture/repo'
+  // Resolved, as a path has its drive on Windows.
+  const repoRoot = path.resolve('/fixture/repo')
   assert.equal(runtimeStampPath({}, repoRoot), path.join(repoRoot, 'src-tauri/target/.local-runtime-stamp.json'))
   assert.equal(
     runtimeStampPath({ CARGO_TARGET_DIR: '/custom/target-a' }, repoRoot),
-    path.join('/custom/target-a', '.local-runtime-stamp.json'),
+    path.resolve('/custom/target-a/.local-runtime-stamp.json'),
   )
   assert.equal(
     runtimeStampPath({ CARGO_TARGET_DIR: 'target/release-check' }, repoRoot),
