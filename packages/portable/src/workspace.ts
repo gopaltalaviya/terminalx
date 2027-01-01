@@ -796,6 +796,9 @@ export type MergedBranchFate =
   | { outcome: "moved"; at: string }
   | { outcome: "kept"; reason: string };
 
+/** Why automatic cleanup is considering a workspace (`merged_cleanup.rs`). */
+export type MergedCleanupKind = "mergedPr" | "staleNoPr";
+
 /** One workspace removed after its pull request merged (`merged_cleanup.rs`). Its paths are its host's. */
 export interface MergedRemoval {
   id: string;
@@ -806,6 +809,7 @@ export interface MergedRemoval {
   branch: string;
   /** The commit the workspace was at. */
   commit: string;
+  kind?: MergedCleanupKind;
   pr: MergedPr;
   localBranch: MergedBranchFate;
   remoteBranch: MergedBranchFate;
@@ -829,6 +833,7 @@ export interface MergedStatus {
   path: string;
   name: string;
   branch: string;
+  kind?: MergedCleanupKind;
   pr: MergedPr;
   phase: MergedPhase;
   /** Why it stays, in a few words ("2 uncommitted files"). Only when kept. */
@@ -880,6 +885,8 @@ export interface CleanupCandidate {
   verdict: CleanupVerdict;
   /** Why it is not eligible; null when it is. */
   reason: string | null;
+  /** Short refusal reason for compact rows; absent on older hosts or when eligible. */
+  brief?: string | null;
   lastActivity: string | null;
   sessions: CleanupSession[];
   /** Ignored build and dependency output that goes with it. */
@@ -888,6 +895,10 @@ export interface CleanupCandidate {
   ignoredData: string[];
   /** Stands for what was shown; a removal is refused when it no longer holds. */
   token: string;
+  /** Present when this worktree belongs to an agent team (swarm). */
+  swarmId?: string | null;
+  /** Human-readable title of the owning agent team, when available. */
+  swarmTitle?: string | null;
 }
 
 export interface CleanupProject {
@@ -1140,7 +1151,7 @@ export interface RuntimeSwarmMember {
   brief?: string;
   keptWorktree?: string | null;
   /** Messages wait for this member and it was not woken. */
-  heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" | "restart" } | null;
+  heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" | "restart" | "signedOut" } | null;
   /** Its plan's limit ended its turn, and it goes on by itself then (epoch milliseconds). */
   limitUntil?: number | null;
 }
@@ -2673,7 +2684,7 @@ export class WorkspaceRpcClient {
    * `enabled: false` tells the runtime it was turned off, and it then looks
    * at nothing and forgets what it had seen.
    */
-  async sweepMergedWorkspaces(options: { enabled?: boolean; deleteSessions: boolean; graceSeconds: number }): Promise<MergedSwept> {
+  async sweepMergedWorkspaces(options: { enabled?: boolean; deleteSessions: boolean; graceSeconds: number; cleanStaleNoPr?: boolean; staleGraceSeconds?: number }): Promise<MergedSwept> {
     const result = await this.mutate<Partial<MergedSwept>>("workspace.sweepMerged", { ...options });
     return { statuses: result.statuses ?? [], unreadable: result.unreadable ?? [] };
   }

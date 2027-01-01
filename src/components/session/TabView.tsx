@@ -31,7 +31,7 @@ import { confirmInApp } from "@/lib/confirm";
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
-import { applyLiveTab, closeCloudAgentTab, syncLiveTabs } from "@/lib/cloudAgents";
+import { applyLiveTab, closeCloudAgentTab, cloudTabMovedOn, syncLiveTabs } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { CloudOutbox, SignInNotice, commandError as cloudCommandError, useCloudSignInAction } from "@/components/cloud/CloudAgents";
 import { openCloudAntigravitySignInDialog } from "@/components/cloud/CloudAntigravitySignInDialog";
@@ -70,7 +70,11 @@ import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
+import { BOT_SUPPORTED_HARNESSES } from "@/components/bots/BotAgentPicker";
 import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
+import { actingBotOf } from "@/lib/botChats";
+
+const BOT_PICKABLE_PROVIDERS: readonly string[] = [...BOT_SUPPORTED_HARNESSES];
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -103,7 +107,7 @@ import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { UnsavedChatNotice } from "./UnsavedChatNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -460,11 +464,22 @@ export function TabView({
   const runtimeModels = runtimeModelsState.reading ?? runtimeModelsState.remembered;
   const runtimeAgents = runtimeModels?.agents ?? null;
   const antigravityStatus = useCloudAntigravityStatus(local ? null : backend.modelClient);
-  const sessionHarnesses = useMemo(() => session.tabs.map((candidate) => baseLocalHarness(candidate.harness)), [session.tabs]);
+  const isBotSession = actingBotOf(session) !== null;
+  const remoteSessionHarnessesKey = local
+    ? ""
+    : session.tabs.map((candidate) => baseLocalHarness(candidate.harness)).join("\0");
+  const sessionHarnesses = useMemo(
+    () => (remoteSessionHarnessesKey ? remoteSessionHarnessesKey.split("\0") : []),
+    [remoteSessionHarnessesKey],
+  );
   const unifiedModels = useMemo(() => {
-    const availableHarnesses = local
+    const rawHarnesses = local
       ? harnesses.filter((h) => h.available).map((h) => h.id)
       : fallbackCloudHarnesses(runtimeAgents, sessionHarnesses);
+    // Bots only receive role/memory instructions and permission enforcement on supported agents (`bots::chat::takes_bot_instructions`).
+    const availableHarnesses = isBotSession
+      ? rawHarnesses.filter((id) => BOT_SUPPORTED_HARNESSES.has(id.toLowerCase()))
+      : rawHarnesses;
     const sourceModels = local
       ? [...models, ...allLocalModels]
       : (runtimeModels?.models ?? models);
@@ -474,7 +489,7 @@ export function TabView({
       currentModel: tab.model,
       currentModelLabel: tab.model ? modelLabel(tab.harness, tab.model) : null,
     });
-  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, sessionHarnesses, tab.harness, tab.model]);
+  }, [allLocalModels, harnesses, isBotSession, local, models, runtimeAgents, runtimeModels, sessionHarnesses, tab.harness, tab.model]);
   const remoteOther = !local && !readOnly ? otherAgent(tab.harness, harnesses.map((harness) => ({ ...harness, available: true }))) : undefined;
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
@@ -1598,6 +1613,12 @@ export function TabView({
       }
       const provider = req.provider.trim().toLowerCase();
       if (!provider) return;
+      if (isBotSession && !BOT_SUPPORTED_HARNESSES.has(provider)) {
+        const why = `${providerDisplayName(provider)} cannot run in a bot session. Choose Claude Code, Codex, or Antigravity.`;
+        setError(why);
+        refuseSwitch(req, why);
+        return;
+      }
       const currentProvider = tab.harness.trim().toLowerCase();
       if (provider === currentProvider) {
         const targetModelInfo = models.find((m) => m.id === req.model);
@@ -1737,6 +1758,7 @@ export function TabView({
       handLock.model,
       handoff,
       harnesses,
+      isBotSession,
       live,
       local,
       mayHandOff,
@@ -2300,21 +2322,22 @@ export function TabView({
     onFire: async (prompt) => {
       await backend.send(tab.id, prompt, []);
     },
-    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current,
+    // With another chat in front nothing is read into this one, so the list of chats is asked as well.
+    canFire: () => recoveryRef.current === "usage_limit" && remoteAutoResumeCanFireRef.current && !cloudTabMovedOn(tab.id),
   });
-  const autoArmedUsageTurnRef = useRef<string | null>(null);
+  const { follow: followRemoteLimit, end: endRemoteLimit } = remoteAutoResumeState;
+  const refusedTurn = lastTurn?.key;
+  const refusedAt = lastTurn?.completed?.ts ?? lastTurn?.ts;
+  const turnWentWell = !recovery && lastTurn?.completed?.status === "ok";
+  const limitResetsAt = transcript.rateLimit?.resetsAt ?? null;
+  const limitWindow = transcript.rateLimit?.window;
   useEffect(() => {
     if (local) return;
-    if (recovery !== "usage_limit" || !remoteAutoResumeCanFire) {
-      autoArmedUsageTurnRef.current = null;
-      return;
+    if (turnWentWell) endRemoteLimit();
+    else if (recovery === "usage_limit" && remoteAutoResumeCanFire && refusedTurn && refusedAt) {
+      followRemoteLimit({ turn: refusedTurn, hitAtMs: Date.parse(refusedAt), resetsAtMs: limitResetsAt, window: limitWindow });
     }
-    const turnMarker = `${tab.id}:${lastTurn?.key ?? "usage_limit"}`;
-    if (autoArmedUsageTurnRef.current === turnMarker) return;
-    if (remoteAutoResumeState.entry) return;
-    autoArmedUsageTurnRef.current = turnMarker;
-    remoteAutoResumeState.arm(Date.now() + DEFAULT_AUTO_RESUME_SNOOZE_MS);
-  }, [local, recovery, remoteAutoResumeCanFire, tab.id, lastTurn?.key, remoteAutoResumeState]);
+  }, [local, recovery, turnWentWell, remoteAutoResumeCanFire, refusedTurn, refusedAt, limitResetsAt, limitWindow, followRemoteLimit, endRemoteLimit]);
   const autoResumeState = local ? localAutoResumeState : remoteAutoResumeState;
   // Security invariant (D5): NEVER auto-switch org-owned accounts on cloud workspaces.
   // Another account helps against a limit, not against a connection that was lost.
@@ -3219,7 +3242,9 @@ export function TabView({
             // Only an agent that takes permission modes enforces Plan (G23).
             planMode: !isVendorCloudHarness(tab.harness) && harnesses.find((h) => h.id === tab.harness)?.caps?.permissionModes !== false,
             onSwitchModel: local || canConfigureTab ? handleSwitchModel : undefined,
+            pickableProviders: isBotSession ? BOT_PICKABLE_PROVIDERS : null,
             onSwitchRunLocation:
+              !isBotSession &&
               cloudHarnessForLocal(baseLocalHarness(tab.harness)) &&
               (local
                 ? vendorCloudSupportedOnHost() &&
