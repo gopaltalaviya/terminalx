@@ -173,6 +173,25 @@ async function fetchHistoryPage(
   return { events, hasMoreOlder: false, oldestSeq: events[0]?.seq ?? null };
 }
 
+type OlderSource = (before: number) => Promise<EventsTailPage>;
+/** Where the older turns of a chat on another device are read from: what follows it here. With nothing left that does, they cannot be read. */
+const olderSources = new Map<string, OlderSource[]>();
+
+/** Read the older turns of this chat from `source`, until the returned function is called. */
+export function readOlderFrom(sessionId: string, tabId: string, source: OlderSource): () => void {
+  const k = key(sessionId, tabId);
+  const sources = olderSources.get(k) ?? [];
+  olderSources.set(k, [...sources, source]);
+  return () => { olderSources.set(k, (olderSources.get(k) ?? []).filter((one) => one !== source)); };
+}
+
+function readOlderPage(sessionId: string, tabId: string, before: number, limit?: number): Promise<EventsTailPage> {
+  const sources = olderSources.get(key(sessionId, tabId));
+  if (!sources) return runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before, limit }));
+  const source = sources[sources.length - 1];
+  return source ? source(before) : Promise.reject(new Error("The device this chat is on is not connected."));
+}
+
 function key(sessionId: string, tabId: string) {
   return `${sessionId}/${tabId}`;
 }
@@ -836,7 +855,7 @@ export async function loadOlderTabEvents(sessionId: string, tabId: string): Prom
   touch(k, true);
   const promise = (async () => {
     try {
-      const page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before }));
+      const page = await readOlderPage(sessionId, tabId, before);
       const current = logs.get(k);
       if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return 0;
       current.loadingOlder = false;
@@ -951,7 +970,7 @@ async function readAllOlder(sessionId: string, tabId: string, token: ReturnType<
     for (;;) {
       let page: EventsTailPage;
       try {
-        page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before, limit: ALL_OLDER_PAGE_TURNS }));
+        page = await readOlderPage(sessionId, tabId, before, ALL_OLDER_PAGE_TURNS);
       } catch (error) {
         olderLoadError = error instanceof Error ? error.message : String(error);
         break;
@@ -1214,6 +1233,30 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
   }
   log.eventsDirty = true;
   log.loaded = true;
+  touch(k, true);
+}
+
+/** Show the end of a chat on another device, of which nothing is here yet. Its older turns are read with `loadAllOlderTabEvents`. */
+export function showTabEnd(sessionId: string, tabId: string, page: EventsTailPage): boolean {
+  const log = getLog(key(sessionId, tabId));
+  if (log.events.length || !page.events.length) return false;
+  log.hasMoreOlder = page.hasMoreOlder;
+  log.oldestLoadedSeq = page.oldestSeq ?? page.events[0].seq;
+  log.leadingConversation = page.hasMoreOlder ? page.leadingConversation ?? null : null;
+  mergeTabEvents(sessionId, tabId, page.events);
+  return true;
+}
+
+/** The chat has come over from its first event: nothing older is left. A read of older turns still under way no longer joins on, and adds nothing. */
+export function tabIsWhole(sessionId: string, tabId: string) {
+  const k = key(sessionId, tabId);
+  const log = getLog(k);
+  if (!log.hasMoreOlder && !log.loadingOlder) return;
+  log.hasMoreOlder = false;
+  log.leadingConversation = null;
+  log.loadingOlder = false;
+  log.olderLoadError = undefined;
+  log.oldestLoadedSeq = log.events[0]?.seq;
   touch(k, true);
 }
 

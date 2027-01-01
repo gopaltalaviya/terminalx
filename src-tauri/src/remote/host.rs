@@ -153,6 +153,7 @@ const SLOW_METHODS: &[&str] = &[
     "session.list",
     "session.get",
     "session.files",
+    "session.tail",
     "transfer.read",
     "transfer.readChunk",
     // Lists every file of every repository.
@@ -3630,6 +3631,7 @@ mod tests {
             "session.list",
             "session.get",
             "session.files",
+            "session.tail",
             "transfer.read",
             "transfer.readChunk",
         ] {

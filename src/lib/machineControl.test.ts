@@ -230,6 +230,37 @@ describe("machine control", () => {
     resetCloudAgents();
   });
 
+  it.each([["hands over all of a long chat", false], ["says so when a part of it is missing", true]])("%s", async (_, breaksOff) => {
+    const { applyLiveTabs, resetCloudAgents } = await import("./cloudAgents");
+    const { machineAgentScope } = await import("./machineCatalog");
+    const { dropTabLog } = await import("./agentEvents");
+    const info = { sessionId: "s1", tabId: "t1", title: null, harness: "claude", model: "", effort: null, permissionMode: "manual", status: "idle" as const, process: "running" as const,
+      pendingPermissions: [], followUps: [], lastSeq: 5, created: "2026-09-29T00:00:00Z", modified: "2026-09-29T00:00:00Z" };
+    const chat = [1, 2, 3, 4, 5].map((seq) => ({ id: `e${seq}`, seq, sessionId: "s1", tabId: "t1", harness: "claude", ts: "2026-09-29T00:00:00Z", payload: { type: "assistant_text", text: `line ${seq}` } }));
+    applyLiveTabs(machineAgentScope("m1"), [info]);
+    live.client = {
+      connection: { state: "connected" },
+      hasCapability: () => true,
+      onState: () => () => undefined,
+      listSessions: async () => [{ id: "s1", projectId: "p1", activeTab: "t1" }],
+      listAgentTabs: async () => [info],
+      readSessionTail: async (_session: string, _tab: string, before = 6) => {
+        if (before < 6 && breaksOff) throw new Error("The connection was lost.");
+        const events = chat.filter((event) => event.seq < before).slice(-2);
+        return { events, hasMoreOlder: events[0].seq > 1, oldestSeq: events[0].seq, leadingConversation: null, cursor: before === 6 ? "1:e:5" : null };
+      },
+      subscribeSession: async (_session: string, _tab: string, _on: unknown, options?: { onReplayed?: () => void }) => {
+        options?.onReplayed?.();
+        return () => undefined;
+      },
+    };
+    const answer = await answerMachineControl("read", { machine, target: "machine:m1:p1:s1" });
+    if (breaksOff) expect(answer).toMatchObject({ ok: false, error: { code: "history_unavailable" } });
+    else expect((answer as { result: { events: { seq: number }[] } }).result.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5]);
+    resetCloudAgents();
+    dropTabLog("s1", "t1");
+  });
+
   it("returns history_unavailable on the very first mid-flight subscribe drop with a real WorkspaceRpcClient", async () => {
     const { WorkspaceRpcClient } = await import("@terminalx/portable/workspace");
     const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");

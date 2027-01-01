@@ -3,8 +3,8 @@ import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { applyEvent, clearStream, dropTabLog, getTabLog, holdPiece, holdPieces, lastSeq, mergeTabEvents, replaceTabEvents, setFeedContinuity, showLiveText, tabLogShown } from "@/lib/agentEvents";
-import type { FileInput, ImageInput } from "@/lib/api";
+import { applyEvent, clearStream, dropTabLog, getTabLog, holdPiece, holdPieces, lastSeq, loadAllOlderTabEvents, mergeTabEvents, readOlderFrom, replaceTabEvents, setFeedContinuity, showLiveText, showTabEnd, tabIsWhole, tabLogShown } from "@/lib/agentEvents";
+import type { EventsTailPage, FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
 import {
@@ -1124,10 +1124,25 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       if (!ended) holdPieces(sessionId, tabId);
     }
   });
+  // A machine hands out a chat from its end: that is shown and followed at once, and the rest is read behind it.
+  const fromEnd = isDevScope(scope) && client.hasCapability("session-tail/1");
+  /** The conversation before the piece read last. */
+  let leading: string | null = null;
+  const readTail = async (before?: number) => {
+    // After a reset the older turns are another history's.
+    if (ended || replaceOnReplay) throw new Error("This chat is not followed any more.");
+    const log = getTabLog(sessionId, tabId);
+    if (before === log.oldestLoadedSeq) leading = log.leadingConversation ?? null;
+    const page = await client.readSessionTail(sessionId, tabId, before) as EventsTailPage & { cursor?: string | null };
+    if (page.leadingConversation !== undefined) leading = page.leadingConversation;
+    return { ...page, leadingConversation: leading };
+  };
+  const offOlder = fromEnd ? readOlderFrom(sessionId, tabId, readTail) : () => {};
   const end = () => {
     ended = true;
     clearRestartTimer();
     offState();
+    offOlder();
     caught(false);
     clearStream(sessionId, tabId);
   };
@@ -1137,6 +1152,8 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
   let attempt = 0;
   let didReplay = false;
   let replaceOnReplay = false;
+  /** The replay under way begins with the chat's first event. */
+  let fromStart = false;
   let replayBuffer: AgentEvent[] = [];
   const onEvent = (raw: unknown) => {
     if (stores.get(cloudAgentsKey(scope)) !== s) return;
@@ -1216,6 +1233,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     const mine = attempt;
     didReplay = false;
     replaceOnReplay = replace;
+    fromStart = !sinceCursor;
     replayBuffer = [];
     holdPieces(sessionId, tabId);
     const current = () => !ended && mine === attempt && stores.get(cloudAgentsKey(scope)) === s;
@@ -1224,6 +1242,8 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       onEvents: (batch) => { if (current()) onReplayBatch(batch); },
       onCursor: (cursor) => {
         if (!current()) return;
+        // Another runtime process knows nothing of the cursor.
+        if (!cursor) fromStart = true;
         const tab = s.tabs.get(tabId);
         if (tab) tab.cursor = cursor ?? null;
       },
@@ -1261,6 +1281,10 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         }
         caught(client.connection.state === "connected");
         replayed(live);
+        if (fromStart) tabIsWhole(sessionId, tabId);
+        // Also where the connection broke off in the middle of it: what came is kept, and it goes on from there.
+        else if (fromEnd && getTabLog(sessionId, tabId).hasMoreOlder) void loadAllOlderTabEvents(sessionId, tabId);
+        fromStart = false;
       },
       onOversized: () => {
         if (!current()) return;
@@ -1317,10 +1341,26 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     feeds.delete(restart);
     if (!feeds.size && restarts.get(feedKey(s, tabId)) === feeds) restarts.delete(feedKey(s, tabId));
   };
+  const openAtEnd = async () => {
+    try {
+      const page = await readTail();
+      if (attempt !== 0 || stores.get(cloudAgentsKey(scope)) !== s || !page.cursor || !showTabEnd(sessionId, tabId, page)) return;
+      tab.cursor = page.cursor;
+      tab.info = { ...tab.info, lastSeq: Math.max(tab.info.lastSeq, lastSeq(sessionId, tabId)) };
+    } catch {
+      // Then it comes whole, as from an older runtime.
+    }
+  };
   try {
-    const first = await subscribe(tab.cursor ?? undefined, !!tab.pendingHistoryReplace);
-    if (attempt === 0) stop = first;
-    else first();
+    // Its events may have been dropped here since it was last looked at: only what came after the cursor would be too little.
+    if (fromEnd && !getTabLog(sessionId, tabId).events.length) tab.cursor = null;
+    if (fromEnd && !tab.cursor && !tab.pendingHistoryReplace) await openAtEnd();
+    // A reset that came meanwhile has a feed of its own by now.
+    if (attempt === 0) {
+      const first = await subscribe(tab.cursor ?? undefined, !!tab.pendingHistoryReplace);
+      if (attempt === 0) stop = first;
+      else first();
+    }
   } catch (error) {
     // A reset meanwhile started a feed of its own, which this failure does not end.
     if (attempt === 0) {

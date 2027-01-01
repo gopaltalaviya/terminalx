@@ -9047,7 +9047,7 @@ impl SessionManager {
         strip_copies: bool,
     ) -> Result<EventsTailPage> {
         let live = before.is_none().then(|| self.live_text(session_id, tab_id));
-        let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies)?;
+        let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies, (DEFAULT_TAIL_MAX_BYTES, Some(MAX_DIRECT_TAIL_BYTES), true))?;
         // Taken after the log was read, which is what restores the queue on a cold open.
         let runtime = before.is_none()
             .then(|| self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key_of(session_id, tab_id)).cloned())
@@ -9057,6 +9057,28 @@ impl SessionManager {
             HeldSnapshot { seq: rt.seq, held: rt.held_queue.clone() }
         });
         Ok(EventsTailPage { live, held, ..page })
+    }
+
+    /// A piece of [`Self::load_events_tail`]'s for another device, of about
+    /// `max_bytes`. An event bigger than that comes alone, for the caller to cut.
+    ///
+    /// The flag says whether `leading_conversation` was looked for: that can
+    /// read back through the whole log, so it is done for the newest piece and
+    /// for one in which the conversation changes. Any other is of the same one
+    /// as the piece after it.
+    pub fn load_events_tail_within(&self, session_id: &str, tab_id: &str, before: Option<u64>, max_bytes: usize) -> Result<(EventsTailPage, bool)> {
+        let changes = |page: &EventsTailPage| page.events.iter().any(|event| matches!(event.payload, Payload::Conversation { .. }));
+        let mut page = self.read_events_tail(session_id, tab_id, before, Some(MAX_TAIL_TURNS), false, (max_bytes, None, false))?;
+        let looks = before.is_none() || changes(&page);
+        // Read as an older piece, which does not hold the tab meanwhile.
+        if let Some(oldest) = page.oldest_seq.filter(|_| looks && page.has_more_older) {
+            let earlier = self.read_events_tail(session_id, tab_id, Some(oldest), Some(1), false, (1, None, true))?;
+            page.leading_conversation = match earlier.events.last().map(|event| &event.payload) {
+                Some(Payload::Conversation { id, .. }) => id.clone(),
+                _ => earlier.leading_conversation,
+            };
+        }
+        Ok((page, looks))
     }
 
     /// The text of a tab's answer still being written, and the newest seq the
@@ -9088,6 +9110,7 @@ impl SessionManager {
         before: Option<u64>,
         limit: Option<usize>,
         strip_copies: bool,
+        (max_bytes, max_single_bytes, find_leading_conversation): (usize, Option<usize>, bool),
     ) -> Result<EventsTailPage> {
         let turn_limit = limit.unwrap_or(DEFAULT_TAIL_TURNS).clamp(1, MAX_TAIL_TURNS);
         let key = key_of(session_id, tab_id);
@@ -9107,7 +9130,7 @@ impl SessionManager {
         if live_rt.is_none() && live_tab.is_none() && closed_tab.is_none() {
             bail!("tab {tab_id} not found");
         }
-        let multi_conversation = live_tab
+        let multi_conversation = find_leading_conversation && live_tab
             .as_ref()
             .or(closed_tab.as_ref())
             .is_none_or(|tab| tab.follow.conversation.is_some() || !tab.follow.history.is_empty());
@@ -9126,8 +9149,8 @@ impl SessionManager {
                 &path,
                 before,
                 turn_limit,
-                DEFAULT_TAIL_MAX_BYTES,
-                Some(MAX_DIRECT_TAIL_BYTES),
+                max_bytes,
+                max_single_bytes,
                 strip_copies,
                 multi_conversation,
             );
@@ -9139,8 +9162,8 @@ impl SessionManager {
                     &rt.log_path,
                     None,
                     turn_limit,
-                    DEFAULT_TAIL_MAX_BYTES,
-                    Some(MAX_DIRECT_TAIL_BYTES),
+                    max_bytes,
+                    max_single_bytes,
                     strip_copies,
                     multi_conversation,
                 )?;
@@ -9155,8 +9178,8 @@ impl SessionManager {
                 &path,
                 None,
                 turn_limit,
-                DEFAULT_TAIL_MAX_BYTES,
-                Some(MAX_DIRECT_TAIL_BYTES),
+                max_bytes,
+                max_single_bytes,
                 strip_copies,
                 multi_conversation,
             );
@@ -9168,8 +9191,8 @@ impl SessionManager {
             &rt.log_path,
             None,
             turn_limit,
-            DEFAULT_TAIL_MAX_BYTES,
-            Some(MAX_DIRECT_TAIL_BYTES),
+            max_bytes,
+            max_single_bytes,
             strip_copies,
             multi_conversation,
         )?;

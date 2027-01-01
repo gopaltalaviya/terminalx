@@ -96,7 +96,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "session-tail/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -183,6 +183,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.setModel": "session/4",
   "session.setEffort": "session/4",
   "session.setMode": "session/4",
+  "session.tail": "session-tail/1",
   "session.resendMessage": "session/5",
   "session.setFastMode": "session/5",
   "session.dismissFastModeNotice": "session/5",
@@ -1480,6 +1481,17 @@ export interface AgentTabStatusChange {
   process?: AgentProcessState;
 }
 
+/** A piece of an agent tab's events from its end (`session-tail/1`), oldest first. */
+export interface SessionTailPage {
+  events: unknown[];
+  hasMoreOlder: boolean;
+  oldestSeq: number | null;
+  /** The conversation that runs on before the first of them. Left out of an older piece where it is that of the piece after it. */
+  leadingConversation?: string | null;
+  /** With the newest piece: a subscription after it misses nothing. */
+  cursor?: string | null;
+}
+
 export interface SessionSubscribeOptions {
   /** Resume after this cursor instead of replaying the whole transcript. */
   sinceCursor?: string;
@@ -2158,6 +2170,11 @@ export class WorkspaceRpcClient {
       maxMidFlightDrops: SESSION_OVERSIZED_DROP_LIMIT,
       onOversized: options.onOversized,
     });
+  }
+
+  /** The newest piece of a tab's events, or the one before the event `before` (`session-tail/1`). */
+  readSessionTail(sessionId: string, tabId: string, before?: number): Promise<SessionTailPage> {
+    return this.call<SessionTailPage>("session.tail", { sessionId, tabId, maxBytes: SESSION_REPLAY_MAX_BYTES, ...(before !== undefined ? { before } : {}) });
   }
 
   /** Clear the oversized-history circuit breaker for a tab (e.g. on explicit user Retry). */

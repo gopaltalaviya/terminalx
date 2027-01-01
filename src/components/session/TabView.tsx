@@ -580,13 +580,13 @@ export function TabView({
     if (viewing && !(tab.history ?? []).some((past) => (past.id ?? null) === (viewing.id ?? null))) setViewing(null);
   }, [tab.history, viewing]);
 
-  // Viewing a past conversation on a tail-loaded local tab needs the older
+  // Viewing a past conversation on a tail-loaded tab needs the older
   // pages where that conversation lives.
   useEffect(() => {
-    if (local && viewing && log.hasMoreOlder) {
+    if (viewing && log.hasMoreOlder) {
       void loadAllOlderTabEvents(backend.logSessionId, tab.id);
     }
-  }, [local, viewing, log.hasMoreOlder, backend.logSessionId, tab.id]);
+  }, [viewing, log.hasMoreOlder, backend.logSessionId, tab.id]);
 
   /** Start the tab's agent again on one of its conversations, in the place of the idle shell. */
   const resume = useCallback(
@@ -3017,11 +3017,11 @@ export function TabView({
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly && (local || backend.retryLoad) ? handleRetryLoad : undefined}
-      hasMoreOlder={local && !terminalTab && Boolean(log.hasMoreOlder)}
-      loadingOlder={local && !terminalTab && Boolean(log.loadingOlder)}
-      olderLoadError={local && !terminalTab ? (log.olderLoadError ?? null) : null}
-      onLoadOlder={local && !terminalTab ? handleLoadOlder : undefined}
-      onEnsureAllLoaded={local && !terminalTab ? handleEnsureAllLoaded : undefined}
+      hasMoreOlder={!terminalTab && Boolean(log.hasMoreOlder)}
+      loadingOlder={!terminalTab && Boolean(log.loadingOlder)}
+      olderLoadError={!terminalTab ? (log.olderLoadError ?? null) : null}
+      onLoadOlder={!terminalTab ? handleLoadOlder : undefined}
+      onEnsureAllLoaded={!terminalTab ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAddToChat={readOnly ? undefined : addToChat}
@@ -3080,7 +3080,7 @@ export function TabView({
           logSessionId={backend.logSessionId}
           tabs={session.tabs}
           currentTabId={tab.id}
-          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? (local && log.hasMoreOlder ? undefined : transcript.turns[0]?.prompt?.text)}
+          firstPrompt={handoffTurnPrompt ?? waitingHandoff ?? (log.hasMoreOlder ? undefined : transcript.turns[0]?.prompt?.text)}
           cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
           remote={!local}
           fileSourceKey={fileSourceKey}

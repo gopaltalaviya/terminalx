@@ -158,6 +158,7 @@ import { CloudSessionHost } from "./CloudSessionHost";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IN_PROGRESS_LABELS, cloudConnectionChip, useCloudSession, workspaceStarting } from "@/lib/cloudSession";
 import { useMachineSession } from "@/lib/machineSession";
+import { getTabLog } from "@/lib/agentEvents";
 import { resetCloudAgents } from "@/lib/cloudAgents";
 import { TERMINAL_POLL_MS, cloudTerminalsOf, resetCloudTerminals, sessionTerminals } from "@/lib/cloudTerminals";
 import { closeCloudConnection, resetCloudConnections } from "@/lib/cloudConnections";
@@ -332,6 +333,10 @@ class FakeRuntime implements WorkspaceTransport {
   methods(name: string) {
     return this.sent.filter((frame) => frame.method === name);
   }
+  /** The runtime could not do what was asked. */
+  refuse(frame: RpcWireRequest) {
+    for (const listener of this.messages) listener({ id: frame.id, ok: false, error: { code: "internal", message: "The file could not be read." } });
+  }
   /** A notification from the runtime (`collab.you`, `notes.posted`, …). */
   notify(event: string, params: Record<string, unknown>) {
     for (const listener of this.messages) listener({ event, params });
@@ -352,9 +357,17 @@ class FakeRuntime implements WorkspaceTransport {
         return ok({ tabs: this.tabs });
       case "session.list":
         return ok({ sessions: this.sessions });
-      case "session.subscribe":
+      case "session.tail": {
+        const left = this.events.filter((event) => params.before === undefined || event.seq < (params.before as number));
+        const events = left.slice(-2);
+        return ok({ events, hasMoreOlder: left.length > events.length, oldestSeq: events[0]?.seq ?? null, leadingConversation: null, cursor: params.before === undefined && events.length ? `${this.generation}:e1:${events[events.length - 1].seq}` : null });
+      }
+      case "session.subscribe": {
         this.sessionSubscription = `sub-${++this.subscription}`;
-        return ok({ subscriptionId: this.sessionSubscription, events: this.events.map((event) => ({ cursor: `${this.generation}:${event.seq}`, event })), cursor: `${this.generation}:${this.events.at(-1)?.seq ?? 0}` });
+        // After the end that `session.tail` handed out, only what is newer.
+        const after = Number(/^\d+:e1:(\d+)$/.exec(String(params.sinceCursor ?? ""))?.[1] ?? 0);
+        return ok({ subscriptionId: this.sessionSubscription, events: this.events.filter((event) => event.seq > after).map((event) => ({ cursor: `${this.generation}:${event.seq}`, event })), cursor: `${this.generation}:${this.events.at(-1)?.seq ?? 0}` });
+      }
       case "session.commands":
         return ok(this.commands);
       case "session.files":
@@ -976,6 +989,42 @@ describe("cloud session actions", () => {
       await tell({});
       expect(within(tray).queryByTestId("held-waits-for-limit")).toBeNull();
       expect(within(tray).getByText("Sends after agent finishes working")).toBeTruthy();
+    } finally {
+      paired.client = null;
+    }
+  });
+
+  it("shows the end of a long chat on a paired computer, says that earlier messages are missing when they could not be read, and reads them again", async () => {
+    const ask = (text: string) => ev({ type: "user_message", text, queued: false } as Payload);
+    const answer = (text: string) => ev({ type: "assistant_text", text } as Payload);
+    runtime.events = [ask("The first question"), answer("The first answer"), ask("The last question"), answer("The last answer")];
+    runtime.tabs = [tabInfo({ status: "completed", lastSeq: runtime.events[3].seq })];
+    const send = runtime.send.bind(runtime);
+    let refuses = true;
+    runtime.send = (frame) => {
+      if (refuses && frame.method === "session.tail" && (frame.params as { before?: number }).before !== undefined) {
+        runtime.sent.push(frame);
+        queueMicrotask(() => runtime.refuse(frame));
+        return true;
+      }
+      return send(frame);
+    };
+    paired.client = client;
+    paired.session = { ...runtimeSession(), projectId: "p1" };
+    try {
+      selectSessionTab("machine:m1:p1:s-1", { kind: "agent", id: "t-1" });
+      render(wrap(<PairedHarness />));
+      await act(async () => runtime.emit({ state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.3.0", authority: "manage",
+        capabilities: ["session/1", "session/2", "session-tail/1"] } as WorkspaceConnectionState));
+      await screen.findByText("The last answer");
+      expect(screen.queryByText("The first question")).toBeNull();
+      const missing = await screen.findByTestId("chat-load-earlier-error");
+
+      refuses = false;
+      await act(async () => within(missing).getByRole("button", { name: "Retry" }).click());
+      await waitFor(() => expect(getTabLog("s-1", "t-1").hasMoreOlder).toBe(false));
+      expect(getTabLog("s-1", "t-1").events.map((event) => event.seq)).toEqual(runtime.events.map((event) => event.seq));
+      await waitFor(() => expect(screen.queryByTestId("chat-load-earlier-error")).toBeNull());
     } finally {
       paired.client = null;
     }

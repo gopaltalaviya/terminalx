@@ -2487,6 +2487,81 @@ async fn session_subscribe_paginates_large_history_under_frame_limit() {
     assert_eq!(seqs, expected, "paginated replay must deliver every event in order without gaps or duplicates");
 }
 
+/// A window shows the end of a long chat at once, follows from there, and reads the rest backwards: together that is
+/// every event once, in pieces that fit the relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_chat_is_handed_out_from_its_end_in_pieces_that_join_on() {
+    use crate::events::Payload;
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager)).unwrap();
+    let (session, tab_id) = seed_chat(&f.root);
+    crate::store::index::update_session(&session.id, |entry| {
+        entry.tab_mut(&tab_id).unwrap().follow.conversation = Some("second".into());
+        Ok(())
+    })
+    .unwrap();
+    let log_path = crate::store::log_path(&session.id, &tab_id).unwrap();
+    for seq in 4..=303u64 {
+        let payload = match seq {
+            // One alone is more than a piece may hold.
+            200 => Payload::AssistantText { block: None, text: "y".repeat(900_000) },
+            20 => Payload::Conversation { id: Some("first".into()), harness: "claude".into(), resumed: false },
+            150 => Payload::Conversation { id: Some("second".into()), harness: "claude".into(), resumed: false },
+            _ => Payload::AssistantText { block: None, text: "x".repeat(8_300) },
+        };
+        let ev = crate::events::AgentEvent {
+            id: format!("big-{seq}"), session_id: session.id.clone(), tab_id: tab_id.clone(), harness: "claude".into(), seq,
+            ts: "2026-01-01T00:00:00Z".into(), message_ts: None, prompt_request_id: None, subagent: None, payload,
+        };
+        crate::store::append_line(&log_path, &serde_json::to_string(&ev).unwrap()).unwrap();
+    }
+
+    let (peer, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let mut before: Option<u64> = None;
+    let mut cursor: Option<String> = None;
+    let mut seqs: Vec<u64> = Vec::new();
+    let (mut leading, mut left_out) = (Value::Null, 0);
+    for piece in 0.. {
+        assert!(piece < 60, "it has no end");
+        // More than it may have is asked for.
+        let mut params = json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 50_000_000 });
+        if let Some(seq) = before { params["before"] = json!(seq); }
+        let page = call(&f.rpc, &peer, "session.tail", params).await.unwrap();
+        let sealed = serde_json::to_string(&json!({ "id": "req-1", "ok": true, "result": &page })).unwrap().len() + 82;
+        assert!(sealed.div_ceil(3) * 4 < super::MAX_FRAME_BYTES, "piece {piece} does not fit the relay: {sealed}");
+        let got: Vec<u64> = page["events"].as_array().unwrap().iter().map(|event| event["seq"].as_u64().unwrap()).collect();
+        assert!(!got.is_empty() && got.windows(2).all(|two| two[0] < two[1]), "{got:?}");
+        assert_eq!(page["oldestSeq"], got[0]);
+        assert_eq!(page["cursor"].is_string(), before.is_none(), "only the newest piece can be followed from");
+        cursor = cursor.or_else(|| page["cursor"].as_str().map(String::from));
+        if page["hasMoreOlder"] == true {
+            // The conversation that runs on before its first event. It is looked for where it can have changed.
+            let of = if got[0] > 150 { json!("second") } else if got[0] > 20 { json!("first") } else { Value::Null };
+            let changes = [20, 150].iter().any(|seq| got.contains(seq));
+            if before.is_none() || changes { assert!(page.get("leadingConversation").is_some(), "before {}", got[0]); }
+            if let Some(named) = page.get("leadingConversation") { leading = named.clone(); } else { left_out += 1; }
+            assert_eq!(leading, of, "before {}", got[0]);
+        }
+        seqs.splice(0..0, got.iter().copied());
+        before = Some(got[0]);
+        if page["hasMoreOlder"] == false { break; }
+    }
+    assert_eq!(seqs, (1..=303).collect::<Vec<u64>>(), "every event once and in order");
+    assert!(left_out > 0, "the log is not searched again for each piece");
+
+    let follows = call(&f.rpc, &peer, "session.subscribe", json!({ "sessionId": session.id, "tabId": tab_id, "sinceCursor": cursor.unwrap(), "maxBytes": 400_000 })).await.unwrap();
+    assert_eq!((follows["events"].as_array().unwrap().len(), &follows["hasMore"]), (0, &json!(false)), "nothing twice, and live from there");
+    let small = call(&f.rpc, &peer, "session.tail", json!({ "sessionId": session.id, "tabId": tab_id, "maxBytes": 20_000 })).await.unwrap();
+    assert!(serde_json::to_string(&small).unwrap().len() <= 20_000);
+    let gone = call(&f.rpc, &peer, "session.tail", json!({ "sessionId": session.id, "tabId": "no-such-tab" })).await.unwrap_err();
+    assert_eq!(gone.0, "not_found");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn session_subscribe_and_live_events_bound_single_oversized_event_under_relay_limit() {
     let _home = crate::store::temp_home();

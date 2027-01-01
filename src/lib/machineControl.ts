@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import { WorkspaceRpcError, type CleanupCandidate, type CleanupProject, type MachineProject, type RuntimeSession, type WorkspaceCapability, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { getTabLog, lastSeq } from "@/lib/agentEvents";
+import { getTabLog, lastSeq, loadAllOlderTabEvents } from "@/lib/agentEvents";
 import { attachCloudAgentTab, decideCloudAgent, getCloudAgents, sendToCloudAgent, syncLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
 import { endedReply, REPLY_WAIT_MS, settledReason } from "@/lib/cloudControl";
 import { allMachineSessions, getMachineCatalog, liveMachineClient, machineAgentScope, machineSessionStatus, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
@@ -561,7 +561,10 @@ async function read(params: Params) {
   const target = await resolveTarget(machine, client, required(params, "target"), text(params, "tab"));
   const tab = requireTab(target);
   return following(machine, client, tab, async () => {
-    let events = getTabLog(target.sessionId, tab.tabId).events.filter((event) => event.payload.type !== "delta");
+    await loadAllOlderTabEvents(target.sessionId, tab.tabId);
+    const log = getTabLog(target.sessionId, tab.tabId);
+    if (log.hasMoreOlder) throw new MachineControlError("history_unavailable", `${machine.name} did not hand over all of the conversation.`, `Try again, or check ${machine.name}.`);
+    let events = log.events.filter((event) => event.payload.type !== "delta");
     const since = typeof params.since === "number" ? params.since : null;
     const tail = typeof params.tail === "number" ? params.tail : null;
     if (since !== null) events = events.filter((event) => event.seq > since);

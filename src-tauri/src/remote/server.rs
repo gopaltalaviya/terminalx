@@ -3060,6 +3060,7 @@ impl WorkspaceRpc {
             "session.handoffContext" => self.session_handoff_context(peer, params),
             "session.handoffFence" => self.session_handoff_fence(peer, params),
             "session.subscribe" => self.session_subscribe(peer, params),
+            "session.tail" => self.session_tail(peer, &params),
             "transfer.preview" | "transfer.open" | "transfer.read" | "transfer.close" => self.workspace_transfer(peer, method, &params),
             "transfer.pack"
             | "transfer.readChunk"
@@ -7462,14 +7463,56 @@ impl WorkspaceRpc {
         Ok(json!({ "interrupted": interrupted }))
     }
 
-    /// Replay a tab's events after `sinceCursor`, then stream live ones.
-    fn session_subscribe(&self, peer: &Arc<Peer>, params: Value) -> Result<Value, RpcError> {
-        let session = self.visible_session(peer, required_str(&params, "sessionId")?)?;
-        let tab_id = required_str(&params, "tabId")?.to_string();
+    /// The tab whose events the caller asks for, where they may read them.
+    fn readable_tab(&self, peer: &Peer, params: &Value) -> Result<(index::SessionEntry, String), RpcError> {
+        let session = self.visible_session(peer, required_str(params, "sessionId")?)?;
+        let tab_id = required_str(params, "tabId")?.to_string();
         // A closed tab is still read by the chat that goes on from it.
         if !session.tabs.iter().any(|tab| tab.id == tab_id) && !index::is_closed_tab(&session.id, &tab_id).map_err(RpcError::internal)? {
             return Err(RpcError::not_found("no such tab"));
         }
+        Ok((session, tab_id))
+    }
+
+    /// The newest piece of a tab's events, or the one before the event `before`.
+    /// `cursor`, with the newest: a subscription after it misses nothing.
+    fn session_tail(&self, peer: &Peer, params: &Value) -> Result<Value, RpcError> {
+        let (session, tab_id) = self.readable_tab(peer, params)?;
+        let before = params.get("before").and_then(Value::as_u64);
+        let max_bytes = params.get("maxBytes").and_then(Value::as_u64)
+            .map_or(MAX_SESSION_REPLAY_PAGE_BYTES, |n| (n as usize).clamp(1, MAX_SESSION_REPLAY_PAGE_BYTES));
+        let (page, looked) = self.manager()?.load_events_tail_within(&session.id, &tab_id, before, max_bytes).map_err(RpcError::internal)?;
+        let mut events: Vec<AgentEvent> = page.events.into_iter().map(|event| bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES)).collect();
+        // What does not fit in one answer, with the envelope around it, comes with the next piece.
+        let (mut used, mut first) = (512, events.len());
+        for (at, event) in events.iter().enumerate().rev() {
+            used += serialized_bytes(event) + 1;
+            if used > max_bytes && first < events.len() { break; }
+            first = at;
+        }
+        let left: Vec<AgentEvent> = events.drain(..first).collect();
+        let leading = left.iter().rev().find_map(|event| match &event.payload {
+            crate::events::Payload::Conversation { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        let mut answer = json!({
+            "sessionId": session.id,
+            "tabId": tab_id,
+            "hasMoreOlder": page.has_more_older || !left.is_empty(),
+            "oldestSeq": events.first().map(|event| event.seq).or(page.oldest_seq),
+            "cursor": events.last().filter(|_| before.is_none()).map(|event| self.cursor(event.seq)),
+            "events": events,
+        });
+        // Left out where it is that of the piece after this one.
+        if looked || leading.is_some() {
+            answer["leadingConversation"] = json!(leading.unwrap_or(page.leading_conversation));
+        }
+        Ok(answer)
+    }
+
+    /// Replay a tab's events after `sinceCursor`, then stream live ones.
+    fn session_subscribe(&self, peer: &Arc<Peer>, params: Value) -> Result<Value, RpcError> {
+        let (session, tab_id) = self.readable_tab(peer, &params)?;
         let since = match params.get("sinceCursor").and_then(Value::as_str) {
             Some(cursor) => Some(self.parse_cursor(cursor)?),
             None => None,
@@ -8997,6 +9040,7 @@ mod environment_tests {
         for (method, params) in [
             ("session.get", json!({ "sessionId": owned_branch_a.id })),
             ("session.subscribe", json!({ "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id })),
+            ("session.tail", json!({ "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id })),
             ("session.markRead", json!({ "sessionId": owned_branch_a.id, "tabId": owned_branch_a.tabs[0].id })),
         ] {
             let resp = rpc.handle(&denied, &json!({ "id": "d", "method": method, "params": params })).await;
@@ -9009,13 +9053,15 @@ mod environment_tests {
                 .handle(&allowed, &json!({ "id": "u", "method": "session.get", "params": { "sessionId": sid } }))
                 .await;
             assert_eq!(resp["error"]["code"], "not_found", "{sid}: {resp}");
-            let resp = rpc
-                .handle(
-                    &allowed,
-                    &json!({ "id": "us", "method": "session.subscribe", "params": { "sessionId": sid, "tabId": unowned.tabs[0].id } }),
-                )
-                .await;
-            assert_eq!(resp["error"]["code"], "not_found", "{sid}: {resp}");
+            for method in ["session.subscribe", "session.tail"] {
+                let resp = rpc
+                    .handle(
+                        &allowed,
+                        &json!({ "id": "us", "method": method, "params": { "sessionId": sid, "tabId": unowned.tabs[0].id } }),
+                    )
+                    .await;
+                assert_eq!(resp["error"]["code"], "not_found", "{method} {sid}: {resp}");
+            }
         }
 
         // `session.get` returns `rowStatus` and `detailedStatus`, including shared-branch peer detection.

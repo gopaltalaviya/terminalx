@@ -110,7 +110,7 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
     [turns, hiddenCount],
   );
   const agent = useMemo(() => ({ id: tab.harness, name: agentName(tab.harness) }), [tab.harness]);
-  const canLoadMoreFromDisk = !remote && Boolean(log.hasMoreOlder);
+  const canLoadMoreFromDisk = Boolean(log.hasMoreOlder);
   const hasEarlier = hiddenCount > 0 || canLoadMoreFromDisk;
   // Only walk back to an even earlier hop once the start of this predecessor tab is in view.
   const before = !hasEarlier && shown.length <= MAX_SWITCHES ? handoffSource(transcript.turns[0]?.prompt?.text, sessionId, tabs, new Set(shown)) : null;
@@ -135,12 +135,12 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
   return (
     <>
       {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
-      {!remote && hiddenCount === 0 && log.loadingOlder ? (
+      {hiddenCount === 0 && log.loadingOlder ? (
         <div role="status" data-testid="earlier-load-more-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-support text-faint">
           <ProcessingMark tone="current" decorative className="size-3" />
           Loading earlier messages…
         </div>
-      ) : !remote && hiddenCount === 0 && log.olderLoadError ? (
+      ) : hiddenCount === 0 && log.olderLoadError ? (
         <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-body text-foreground bg-warning/8">
           <span className="flex min-w-0 items-center gap-1.5">
             <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />

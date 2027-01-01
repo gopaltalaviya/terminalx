@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RpcWireRequest } from "./rpc";
 import {
   METHOD_CAPABILITIES,
+  SESSION_REPLAY_MAX_BYTES,
   MUTATING_METHODS,
   WORKSPACE_CAPABILITIES,
   WorkspaceRpcClient,
@@ -1760,6 +1761,34 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     const order: unknown[] = [];
     await client.subscribeSession("s1", "t1", (event) => order.push((event as { seq: number }).seq), { onReplayed: (text) => order.push(text) });
     expect(order).toEqual([live, ...early]);
+    client.close();
+  });
+
+  it("reads a piece of a chat from its end, only where the runtime serves it, and no bigger than the relay takes", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    const sent: RpcWireRequest[] = [];
+    const client = new WorkspaceRpcClient({
+      send: (frame) => {
+        sent.push(frame);
+        queueMicrotask(() => { for (const l of msgs) l({ id: frame.id, ok: true, result: { events: [{ seq: 9 }], hasMoreOlder: true, oldestSeq: 9, cursor: "7:e1:9" } }); });
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    });
+    for (const l of states) l(connected());
+    await expect(client.readSessionTail("s1", "t1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(sent).toEqual([]);
+
+    for (const l of states) l(connected(7, ["session/1", "session-tail/1"]));
+    expect(await client.readSessionTail("s1", "t1")).toMatchObject({ hasMoreOlder: true, oldestSeq: 9, cursor: "7:e1:9" });
+    await client.readSessionTail("s1", "t1", 9);
+    expect(sent.map(({ method, params }) => [method, params])).toEqual([
+      ["session.tail", { sessionId: "s1", tabId: "t1", maxBytes: SESSION_REPLAY_MAX_BYTES }],
+      ["session.tail", { sessionId: "s1", tabId: "t1", maxBytes: SESSION_REPLAY_MAX_BYTES, before: 9 }],
+    ]);
     client.close();
   });
 

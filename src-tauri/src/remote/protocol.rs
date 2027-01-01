@@ -45,6 +45,9 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   follow-ups) and `pause` (pause/resume a tab's held follow-up queue,
 ///   surfaced as `followUpsPaused`). A paired computer also says until when
 ///   the queue waits for the plan's usage limit (`followUpsWaitUntil`, epoch ms).
+/// - `session-tail/1`: `session.tail`, a piece of a tab's events from its end,
+///   or before a given one. A window shows the end of a long chat with it at
+///   once, follows from there, and reads the rest behind that.
 /// - `session-repository/1`: `session.create.repository` carries the selected
 ///   identity and advertised directory; mismatch/missing checkout fails closed.
 /// - `session-base/1` (PRO-348): `session.create.baseRef` names the branch a
@@ -161,7 +164,7 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "session-tail/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1",
     "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
 
@@ -293,6 +296,7 @@ pub const METHODS: &[Method] = &[
     // Participate may send only to sessions shared with it; the server checks.
     method("session.send", "session/1", Participate, true, Served),
     method("session.subscribe", "session/1", Participate, false, Served),
+    method("session.tail", "session-tail/1", Participate, false, Served),
     // PRO-22: agent tabs. In a cloud workspace, sends, steers, stops and
     // permission decisions come through the API mailbox, never as live calls
     // (docs/CLOUD-AGENT-TABS.md); a runtime with no mailbox takes them live
@@ -657,6 +661,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "git/1" | GIT_PR_TARGET => &["git."],
         "session/1" | "session/2" | "session/3" | "session/4" | "session/5" | "session/6" | "session/7" | "session-repository/1" | "session-base/1" | "session-cwd/1" => &["session."],
         SESSION_USAGE => &["session.usage"],
+        "session-tail/1" => &["session.tail"],
         AI_ASSIST => &["session.askSideQuestion", "session.cancelSideQuestion", "session.aiEdit", "session.aiEditDraft", "session.aiEditCancel"],
         MCP_STATUS => &["session.mcpStatus"],
         // `agents/1` describes the runtime's agents: `runtime.agents`.

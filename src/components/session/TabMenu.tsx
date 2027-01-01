@@ -51,7 +51,7 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { fileManager } from "@/lib/platform";
 import type { ShortcutId } from "@/lib/shortcuts";
-import { getTabLog, loadFullTab } from "@/lib/agentEvents";
+import { getTabLog, loadAllOlderTabEvents, loadFullTab } from "@/lib/agentEvents";
 import { markCloudAgentUnread } from "@/lib/cloudAgents";
 import { getAccount } from "@/lib/account";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
@@ -745,7 +745,10 @@ export function RemoteTabMenuItems({ row, tab, selected, readOnlyReason }: { row
     if (!agentTab) return;
     const key = `copy-transcript:${row.session.id}:${agentTab.id}`;
     try {
-      const result = serializeTranscriptMarkdown(getTabLog(logSessionId, agentTab.id).events, {
+      await loadAllOlderTabEvents(logSessionId, agentTab.id);
+      const loaded = getTabLog(logSessionId, agentTab.id);
+      if (loaded.hasMoreOlder) throw new Error(loaded.olderLoadError ?? "Earlier messages could not be loaded.");
+      const result = serializeTranscriptMarkdown(loaded.events, {
         mode,
         agent: cloudAgentLabel(agentTab.harness),
         conversationId: agentTab.providerSessionId,
