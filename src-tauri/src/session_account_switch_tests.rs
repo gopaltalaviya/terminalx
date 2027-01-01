@@ -323,3 +323,23 @@ fn a_held_follow_up_goes_on_the_account_switched_to() {
     rig.manager.save_held(&mut rt, queue).unwrap();
     assert!(!rig.manager.account_switch_holds_queue(&rt));
 }
+
+/// The default changed in Settings is the next start's. Taken for the running
+/// agent's, a message that waits for its limit would be sent and refused.
+#[test]
+fn a_running_agent_stays_on_the_account_it_was_started_on() {
+    let added = crate::agent_accounts::new_id();
+    let entry: crate::agent_keys::Entry = serde_json::from_value(serde_json::json!({
+        "defaultAccount": added, "accounts": [{ "id": added, "kind": "subscription" }],
+    })).unwrap();
+    let tab = |more: serde_json::Value| -> TabEntry {
+        let mut tab = serde_json::json!({ "id": "t", "harness": "claude", "created": index::now() });
+        tab.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(tab).unwrap()
+    };
+    let on_this_computers_login = tab(serde_json::json!({}));
+    assert_eq!(account_in_use(&entry, &on_this_computers_login, None, true), LOCAL);
+    assert_eq!(account_in_use(&entry, &on_this_computers_login, None, false), added, "its next start is on the new default");
+    let moved = tab(serde_json::json!({ "account": added, "launchedAccount": added }));
+    for running in [true, false] { assert_eq!(account_in_use(&entry, &moved, None, running), added); }
+}

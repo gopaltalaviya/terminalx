@@ -517,6 +517,29 @@ impl SessionManager {
         self.schedule_held(rt);
     }
 
+    /// The usage limit that ended this chat's last turn. `None` while a turn
+    /// runs. Asked again and again while messages wait for it, so the chat's
+    /// events are read only once they have gone on.
+    pub fn standing_limit(&self, session: &str, tab: &str) -> Option<crate::session_recovery::StandingLimit> {
+        let key = key_of(session, tab);
+        let (seq, harness) = {
+            let runtime = self.runtime(session, tab).ok()?;
+            let rt = runtime.lock().unwrap();
+            if rt.turn_open { return None; }
+            (rt.seq, rt.harness.clone())
+        };
+        if let Some((read_at, limit)) = self.limits_read.lock().unwrap().get(&key) {
+            if *read_at == seq { return *limit; }
+        }
+        let limit = match self.load_events_tail(session, tab, None, Some(1), true) {
+            Ok(page) => crate::session_recovery::standing_limit(&page.events, &harness),
+            // Not remembered: it is read again at the next look.
+            Err(error) => { log::warn!("read whether a chat stands at its limit: {error:#}"); return None; }
+        };
+        self.limits_read.lock().unwrap().insert(key, (seq, limit));
+        limit
+    }
+
     /// When this chat goes on by itself after its limit, where its queue may
     /// go with it. `None` with no such timer. Locks no tab.
     fn goes_on_after_limit(&self, session: &str, tab: &str) -> Option<i64> {

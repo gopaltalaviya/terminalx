@@ -44,6 +44,20 @@ vi.mock("@/lib/dataPrivacy", async (original) => ({
   ...(await original<typeof import("@/lib/dataPrivacy")>()),
   useDataPrivacy: () => ({ enabled: false, ready: mocks.privacyReady, managed: false }),
 }));
+/** The one paired computer, for the test that opens a session on it. */
+const paired = vi.hoisted(() => ({ client: null as unknown, session: null as unknown }));
+vi.mock("@/lib/machineConnections", async (original) => {
+  const real = await original<typeof import("@/lib/machineConnections")>();
+  return { ...real, machineConnection: ((connections, id) => paired.client
+    ? { machine: { id: "m1", name: "Studio", os: { family: "linux" } }, state: { state: "direct", route: { kind: "lan", endpoint: "192.0.2.1:1" } }, connection: { client: paired.client, connectionId: () => "connection-1" } }
+    : real.machineConnection(connections, id)) as typeof real.machineConnection };
+});
+vi.mock("@/lib/machineCatalog", async (original) => {
+  const real = await original<typeof import("@/lib/machineCatalog")>();
+  return { ...real, useMachineProjects: ((...args) => paired.client
+    ? { entry: { projects: [{ projectId: "p1", name: "api", path: "/workspace/api", kind: "git", defaultBranch: "main", archived: false }], sessions: [paired.session] } }
+    : real.useMachineProjects(...args)) as typeof real.useMachineProjects };
+});
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
 vi.mock("@/lib/prefs", () => ({
   usePrefs: () => useSyncExternalStore((cb) => { mocks.prefListeners.add(cb); return () => mocks.prefListeners.delete(cb); }, () => mocks.prefs, () => mocks.prefs),
@@ -143,6 +157,7 @@ import { SessionView } from "./SessionView";
 import { CloudSessionHost } from "./CloudSessionHost";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IN_PROGRESS_LABELS, cloudConnectionChip, useCloudSession, workspaceStarting } from "@/lib/cloudSession";
+import { useMachineSession } from "@/lib/machineSession";
 import { resetCloudAgents } from "@/lib/cloudAgents";
 import { TERMINAL_POLL_MS, cloudTerminalsOf, resetCloudTerminals, sessionTerminals } from "@/lib/cloudTerminals";
 import { closeCloudConnection, resetCloudConnections } from "@/lib/cloudConnections";
@@ -455,6 +470,12 @@ function CloudHarness({ showLegacyHeaderActions = false }: { showLegacyHeaderAct
   const cloud = useCloudSession(KEY);
   if (!cloud) return null;
   return <SessionView session={cloud.session} cloud={cloud} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions={showLegacyHeaderActions} />;
+}
+
+function PairedHarness() {
+  const machine = useMachineSession("machine:m1:p1:s-1");
+  if (!machine) return null;
+  return <SessionView session={machine.session} cloud={machine} sidebarOpen onToggleSidebar={() => undefined} />;
 }
 
 const wrap = (node: React.ReactNode) => <TooltipProvider>{node}</TooltipProvider>;
@@ -933,6 +954,31 @@ describe("cloud session actions", () => {
     fireEvent.click(within(tray).getByRole("button", { name: "Delete follow-up 1" }));
     await waitFor(() => expect(enqueued.filter((entry) => entry.kind === "follow-up").map((entry) => entry.payload)).toContainEqual({ op: "withdraw", followUpId: "cmd-a" }), { timeout: 3_000 });
     expect(guard.violations).toEqual([]);
+  });
+
+  it("says on its own when messages on a paired computer begin to wait for the usage limit, and when they no longer do", async () => {
+    const held = [{ clientCommandId: "cmd-a", text: "then run the tests", actorId: null }];
+    const tell = (fields: Partial<AgentTabInfo>) => act(async () => runtime.notify("session.tabs", { tabs: [tabInfo({ status: "completed", followUps: held, ...fields })] }));
+    runtime.tabs = [tabInfo({ status: "completed", followUps: held })];
+    paired.client = client;
+    paired.session = { ...runtimeSession(), projectId: "p1" };
+    try {
+      selectSessionTab("machine:m1:p1:s-1", { kind: "agent", id: "t-1" });
+      render(wrap(<PairedHarness />));
+      await act(async () => runtime.emit({ state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.3.0", authority: "manage",
+        capabilities: ["session/1", "session/2", "agent-commands/1", "follow-ups/1", "follow-ups/2"] } as WorkspaceConnectionState));
+      const tray = await screen.findByRole("region", { name: "Held follow-ups" });
+      expect(within(tray).getByText("Sends after agent finishes working")).toBeTruthy();
+
+      // Nothing but the time comes, and goes again: the messages and the tab's state stay as they were.
+      await tell({ followUpsWaitUntil: Date.now() + 60 * 60 * 1000 });
+      expect(within(tray).getByTestId("held-waits-for-limit").textContent).toMatch(/^Goes out at .+, when the limit resets$/);
+      await tell({});
+      expect(within(tray).queryByTestId("held-waits-for-limit")).toBeNull();
+      expect(within(tray).getByText("Sends after agent finishes working")).toBeTruthy();
+    } finally {
+      paired.client = null;
+    }
   });
 
   it("says that the runtime's held follow-ups are paused, and resumes them", async () => {

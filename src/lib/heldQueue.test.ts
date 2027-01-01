@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, HeldQueue, Payload } from "@/types/events";
-import { followUpRoute, heldQueueFrom } from "./heldQueue";
+import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps } from "./heldQueue";
 
 const queue: HeldQueue = { items: ["a", "b", "c"].map(id => ({ id, text: id, images: [] })), paused: false, sending: null, next: null, error: null };
 const event = (payload: Payload, seq = 1): AgentEvent => ({ id: String(seq), sessionId: "s", tabId: "t", seq, ts: "", harness: "claude", payload });
@@ -19,6 +19,12 @@ describe("held follow-ups", () => {
   });
   it("ignores queue records and prompts belonging to subagents", () => {
     expect(heldQueueFrom([{ ...event({ type: "held_queue", queue }), subagent: { id: "child" } }]).items).toEqual([]);
+  });
+  it("waits for the plan's limit where the runtime says until when, and not where an older one says nothing", () => {
+    const held = [{ clientCommandId: "a", text: "a" }];
+    expect(heldQueueFromFollowUps(held, false, 5_000).waitsForLimit).toEqual({ until: 5_000 });
+    expect(heldQueueFromFollowUps(held)).not.toHaveProperty("waitsForLimit");
+    expect(heldQueueFromFollowUps([], false, 5_000)).not.toHaveProperty("waitsForLimit");
   });
   it.each([
     ["now", false, "now"], ["now", true, "hold"], ["hold", false, "hold"], ["hold", true, "interrupt"],

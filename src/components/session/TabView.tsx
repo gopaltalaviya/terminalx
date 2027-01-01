@@ -743,12 +743,13 @@ export function TabView({
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  const remoteFollowUpsWaitUntil = backend.outbox?.followUpsWaitUntil?.(tab.id);
   /** While the chat waits for its limit, only "Send now" in the queue goes past the wait, not a new message. */
   const waitsForLimit = useRef(false);
   const localHeldQueue = view.heldQueue();
   const heldQueue = useMemo(
-    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : localHeldQueue),
-    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, localHeldQueue],
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused, remoteFollowUpsWaitUntil) : localHeldQueue),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, remoteFollowUpsWaitUntil, localHeldQueue],
   );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);

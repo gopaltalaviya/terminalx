@@ -115,6 +115,17 @@ pub fn user_root() -> Option<PathBuf> {
     }
 }
 
+/// Which ChatGPT account the reader's own Codex is signed in to, as a digest:
+/// to tell it from another one. Nothing else of the file is kept.
+pub fn signed_in_account() -> Option<String> {
+    signed_in_account_in(&user_root()?)
+}
+
+fn signed_in_account_in(home: &Path) -> Option<String> {
+    let login: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("auth.json")).ok()?).ok()?;
+    Some(digest(login.pointer("/tokens/account_id")?.as_str()?.as_bytes()))
+}
+
 fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
@@ -874,6 +885,20 @@ mod tests {
 
     fn trust() -> BTreeMap<String, String> {
         BTreeMap::from([("/h/hooks.json:stop:0:0".to_string(), "sha256:abc".to_string())])
+    }
+
+    #[test]
+    fn two_signed_in_accounts_are_told_apart_and_a_refreshed_one_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let signs_in = |account: &str, token: &str| {
+            std::fs::write(home.path().join("auth.json"), serde_json::json!({ "tokens": { "account_id": account, "access_token": token } }).to_string()).unwrap();
+            signed_in_account_in(home.path()).unwrap()
+        };
+        assert_eq!(signed_in_account_in(home.path()), None);
+        let one = signs_in("account-one", "first");
+        assert_eq!(signs_in("account-one", "refreshed"), one);
+        assert_ne!(signs_in("account-two", "first"), one);
+        assert!(!one.contains("account-one"));
     }
 
     #[test]

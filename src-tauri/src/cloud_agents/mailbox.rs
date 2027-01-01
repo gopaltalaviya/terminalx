@@ -458,7 +458,10 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 extra
             };
             let from_agent = command.plaintext[FROM_AGENT] == true;
-            let queue = command.kind == "send" && (ops.busy(session_id, tab_id) || !agents.follow_ups.list(tab_id).is_empty());
+            // A person's message waits for a usage limit. An agent's is refused at
+            // once, as the team it is from has to hear of the limit.
+            let queue = command.kind == "send"
+                && (ops.busy(session_id, tab_id) || !agents.follow_ups.list(tab_id).is_empty() || (!from_agent && agents.waits_for_limit(session_id, tab_id)));
             // Into the session's attachments folder here, queued or not: the
             // agent is handed their paths on this computer (PRO-407).
             let files = match agents.attachments.take_files(command.actor_id, session_id, &file_ids) {
@@ -515,8 +518,13 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                 let Some(paused) = plaintext.get("paused").and_then(Value::as_bool) else {
                     return ("rejected", Some("payload-invalid"), json!({}));
                 };
+                let was_paused = agents.follow_ups.is_paused(tab_id);
                 return match agents.follow_ups.set_paused(tab_id, paused) {
                     Ok(paused) => {
+                        // "Send next" of a window that does not know of the limit.
+                        if let Some(first) = agents.follow_ups.list(tab_id).first().filter(|_| !paused && !was_paused) {
+                            agents.send_now(tab_id, &first.client_command_id);
+                        }
                         if !paused {
                             agents.nudge_follow_ups(tab_id);
                         }
@@ -554,6 +562,7 @@ fn apply(agents: &CloudAgents, command: &Command, session_id: &str, may_configur
                     Ok(true) => {
                         // Explicitly releasing a held message resumes a paused queue so it can go out.
                         let _ = agents.follow_ups.set_paused(tab_id, false);
+                        agents.send_now(tab_id, id);
                         let interrupted = if ops.busy(session_id, tab_id) {
                             match ops.interrupt(session_id, tab_id) {
                                 Ok(interrupted) => interrupted,

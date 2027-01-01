@@ -393,3 +393,67 @@ fn snooze_cancel_manual_resume_and_account_switch_prevent_fire() {
     assert_eq!(worker.process_due(now + 60_000), 0);
     assert_eq!(dispatcher.sent.lock().unwrap().len(), 0);
 }
+
+/// A chat's events, one a second from `at`.
+fn said(at: &str, payloads: Vec<Payload>) -> Vec<AgentEvent> {
+    let at = DateTime::parse_from_rfc3339(at).unwrap();
+    payloads.into_iter().enumerate().map(|(index, payload)| AgentEvent {
+        id: format!("event-{index}"), session_id: "s".into(), tab_id: "t".into(), harness: "claude".into(), seq: index as u64 + 1,
+        ts: (at + chrono::Duration::seconds(index as i64)).to_rfc3339(), message_ts: None, prompt_request_id: None, subagent: None, payload,
+    }).collect()
+}
+fn asked() -> Payload {
+    serde_json::from_value(serde_json::json!({ "type": "user_message", "text": "Go on" })).unwrap()
+}
+fn refused(resets_at: Option<i64>, message: Option<&str>) -> Payload {
+    Payload::RateLimited { status: Some("rejected".into()), resets_at: resets_at.map(|at| at as u64), window: None, message: message.map(String::from) }
+}
+fn ended(status: TurnStatus) -> Payload {
+    Payload::TurnCompleted { status, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }
+}
+
+#[test]
+fn a_chat_stands_at_its_limit_until_the_reset_it_named() {
+    let at = "2026-12-31T12:00:00Z";
+    let start = DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+    let reset = start + 3 * 60 * 60 * 1000;
+    let limit = Some(StandingLimit { seq: 2, ends_at_ms: reset + RESET_SKEW_BUFFER_MS });
+    assert_eq!(standing_limit(&said(at, vec![asked(), refused(Some(reset), None), ended(TurnStatus::Error)]), "claude"), limit);
+
+    // Its agent was stopped since: the recovery it showed is gone, the limit is not.
+    let closed = Payload::Status { text: crate::recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None };
+    let stopped = said(at, vec![asked(), refused(Some(reset), None), ended(TurnStatus::Error), Payload::Recovery { kind: None }, closed]);
+    assert_eq!(crate::recovery::from_history(&stopped), None);
+    assert_eq!(standing_limit(&stopped, "claude"), limit);
+
+    // Said in words: the time counts from when it was said, a second after the start.
+    let words = said(at, vec![asked(), refused(None, Some("Usage limit reached. Retry-After: 10800")), ended(TurnStatus::Error)]);
+    assert_eq!(standing_limit(&words, "claude"), Some(StandingLimit { seq: 2, ends_at_ms: reset + 1_000 + RESET_SKEW_BUFFER_MS }));
+}
+
+#[test]
+fn nothing_waits_for_a_limit_that_is_over_or_has_no_end() {
+    let at = "2026-12-31T12:00:00Z";
+    let start = DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+    let soon = start + 60 * 60 * 1000;
+    let stands = |payloads: Vec<Payload>| standing_limit(&said(at, payloads), "claude");
+    assert_eq!(stands(vec![asked(), refused(None, None), ended(TurnStatus::Error)]), None, "no reset named");
+    assert_eq!(stands(vec![asked(), refused(Some(soon), None), ended(TurnStatus::Error), asked()]), None, "a turn runs again");
+    assert_eq!(stands(vec![asked(), refused(Some(soon), None), ended(TurnStatus::Error), asked(), ended(TurnStatus::Ok)]), None, "the agent has worked since");
+    assert_eq!(stands(vec![asked(), refused(Some(start + 400 * 24 * 60 * 60 * 1000), None), ended(TurnStatus::Error)]), None, "a year away is no reset");
+    assert_eq!(stands(vec![asked(), ended(TurnStatus::Error)]), None, "it failed for another reason");
+    let warned = Payload::RateLimited { status: Some("allowed_warning".into()), resets_at: Some(soon as u64), window: None, message: None };
+    assert_eq!(stands(vec![asked(), warned, ended(TurnStatus::Error)]), None, "a warning refuses nothing");
+    let events = said(at, vec![asked(), refused(Some(soon), None), ended(TurnStatus::Error)]);
+    assert_eq!(standing_limit(&events, "codex"), None, "another agent in the same tab has limits of its own");
+}
+
+/// Two clocks can differ. The next message then waits a minute, so that a
+/// queue is not used up within seconds, and not for ever either.
+#[test]
+fn refused_after_its_reset_a_chat_waits_a_minute() {
+    let at = "2026-12-31T12:00:00Z";
+    let start = DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+    let events = said(at, vec![asked(), refused(Some(start - 30_000), None), ended(TurnStatus::Error)]);
+    assert_eq!(standing_limit(&events, "claude").map(|limit| limit.ends_at_ms), Some(start + 1_000 + 60_000));
+}

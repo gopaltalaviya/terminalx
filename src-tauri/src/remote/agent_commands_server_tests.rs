@@ -70,6 +70,7 @@ impl AgentOps for Ops {
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
             follow_ups_paused: false,
+            follow_ups_wait_until: None,
             lease: None,
             sign_in: None,
             login: None,

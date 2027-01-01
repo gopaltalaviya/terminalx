@@ -399,6 +399,21 @@ describe("useMachineSession repository discovery retry (S13)", () => {
     }
   });
 
+  it("passes on until when the machine holds a tab's follow-ups back for its usage limit, and that it no longer does", () => {
+    const tab = (more: object) => [{ tabId: "t1", info: { sessionId: "s1", tabId: "t1", harness: "claude", status: "completed", lastSeq: 1, pendingPermissions: [], followUps: [{ clientCommandId: "c1", text: "then the docs" }], ...more }, source: "live" }];
+    machineMocks.tabs = tab({ followUpsWaitUntil: 5_000 });
+    try {
+      const { result, rerender } = renderHook(() => useMachineSession("machine:m1:p1:s1"));
+      expect(result.current?.backend.outbox?.followUpsWaitUntil?.("t1")).toBe(5_000);
+      expect(result.current?.backend.outbox?.followUpsWaitUntil?.("other")).toBeUndefined();
+      machineMocks.tabs = tab({});
+      rerender();
+      expect(result.current?.backend.outbox?.followUpsWaitUntil?.("t1")).toBeUndefined();
+    } finally {
+      machineMocks.tabs = [];
+    }
+  });
+
   it("keeps retryLoad wired to openTab after cloudAgents publishes historyError", async () => {
     const { applyLiveTabs, resetCloudAgents } = await import("@/lib/cloudAgents");
     resetCloudAgents();

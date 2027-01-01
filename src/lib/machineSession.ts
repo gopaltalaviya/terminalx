@@ -359,6 +359,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
   const readOutbox = useCallback(() => agentsRef.current.outbox, []);
   const followUps = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUps ?? [], []);
   const followUpsPaused = useCallback((tabId: string) => !!agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsPaused, []);
+  const followUpsWaitUntil = useCallback((tabId: string) => agentsRef.current.tabs.find((tab) => tab.tabId === tabId)?.info.followUpsWaitUntil, []);
   const settingsNotice = useCallback(
     (tabId: string) => {
       const tab = agentsRef.current.tabs.find((candidate) => candidate.tabId === tabId);
@@ -390,6 +391,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         outbox: readOutbox,
         followUps,
         followUpsPaused,
+        followUpsWaitUntil,
         wake,
         you: null,
         collabClient: null,
@@ -401,7 +403,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         signIn,
         historyError,
       }),
-    [key, workspaceKey, scope, runtimeSessionId, state, client, readOutbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn, historyError],
+    [key, workspaceKey, scope, runtimeSessionId, state, client, readOutbox, followUps, followUpsPaused, followUpsWaitUntil, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn, historyError],
   );
   const projectName = project?.name ?? "Project";
   // While the machine is away the composer says so, and nothing is queued here (docs/MACHINES.md decision 3).

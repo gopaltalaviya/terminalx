@@ -3720,6 +3720,8 @@ pub struct SessionManager {
     watcher_lifetime: Option<std::sync::mpsc::Sender<()>>,
     stop_pids: Arc<Mutex<Vec<u32>>>,
     session_stop_pids: Arc<Mutex<HashMap<String, Vec<u32>>>>,
+    /// By tab, the usage limit its last turn ended at, as of the event it was read at.
+    limits_read: Arc<Mutex<HashMap<String, LimitRead>>>,
     /// Exact detached launches survive a failed Stop; retry never resolves a
     /// pane name again and accidentally targets its replacement.
     stopping_ptys: Arc<Mutex<HashMap<String, Vec<pty::StoppingPane>>>>,
@@ -4239,6 +4241,9 @@ thread_local! {
     static MESSAGE_ACTIVITY_RECORD_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LOAD_EVENTS_READ_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+
+/// The event a tab's usage limit was read at, and that limit.
+type LimitRead = (u64, Option<crate::session_recovery::StandingLimit>);
 
 fn key_of(session_id: &str, tab_id: &str) -> String {
     format!("{session_id}/{tab_id}")
@@ -6832,6 +6837,7 @@ impl SessionManager {
             typing: Arc::default(),
             stop_pids: Arc::new(Mutex::new(Vec::new())),
             session_stop_pids: Arc::default(),
+            limits_read: Arc::default(),
             stopping_ptys: Arc::default(),
             follow: Arc::default(),
             first_starts: Arc::default(),
@@ -14172,6 +14178,7 @@ impl SessionManager {
         self.screen_prompts.lock().unwrap().retain(|key| !key.starts_with(&prefix));
         self.held_starts.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         self.provider_states.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
+        self.limits_read.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         self.session_stop_pids.lock().unwrap().retain(|key, _| key != session_id && !key.starts_with(&shell_prefix));
         LAST_PENDING.lock().unwrap().retain(|key, _| !key.starts_with(&prefix));
         // A bot's chat is deleted like any other session (PRO-521): a hand-off it was working on fails, and its sender is told.

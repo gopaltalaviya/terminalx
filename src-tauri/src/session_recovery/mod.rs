@@ -25,7 +25,7 @@ use chrono::DateTime;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::events::{Payload, TurnStatus};
+use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
 use crate::sink::EventSink;
 
@@ -263,6 +263,78 @@ pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
     }
 
     None
+}
+
+/// The usage limit a chat stands at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandingLimit {
+    /// The event that said so: a later refusal is another limit.
+    pub seq: u64,
+    /// When a message may be tried again.
+    pub ends_at_ms: i64,
+}
+
+/// A reset further off than this is not believed: nothing waits for it.
+const LONGEST_LIMIT_MS: i64 = 32 * 24 * 60 * 60 * 1000;
+/// Refused although the reset it names has passed, as when two clocks differ:
+/// how long after the refusal the next message is tried.
+const REFUSED_AFTER_RESET_MS: i64 = 60 * 1000;
+
+/// The limit that ended the last turn of `events`, if it names its reset. It
+/// stands until [`StandingLimit::ends_at_ms`]. Read from the chat's events and
+/// not from the recovery it shows: that one is gone once its agent was stopped
+/// or this process started again, and the limit is not. Only what `harness`
+/// said counts: another agent used in the same tab has limits of its own.
+pub fn standing_limit(events: &[AgentEvent], harness: &str) -> Option<StandingLimit> {
+    for event in events.iter().rev().filter(|event| event.subagent.is_none() && event.harness == harness) {
+        match &event.payload {
+            // The agent has worked since, or is at it.
+            Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. }
+            | Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. } => return None,
+            payload if crate::recovery::failure(payload) == Some(RecoveryKind::UsageLimit) => {
+                // A reset said in words, "at 3pm", is meant from when it was said.
+                let Some(said_ms) = DateTime::parse_from_rfc3339(&event.ts).ok().map(|at| at.timestamp_millis()) else { continue };
+                let Some(reset) = extract_rate_limit_reset(payload, said_ms) else { continue };
+                let ends_at_ms = if reset.resets_at_ms > said_ms {
+                    reset.resets_at_ms.saturating_add(RESET_SKEW_BUFFER_MS)
+                } else {
+                    said_ms.saturating_add(REFUSED_AFTER_RESET_MS)
+                };
+                return (ends_at_ms.saturating_sub(said_ms) <= LONGEST_LIMIT_MS).then_some(StandingLimit { seq: event.seq, ends_at_ms });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What a chat's agent runs on, as far as a usage limit goes: with another
+/// model or another login there may be room. Holds no secret, and is not for
+/// showing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunsOn {
+    /// The model chosen for the chat, not the one its agent reports.
+    pub model: String,
+    /// The account chosen for it. `None` for an agent whose logins the app does
+    /// not keep, and while that cannot be read.
+    pub account: Option<String>,
+    /// Who that account is signed in as now. `None` while that cannot be read.
+    pub who: Option<String>,
+}
+
+impl RunsOn {
+    /// Whether `now` is known to be something else. What cannot be read, as
+    /// while its file is being written, is no change.
+    pub fn changed_to(&self, now: &Self) -> bool {
+        let differ = |before: &Option<String>, now: &Option<String>| matches!((before, now), (Some(before), Some(now)) if before != now);
+        self.model != now.model || differ(&self.account, &now.account) || (self.account == now.account && differ(&self.who, &now.who))
+    }
+
+    /// Take from `now` what was not known before.
+    pub fn learn(&mut self, now: &Self) {
+        if self.account.is_none() { self.account.clone_from(&now.account); }
+        if self.who.is_none() && self.account == now.account { self.who.clone_from(&now.who); }
+    }
 }
 
 /// Extract a structured usage-limit / rate-limit reset timestamp from a runtime event payload.

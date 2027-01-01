@@ -350,8 +350,8 @@ pub fn busy(manager: &crate::session::SessionManager, session: &SessionEntry, li
 }
 
 /// What a prompt changes of [`busy`]: a tab in a turn, asking, holding a
-/// message, or with a reply nobody has read. Read from the tabs' runtimes
-/// alone, so it is quick enough to ask while holding admission.
+/// message, or with a reply nobody has read. Read from the tabs' runtimes and
+/// one small file, so it is quick enough to ask while holding admission.
 pub fn taken_up(manager: &crate::session::SessionManager, session: &SessionEntry) -> Option<Kept> {
     for tab in &session.tabs {
         let view = manager.wait_view(&session.id, &tab.id);
@@ -368,7 +368,13 @@ pub fn taken_up(manager: &crate::session::SessionManager, session: &SessionEntry
             return Some(Kept::Unread);
         }
     }
-    None
+    // Messages sent from another device wait in a queue of their own, for a
+    // usage limit maybe for days. If it cannot be read, one may wait.
+    let tabs: Vec<&str> = session.tabs.iter().map(|tab| tab.id.as_str()).collect();
+    let waits = crate::store::root().and_then(|root| {
+        crate::cloud_agents::receipts::FollowUps::any_waits_in(&crate::cloud_agents::CloudAgents::state_dir(&root), &tabs)
+    });
+    waits.unwrap_or(true).then_some(Kept::Queued)
 }
 
 /// The issue pipelines that may still wait on their pull request

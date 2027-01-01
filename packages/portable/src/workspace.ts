@@ -596,6 +596,8 @@ export interface AgentTabInfo {
   followUps: HeldFollowUpInfo[];
   /** Whether this tab's held follow-up queue is paused (`follow-ups/2`). */
   followUpsPaused?: boolean;
+  /** When the held follow-ups go out, in epoch ms, while they wait for the plan's usage limit to reset; absent when they do not, and from older runtimes. */
+  followUpsWaitUntil?: number;
   /** Whether Claude Fast mode is enabled on this tab (`session/5`). */
   fastMode?: boolean;
   /** Pending Claude Fast mode toggle requested for this tab (`session/5`). */

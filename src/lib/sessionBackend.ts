@@ -509,6 +509,8 @@ export interface SessionBackend {
     followUps(tabId: string): HeldFollowUpInfo[];
     /** Whether the runtime holds the tab's follow-ups back until the queue is resumed (`follow-ups/2`). */
     followUpsPaused?(tabId: string): boolean;
+    /** When they go out, in epoch ms, while they wait for the plan's usage limit (a machine). */
+    followUpsWaitUntil?(tabId: string): number | undefined;
     /** Where the workspace stands, for the line under a queued message (#1291); null where nothing says (a machine). */
     workspaceStatus: WorkspaceStatus;
     deciding(requestId: string): boolean;
@@ -776,6 +778,7 @@ export interface CloudSessionContext {
   outbox: OutboxEntry[] | (() => OutboxEntry[]);
   followUps: (tabId: string) => HeldFollowUpInfo[];
   followUpsPaused?: (tabId: string) => boolean;
+  followUpsWaitUntil?: (tabId: string) => number | undefined;
   /**
    * The agent command kinds the cloud API takes for this workspace, as its
    * list says (terminalx-saas#289); absent from an API that takes only the
@@ -1294,6 +1297,7 @@ export function cloudSessionBackend(ctx: CloudSessionContext): SessionBackend {
       entries: entriesForTab,
       followUps: ctx.followUps,
       followUpsPaused: ctx.followUpsPaused,
+      followUpsWaitUntil: ctx.followUpsWaitUntil,
       workspaceStatus: ctx.workspaceStatus ?? null,
       deciding: (requestId) => isDeciding(scope, requestId),
       expiredDecision: (requestId) => hasExpiredDecision(scope, requestId),

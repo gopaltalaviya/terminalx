@@ -43,7 +43,8 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   machines (`machine/8` remains accepted for older machine clients).
 /// - `follow-ups/2`: extends `follow-ups/1` with `move` (reorder held
 ///   follow-ups) and `pause` (pause/resume a tab's held follow-up queue,
-///   surfaced as `followUpsPaused`).
+///   surfaced as `followUpsPaused`). A paired computer also says until when
+///   the queue waits for the plan's usage limit (`followUpsWaitUntil`, epoch ms).
 /// - `session-repository/1`: `session.create.repository` carries the selected
 ///   identity and advertised directory; mismatch/missing checkout fails closed.
 /// - `session-base/1` (PRO-348): `session.create.baseRef` names the branch a

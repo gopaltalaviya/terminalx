@@ -164,3 +164,31 @@ describe("the organization's usage-limit card in a cloud tab (PRO-200)", () => {
     expect(screen.queryByTestId("org-usage-limit")).toBeNull();
   });
 });
+
+describe("messages that wait for the limit on a paired computer", () => {
+  const until = new Date();
+  until.setHours(until.getHours() + 3, 10, 0, 0);
+  const change = vi.fn(async () => ({ events: [], queued: true }));
+  /** What `useMachineSession` hands over, as far as the queue reads it. */
+  const machineBackend = (waitUntil?: number): SessionBackend => {
+    const cloud = cloudBackend(null);
+    return { ...cloud, key: "machine:m1:p1", changeHeldQueue: change, outbox: {
+      entries: () => [], followUps: () => held, followUpsWaitUntil: () => waitUntil, workspaceStatus: null, deciding: () => false,
+      sendAgain: async () => undefined, remove: async () => undefined, dismiss: () => undefined,
+    } as unknown as NonNullable<SessionBackend["outbox"]> };
+  };
+  const held = [{ clientCommandId: "c1", text: "then the docs" }, { clientCommandId: "c2", text: "then the tests" }];
+
+  it("says when they go out, sends the first one on request, and says the usual once the wait is over", async () => {
+    const { rerender } = render(<Harness backend={machineBackend(until.getTime())} />);
+    const line = await screen.findByTestId("held-waits-for-limit");
+    expect(line.textContent).toBe(`Go out at ${until.toLocaleTimeString(undefined, { timeStyle: "short" })}, when the limit resets`);
+    expect(screen.queryByText("Send next")).toBeNull();
+    await act(async () => screen.getByText("Send now").click());
+    expect(change).toHaveBeenCalledWith(session.tabs[0].id, { type: "sendNow", id: "c1" });
+
+    rerender(<Harness backend={machineBackend()} />);
+    await waitFor(() => expect(screen.queryByTestId("held-waits-for-limit")).toBeNull());
+    expect(screen.getByText("Sends after agent finishes working")).toBeTruthy();
+  });
+});

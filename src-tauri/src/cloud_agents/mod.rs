@@ -14,6 +14,7 @@ pub mod checkpoints;
 pub mod crypto;
 pub mod keys;
 pub mod launch;
+mod limits;
 pub mod mailbox;
 pub mod receipts;
 pub mod scheduled;
@@ -104,6 +105,10 @@ pub struct AgentTabInfo {
     /// Whether this tab's held follow-up queue is paused (`follow-ups/2`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow_ups_paused: bool,
+    /// Until when the queue waits for the plan's usage limit (epoch ms), on a
+    /// paired computer. Absent when it does not, and from older runtimes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_ups_wait_until: Option<i64>,
     /// Who is driving the tab (contract §21.5), if anyone.
     pub lease: Option<crate::remote::collab::TabLease>,
     /// Set when the tab's agent has no way to sign in (PRO-78): the
@@ -258,6 +263,15 @@ pub trait AgentOps: Send + Sync {
     /// [`Self::busy`] for a list, which waits for no tab.
     fn busy_now(&self, session_id: &str, tab_id: &str) -> bool {
         self.busy(session_id, tab_id)
+    }
+    /// The usage limit the tab's last turn ended at, if it named its reset:
+    /// until then a message would only be refused.
+    fn standing_limit(&self, _session_id: &str, _tab_id: &str) -> Option<crate::session_recovery::StandingLimit> {
+        None
+    }
+    /// What the tab's agent would run on if it were sent a message now.
+    fn runs_on(&self, _session_id: &str, _tab_id: &str) -> Option<crate::session_recovery::RunsOn> {
+        None
     }
     fn send(&self, session_id: &str, tab_id: &str, text: &str) -> Result<()>;
     /// A message with images (PRO-22), handed to the agent as a local
@@ -859,6 +873,7 @@ impl ManagerOps {
                 .collect(),
             follow_ups: Vec::new(),
             follow_ups_paused: false,
+            follow_ups_wait_until: None,
             lease: None,
             sign_in,
             login,
@@ -1042,6 +1057,14 @@ impl AgentOps for ManagerOps {
         self.manager.answer_questions(session_id, tab_id, request_id, answers).map_err(classify_decision)
     }
 
+    fn standing_limit(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::StandingLimit> {
+        self.manager.standing_limit(session_id, tab_id)
+    }
+
+    fn runs_on(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::RunsOn> {
+        self.manager.runs_on(session_id, tab_id)
+    }
+
     fn configure(&self, session_id: &str, tab_id: &str, settings: &Settings) -> Result<()> {
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("no such tab"))?;
@@ -1206,6 +1229,9 @@ pub struct CloudAgents {
     /// Tabs with follow-ups to try sending (their turn may have ended).
     dispatch: Mutex<Vec<String>>,
     dispatch_signal: Signal,
+    limits: limits::Limits,
+    /// Refusals at a limit (session, tab, event); what they ran on is still to be noted.
+    refusals: Mutex<Vec<(String, String, u64)>>,
     generation: AtomicU64,
     /// Set while an archive waits for the final checkpoint (contract §10.3):
     /// no command is leased and no follow-up typed until it is lifted.
@@ -1258,6 +1284,8 @@ impl CloudAgents {
             poll: Signal::default(),
             dispatch: Mutex::new(Vec::new()),
             dispatch_signal: Signal::default(),
+            limits: limits::Limits::default(),
+            refusals: Mutex::default(),
             generation: AtomicU64::new(generation),
             quiesced: AtomicBool::new(false),
             collab: OnceLock::new(),
@@ -1487,6 +1515,11 @@ impl CloudAgents {
             })
             .collect();
         tab.follow_ups_paused = self.follow_ups.is_paused(&tab.tab_id);
+        // As last looked at: a list waits for no tab and reads no events. A
+        // turn that runs, as after "Send now", may end the wait: until it has
+        // ended, what waits goes after it.
+        tab.follow_ups_wait_until = self.limits.until(&tab.tab_id)
+            .filter(|until| !tab.follow_ups.is_empty() && !tab.follow_ups_paused && tab.status != TabStatus::InProgress && *until > now_ms() as i64);
         if let Some(collab) = self.collab.get() {
             // Busy as the mailbox and the workspace RPC judge a lease.
             let busy = self.ops.busy_now(&tab.session_id, &tab.tab_id);
@@ -1564,11 +1597,54 @@ impl CloudAgents {
         self.dispatch_signal.raise();
     }
 
+    /// Whether messages for a tab wait for its usage limit to reset (on a
+    /// paired computer only: a cloud workspace's chat is sent on by the
+    /// window that shows it). Asked anew each time, from what the chat's events
+    /// say, so nothing has to end the wait and it outlives a restart.
+    pub(crate) fn waits_for_limit(&self, session_id: &str, tab_id: &str) -> bool {
+        if self.api.is_some() {
+            return false;
+        }
+        let limit = self.ops.standing_limit(session_id, tab_id).filter(|limit| limit.ends_at_ms > now_ms() as i64);
+        let runs_on = limit.and_then(|_| self.ops.runs_on(session_id, tab_id)).unwrap_or_default();
+        let (waits, news) = self.limits.waits(tab_id, limit, runs_on);
+        if news {
+            self.changed(Some(tab_id), true);
+        }
+        waits
+    }
+
+    /// A person sends this follow-up now: no limit holds it.
+    pub(crate) fn send_now(&self, tab_id: &str, follow_up_id: &str) {
+        self.limits.send_now(tab_id, follow_up_id);
+    }
+
+    /// A tab was refused at a limit: what it ran on is noted by the dispatcher.
+    /// Called on the emitting thread, under the tab's lock.
+    fn refused_at_limit(&self, session_id: String, tab_id: String, seq: u64) {
+        if self.api.is_none() {
+            self.refusals.lock().unwrap().push((session_id, tab_id, seq));
+            self.dispatch_signal.raise();
+        }
+    }
+
+    /// Look at a tab again at the next round (within 5 s), without hurrying it.
+    fn look_again(&self, tab_id: String) {
+        let mut pending = self.dispatch.lock().unwrap();
+        if !pending.contains(&tab_id) {
+            pending.push(tab_id);
+        }
+    }
+
     /// Send the next follow-up of each nudged tab whose turn has ended.
     /// Returns how many were sent.
     pub fn dispatch_follow_ups(&self) -> usize {
         if self.quiesced() {
             return 0;
+        }
+        let refusals = std::mem::take(&mut *self.refusals.lock().unwrap());
+        for (session_id, tab_id, seq) in refusals {
+            self.limits.refused(&tab_id, seq, self.ops.runs_on(&session_id, &tab_id).unwrap_or_default());
         }
         let tabs: Vec<String> = std::mem::take(&mut *self.dispatch.lock().unwrap());
         let mut sent = 0;
@@ -1577,15 +1653,26 @@ impl CloudAgents {
             if self.follow_ups.is_paused(&tab_id) {
                 continue;
             }
-            let Some(next) = self.follow_ups.list(&tab_id).into_iter().next() else { continue };
+            let waiting = self.follow_ups.list(&tab_id);
+            let Some(next) = waiting.first() else {
+                self.limits.sent(&tab_id);
+                continue;
+            };
             if self.ops.busy(&next.session_id, &tab_id) {
+                continue;
+            }
+            // At the usage limit it would only be refused, and the ones after
+            // it as well. No event tells of the reset, so it is looked at again.
+            let now = self.limits.sends_now(&tab_id, waiting.iter().map(|held| held.client_command_id.as_str()));
+            if !now && !next.from_agent && self.waits_for_limit(&next.session_id, &tab_id) {
+                self.look_again(tab_id);
                 continue;
             }
             // Checked again right before it is typed: the sender's access
             // may have changed while it waited.
             // Never typed while it may not be; if the queue cannot be
             // rewritten it waits for the next nudge rather than spinning.
-            if !self.follow_up_allowed(&tab_id, &next) {
+            if !self.follow_up_allowed(&tab_id, next) {
                 if self.revalidate_follow_ups() {
                     self.nudge_follow_ups(&tab_id);
                 }
@@ -1595,6 +1682,7 @@ impl CloudAgents {
             // the follow-up rather than sending it twice.
             match self.follow_ups.pop(&tab_id) {
                 Ok(Some(follow_up)) => {
+                    self.limits.sent(&tab_id);
                     // Its images were checked when it was queued; if they are
                     // gone since, it is not sent without them.
                     let permit = self.collab.get().map(|collab| collab::v2::Permit::new(collab.clone(), &follow_up.actor_id, follow_up.policy_stamp.clone(), collab::v2::Action::Drive));
@@ -1651,6 +1739,10 @@ impl CloudAgents {
                     #[serde(rename_all = "camelCase")]
                     struct Event {
                         tab_id: String,
+                        #[serde(default)]
+                        session_id: String,
+                        #[serde(default)]
+                        seq: u64,
                         payload: Tagged,
                     }
                     #[derive(serde::Deserialize)]
@@ -1660,6 +1752,10 @@ impl CloudAgents {
                     }
                     let (Some(agents), Ok(event)) = (weak.upgrade(), serde_json::from_str::<Event>(payload)) else { return };
                     match event.payload.kind.as_str() {
+                        "rate_limited" => {
+                            agents.checkpoints.mark(&event.tab_id, false);
+                            agents.refused_at_limit(event.session_id, event.tab_id, event.seq);
+                        }
                         "delta" | "usage_update" | "model_request_started" => {}
                         // A turn can end with the tab's status unchanged: one
                         // that failed while it waited on an ask stays waiting
@@ -1687,6 +1783,7 @@ impl CloudAgents {
             loop {
                 if pruned.is_none_or(|at| at.elapsed() >= ATTACHMENT_PRUNE_EVERY) {
                     agents.prune_attachments();
+                    agents.limits.keep(&agents.ops.tab_ids());
                     pruned = Some(std::time::Instant::now());
                 }
                 agents.dispatch_signal.wait(Duration::from_secs(5));
@@ -1973,6 +2070,50 @@ mod tabs_and_checkpoints_tests {
         )
         .unwrap();
         (agents, api)
+    }
+
+    /// As after a start: the chat's log is all there is. Looked at again and
+    /// again while messages wait, it is read only once more is in it.
+    #[test]
+    fn the_limit_a_chat_stands_at_is_read_from_its_log_once() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        index::save(&[serde_json::from_value(json!({
+            "id": "s-1", "projectPath": ws.path(), "cwd": ws.path(), "title": "Alpha session", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": "tab-1", "harness": "claude", "model": "sonnet", "requestedModel": "haiku", "created": index::now() }],
+        })).unwrap()]).unwrap();
+        let reset = chrono::Utc::now().timestamp_millis() + 60 * 60 * 1000;
+        let at = |event: AgentEvent| AgentEvent { ts: chrono::Utc::now().to_rfc3339(), ..event };
+        let refused = |seq: u64| at(make_event("s-1", "tab-1", seq, Payload::RateLimited { status: Some("rejected".into()), resets_at: Some(reset as u64), window: None, message: None }));
+        let asked = at(make_event("s-1", "tab-1", 1, serde_json::from_value(json!({ "type": "user_message", "text": "Go on" })).unwrap()));
+        let ended = at(make_event("s-1", "tab-1", 3, Payload::TurnCompleted { status: crate::events::TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }));
+        let log = store::log_path("s-1", "tab-1").unwrap();
+        write_events(&log, &[asked, refused(2), ended]);
+        let ops = ManagerOps { manager: make_manager(), root: Some(ws.path().to_string_lossy().into_owned()) };
+        // The first look may add what a start leaves to say, so the second one counts.
+        assert_eq!(ops.standing_limit("s-1", "tab-1").map(|limit| limit.seq), Some(2));
+        assert_eq!(ops.standing_limit("s-1", "tab-1").map(|limit| limit.seq), Some(2));
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(ops.standing_limit("s-1", "tab-1").map(|limit| limit.seq), Some(2), "nothing new was said, so nothing is read");
+        assert_eq!(ops.runs_on("s-1", "tab-1").unwrap().model, "haiku", "the one asked for, as a message sent now would run on it");
+    }
+
+    /// Nobody would see the message go, and the chat's folder may go with it.
+    #[test]
+    fn a_chat_with_a_message_from_another_device_is_kept_out_of_the_idle_archive() {
+        let _home = store::temp_home();
+        let ws = tempfile::tempdir().unwrap();
+        index::save(&[serde_json::from_value(json!({
+            "id": "s-1", "projectPath": ws.path(), "cwd": ws.path(), "title": "Alpha session", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": "tab-1", "harness": "claude", "created": index::now() }],
+        })).unwrap()]).unwrap();
+        let (manager, session) = (make_manager(), index::get("s-1").unwrap());
+        assert_eq!(crate::session_archive::busy(&manager, &session, &[]), None);
+        let dir = CloudAgents::state_dir(&store::root().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("followups.json"), json!({ "tab-1": [{ "clientCommandId": "c1", "sessionId": "s-1", "text": "after the limit" }] }).to_string()).unwrap();
+        assert_eq!(crate::session_archive::busy(&manager, &session, &[]), Some(crate::session_archive::Kept::Queued));
+        assert_eq!(crate::session_archive::taken_up(&manager, &session), Some(crate::session_archive::Kept::Queued), "asked once more right before");
     }
 
     #[test]

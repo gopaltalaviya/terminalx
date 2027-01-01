@@ -241,6 +241,18 @@ impl FollowUps {
         Ok(Self { path, paused_path, tabs: Mutex::new(tabs), paused: Mutex::new(paused) })
     }
 
+    /// Whether a follow-up of one of these tabs waits in the state under `dir`,
+    /// also while nothing serves it: for what has to know without the queue.
+    pub fn any_waits_in(dir: &Path, tab_ids: &[&str]) -> Result<bool> {
+        let path = dir.join("followups.json");
+        let tabs: BTreeMap<String, Vec<FollowUp>> = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+        };
+        Ok(tab_ids.iter().any(|tab_id| holds(&tabs, tab_id)))
+    }
+
     pub fn list(&self, tab_id: &str) -> Vec<FollowUp> {
         self.tabs.lock().unwrap().get(tab_id).cloned().unwrap_or_default()
     }

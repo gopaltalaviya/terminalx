@@ -96,6 +96,15 @@ impl Switching {
     }
 }
 
+/// The account a message sent to `tab` now is answered on. An agent that runs
+/// stays on the one it was started on, whatever the defaults have become since.
+fn account_in_use(entry: &crate::agent_keys::Entry, tab: &TabEntry, project: Option<&str>, running: bool) -> String {
+    if running {
+        return crate::session_ops::tab_running_account(tab).unwrap_or(LOCAL).to_string();
+    }
+    crate::agent_accounts::choose(entry, crate::session_ops::tab_account(tab), project)
+}
+
 /// What a tab's switch needs to know about it, read off its runtime.
 struct TabFacts {
     harness: String,
@@ -125,6 +134,31 @@ impl SessionManager {
             Ok(entry) => self.sink.emit("session_updated", &entry),
             Err(error) => log::warn!("read {session_id} after its account changed: {error:#}"),
         }
+    }
+
+    /// What `tab`'s agent would run on if it were sent a message now.
+    pub(crate) fn runs_on(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::RunsOn> {
+        use crate::agent_accounts::Login;
+        let session = index::get(session_id).ok()?;
+        let tab = session.tab(tab_id)?;
+        let model = tab.requested_model.clone().unwrap_or_else(|| tab.model.clone());
+        let login = Agent::of(&tab.harness).and_then(|agent| {
+            let entry = crate::agent_keys::store().ok()?.entry(agent).ok()?;
+            let id = account_in_use(&entry, tab, crate::session_ops::project_key(&session), self.is_running(session_id, tab_id));
+            // The same account can be signed in anew as somebody else.
+            let who = match crate::agent_accounts::login_of(&entry, &id) {
+                Login::Key { saved, .. } => Some(saved.revision.clone()),
+                Login::Subscription { .. } => entry.accounts.iter().find(|account| account.id == id)
+                    .map(|account| format!("{:?} {:?}", account.email, account.organization_id)),
+                Login::Local => match agent {
+                    Agent::Claude => crate::status::usage::claude_account_identity(),
+                    Agent::Codex => crate::harness::codex::home::signed_in_account(),
+                },
+            };
+            Some((id, who))
+        });
+        let (account, who) = login.map_or((None, None), |(id, who)| (Some(id), who));
+        Some(crate::session_recovery::RunsOn { model, account, who })
     }
 
     /// The person typed in the composer of `tab` (#981): it is not switched for a little while.

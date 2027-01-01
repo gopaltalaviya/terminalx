@@ -37,6 +37,10 @@ struct FakeOps {
     harness: Mutex<String>,
     /// Where the session's agent runs.
     cwd: Mutex<Option<std::path::PathBuf>>,
+    /// What its agent runs on.
+    runs_on: Mutex<crate::session_recovery::RunsOn>,
+    /// The usage limit it stands at.
+    limit: Mutex<Option<crate::session_recovery::StandingLimit>>,
 }
 
 impl AgentOps for FakeOps {
@@ -59,6 +63,7 @@ impl AgentOps for FakeOps {
             pending_permissions: Vec::new(),
             follow_ups: Vec::new(),
             follow_ups_paused: false,
+            follow_ups_wait_until: None,
             lease: None,
             sign_in: None,
             login: None,
@@ -79,6 +84,12 @@ impl AgentOps for FakeOps {
             tabs.push(second);
         }
         tabs
+    }
+    fn standing_limit(&self, _: &str, _: &str) -> Option<crate::session_recovery::StandingLimit> {
+        *self.limit.lock().unwrap()
+    }
+    fn runs_on(&self, _: &str, _: &str) -> Option<crate::session_recovery::RunsOn> {
+        Some(self.runs_on.lock().unwrap().clone())
     }
     fn busy(&self, _: &str, _: &str) -> bool {
         *self.busy.lock().unwrap()
@@ -1696,4 +1707,264 @@ fn follow_up_move_and_pause_control_order_and_dispatch() {
     h.agents.nudge_follow_ups("tab-1");
     assert_eq!(h.agents.dispatch_follow_ups(), 1);
     assert_eq!(*h.ops.sent.lock().unwrap(), vec!["first", "third"]);
+}
+
+/// A paired computer: no service to lease from, its commands come live.
+struct Paired {
+    dir: tempfile::TempDir,
+    agents: Arc<CloudAgents>,
+    ops: Arc<FakeOps>,
+}
+
+impl Paired {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ops = Arc::new(FakeOps::default());
+        let agents = CloudAgents::open(dir.path(), ops.clone(), None, None, 7).unwrap();
+        Self { dir, agents, ops }
+    }
+
+    fn restarted(self) -> Self {
+        let Self { dir, agents, ops } = self;
+        drop(agents);
+        let agents = CloudAgents::open(dir.path(), ops.clone(), None, None, 7).unwrap();
+        Self { dir, agents, ops }
+    }
+
+    fn command(&self, kind: &str, id: &str, body: Value) -> Value {
+        let command = Command {
+            kind, tab_id: "tab-1", client_command_id: id, actor_id: "device:one", leases: false,
+            access: crate::remote::collab::Access::MANAGER, policy_stamp: None, plaintext: &body,
+        };
+        match decide(&self.agents, &command, || Ok(())) {
+            Decided::Applied(("applied", _, extra)) => extra,
+            Decided::Applied((outcome, why, extra)) | Decided::Refused((outcome, why, extra)) => panic!("{kind} {id}: {outcome} {why:?} {extra}"),
+            Decided::MarkFailed => panic!("{kind} {id}: not marked"),
+        }
+    }
+
+    fn send(&self, id: &str) -> bool {
+        self.command("send", id, json!({ "text": id }))["queued"] == true
+    }
+
+    /// The agent's turn ends; a refused one at this limit.
+    fn turn_ends(&self, limit: Option<u64>) {
+        *self.ops.limit.lock().unwrap() = limit.map(|seq| crate::session_recovery::StandingLimit { seq, ends_at_ms: i64::MAX });
+        *self.ops.busy.lock().unwrap() = false;
+        self.agents.nudge_follow_ups("tab-1");
+    }
+
+    /// The reset passes. Nothing tells the queue of it.
+    fn resets(&self) {
+        *self.ops.limit.lock().unwrap() = None;
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.ops.sent.lock().unwrap().clone()
+    }
+
+    fn waiting(&self) -> Vec<String> {
+        self.agents.tab("tab-1").unwrap().follow_ups.into_iter().map(|follow_up| follow_up.text).collect()
+    }
+}
+
+#[test]
+fn a_message_written_at_the_limit_waits_and_goes_out_once_after_the_reset() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    assert!(paired.send("after the limit"), "the window is told that it waits");
+    for _ in 0..3 { assert_eq!(paired.agents.dispatch_follow_ups(), 0); }
+    assert_eq!((paired.sent(), paired.waiting()), (vec![], vec!["after the limit".to_string()]));
+
+    paired.resets();
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1, "looked at again without a nudge");
+    *paired.ops.busy.lock().unwrap() = false;
+    paired.agents.nudge_follow_ups("tab-1");
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["after the limit".to_string()], vec![]));
+    assert!(!paired.send("as ever"), "with no limit it goes at once");
+}
+
+#[test]
+fn messages_that_waited_before_the_limit_are_not_used_up_and_keep_their_order() {
+    let paired = Paired::new();
+    *paired.ops.busy.lock().unwrap() = true;
+    assert!(paired.send("one") && paired.send("two"));
+    paired.turn_ends(Some(1));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert!(paired.send("three"));
+    // The computer starts again while they wait.
+    let paired = paired.restarted();
+    paired.agents.nudge_follow_ups("tab-1");
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!(paired.waiting(), ["one", "two", "three"]);
+
+    paired.resets();
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    // The first one meets the next limit: the others stay.
+    paired.turn_ends(Some(9));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["one".to_string()], vec!["two".to_string(), "three".to_string()]));
+    paired.resets();
+    for _ in 0..2 {
+        assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+        paired.turn_ends(None);
+    }
+    assert_eq!(paired.sent(), ["one", "two", "three"]);
+}
+
+#[test]
+fn send_now_goes_past_the_limit_alone() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    for id in ["one", "two", "three"] { assert!(paired.send(id)); }
+    paired.command("follow-up", "f1", json!({ "op": "release", "followUpId": "two" }));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    paired.turn_ends(Some(2));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["two".to_string()], vec!["one".to_string(), "three".to_string()]));
+}
+
+#[test]
+fn a_message_taken_back_or_paused_at_the_limit_is_not_sent_after_it() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    for id in ["one", "two"] { assert!(paired.send(id)); }
+    paired.command("follow-up", "f1", json!({ "op": "withdraw", "followUpId": "one" }));
+    paired.command("follow-up", "f2", json!({ "op": "pause", "paused": true }));
+    paired.resets();
+    paired.agents.nudge_follow_ups("tab-1");
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    paired.command("follow-up", "f3", json!({ "op": "pause", "paused": false }));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    assert_eq!(paired.sent(), ["two"]);
+}
+
+/// Chosen on that computer itself or from another device: nobody tells the queue.
+#[test]
+fn another_model_is_tried_at_once_and_its_own_limit_holds_again() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    assert!(paired.send("one") && paired.send("two"));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    paired.ops.runs_on.lock().unwrap().model = "another".into();
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    paired.turn_ends(Some(5));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["one".to_string()], vec!["two".to_string()]));
+}
+
+/// The team it is from counts on hearing of the limit: a member that only
+/// seems to work would be waited for until the reset.
+#[test]
+fn an_agents_message_goes_at_once_at_the_limit_and_a_persons_waits() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    let sent = paired.command("send", "from the team", json!({ "text": "from the team", (FROM_AGENT): true }));
+    assert_eq!(sent["queued"], false);
+    paired.turn_ends(Some(2));
+    assert!(paired.send("from a person"));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["from the team".to_string()], vec!["from a person".to_string()]));
+
+    // One that waited for a turn to end does not wait for the limit it ended at.
+    let paired = Paired::new();
+    *paired.ops.busy.lock().unwrap() = true;
+    assert_eq!(paired.command("send", "from the team", json!({ "text": "from the team", (FROM_AGENT): true }))["queued"], true);
+    paired.turn_ends(Some(1));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+}
+
+/// A window from before this shows "Send next" over an idle queue, which only
+/// says that it is not paused.
+#[test]
+fn send_next_of_an_older_window_goes_past_the_limit_and_resuming_does_not() {
+    let paired = Paired::new();
+    paired.turn_ends(Some(1));
+    assert!(paired.send("one") && paired.send("two"));
+    paired.command("follow-up", "f1", json!({ "op": "pause", "paused": true }));
+    paired.command("follow-up", "f2", json!({ "op": "pause", "paused": false }));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0, "resumed, it waits for the limit as before");
+    paired.command("follow-up", "f3", json!({ "op": "pause", "paused": false }));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    paired.turn_ends(Some(2));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["one".to_string()], vec!["two".to_string()]));
+}
+
+/// The limit is the login's. Switched before the first message was written, and
+/// while messages wait.
+#[test]
+fn another_login_is_tried_at_once_and_its_own_limit_holds_again() {
+    let paired = Paired::new();
+    paired.ops.runs_on.lock().unwrap().account = Some("local".into());
+    paired.agents.refused_at_limit("s1".into(), "tab-1".into(), 1);
+    paired.turn_ends(Some(1));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    paired.ops.runs_on.lock().unwrap().account = Some("another".into());
+    assert!(!paired.send("one"), "it goes at once");
+    paired.agents.refused_at_limit("s1".into(), "tab-1".into(), 5);
+    paired.turn_ends(Some(5));
+    assert!(paired.send("two") && paired.send("three"));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    paired.ops.runs_on.lock().unwrap().account = Some("a third".into());
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1, "seen without being told");
+    paired.agents.refused_at_limit("s1".into(), "tab-1".into(), 9);
+    paired.turn_ends(Some(9));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!((paired.sent(), paired.waiting()), (vec!["one".to_string(), "two".to_string()], vec!["three".to_string()]));
+}
+
+#[test]
+fn a_tab_says_until_when_its_messages_wait_and_only_then() {
+    let paired = Paired::new();
+    let until = || paired.agents.tab("tab-1").unwrap().follow_ups_wait_until;
+    paired.turn_ends(Some(1));
+    assert_eq!(until(), None, "nothing waits yet");
+    assert!(paired.send("one"));
+    assert_eq!(until(), Some(i64::MAX));
+    paired.command("follow-up", "f1", json!({ "op": "pause", "paused": true }));
+    assert_eq!(until(), None, "a person holds it, not the limit");
+    paired.command("follow-up", "f2", json!({ "op": "pause", "paused": false }));
+    assert_eq!(serde_json::to_value(paired.agents.tab("tab-1").unwrap()).unwrap()["followUpsWaitUntil"], json!(i64::MAX));
+    // Sent now, its turn runs: the other one goes after that, not at the reset.
+    assert!(paired.send("next"));
+    paired.command("follow-up", "f3", json!({ "op": "release", "followUpId": "one" }));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    assert_eq!((until(), paired.waiting()), (None, vec!["next".to_string()]));
+    paired.turn_ends(Some(2));
+    assert_eq!(paired.agents.dispatch_follow_ups(), 0);
+    assert_eq!(until(), Some(i64::MAX), "it was refused, so the other one waits again");
+    paired.resets();
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    assert_eq!(until(), None);
+    assert!(serde_json::to_value(paired.agents.tab("tab-1").unwrap()).unwrap().get("followUpsWaitUntil").is_none());
+    // Waiting for a turn to end is not waiting for a limit.
+    assert!(paired.send("two"));
+    assert_eq!(until(), None);
+}
+
+/// There the window that shows the chat sends it on after the limit.
+#[test]
+fn a_cloud_workspaces_queue_goes_on_as_before() {
+    let h = harness();
+    *h.ops.limit.lock().unwrap() = Some(crate::session_recovery::StandingLimit { seq: 1, ends_at_ms: i64::MAX });
+    handle(&h.agents, &lease(&h.agents, "c1", "send", json!({ "v": 1, "text": "at once" })));
+    assert_eq!(*h.ops.sent.lock().unwrap(), ["at once"]);
+}
+
+/// A chat with a message waiting, maybe for days, is not archived by itself.
+#[test]
+fn what_waits_is_known_from_the_disk_too() {
+    let paired = Paired::new();
+    let waits = |tabs: &[&str]| super::super::receipts::FollowUps::any_waits_in(paired.dir.path(), tabs).unwrap();
+    assert!(!waits(&["tab-1"]), "nothing was ever written");
+    paired.turn_ends(Some(1));
+    assert!(paired.send("one"));
+    assert!(waits(&["tab-2", "tab-1"]) && !waits(&["tab-2"]));
+    paired.resets();
+    assert_eq!(paired.agents.dispatch_follow_ups(), 1);
+    assert!(!waits(&["tab-1"]));
+    std::fs::write(paired.dir.path().join("followups.json"), "{").unwrap();
+    assert!(super::super::receipts::FollowUps::any_waits_in(paired.dir.path(), &["tab-1"]).is_err());
 }
