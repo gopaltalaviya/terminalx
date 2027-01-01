@@ -41,12 +41,14 @@ class CompiledIconsTest(unittest.TestCase):
         if (REPO / "mobile/modules").is_dir():
             shutil.copytree(REPO / "mobile/modules", project / "modules")
         (project / "node_modules").symlink_to(REPO / "mobile/node_modules", target_is_directory=True)
+        # Not through the link: its launcher looks for the program from the path it is called by.
+        expo = str(REPO / "mobile/node_modules/.bin/expo")
         for variant in ("production", "development", "production"):
             env = {**os.environ, "APP_VARIANT": variant, "CI": "1"}
-            run([str(project / "node_modules/.bin/expo"), "prebuild", "--platform", "ios",
+            run([expo, "prebuild", "--platform", "ios",
                  "--no-install", "--no-clean"], cwd=project, env=env)
             config = json.loads(run(
-                [str(project / "node_modules/.bin/expo"), "config", "--type", "public", "--json"],
+                [expo, "config", "--type", "public", "--json"],
                 cwd=project, env=env).stdout)
             app = cls.root / f"{variant}.app"
             if app.exists():
