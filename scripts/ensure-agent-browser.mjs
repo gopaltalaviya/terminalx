@@ -5,7 +5,7 @@
 // copies are git-ignored. `cargo test` and `clippy` do not need it: build.rs
 // writes a stand-in when nothing is there.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -113,6 +113,9 @@ export function syncAgentBrowser({ wanted, binDir, outDir = out, version = "unkn
       try {
         const sourceStat = statSync(source);
         copyFileSync(source, tmp);
+        // On Windows a copy keeps the date of its source.
+        const now = new Date();
+        utimesSync(tmp, now, now);
         if (!ext) chmodSync(tmp, 0o755);
         // Keep the fresh write mtime on target so Cargo's rerun-if-changed
         // detects upgrades and replacement of build.rs's shell stand-in.
