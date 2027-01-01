@@ -1,0 +1,96 @@
+name: Quick Rust check
+on:
+  push:
+    branches: ['ci/quick-rust-**']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  FILTER: test(git::) | test(checkpoint) | test(workspaces::) | test(transfer::) | test(fleet::) | test(landed::) | test(cleanup) | test(session_ops::) | test(control::) | test(branch_overview::) | test(repo_mirror::) | test(files::) | test(text_encoding::) | test(store::) | test(browser::) | test(pairing::) | test(phone::) | test(automations::) | test(bots::) | test(session::) | test(session_) | test(cloud_agents::) | test(composer_drafts::) | test(branch_rename::) | test(structured_chat::) | test(remote::)
+jobs:
+  linux-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Dependencies
+        run: |
+          sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang cmake zsh ripgrep
+          mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /tmp/n.tgz https://get.nexte.st/0.9.152/x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  /tmp/n.tgz" | sha256sum --check && tar -xzf /tmp/n.tgz -C ~/.cargo/bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: none
+          restore-keys: ci-v7-linux-rust-
+      - name: clippy, app
+        id: a
+        if: ${{ !cancelled() }}
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, runtime
+        if: ${{ !cancelled() }}
+        working-directory: src-tauri/serve
+        run: cargo clippy --locked --all-targets -- -D warnings
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Dependencies
+        run: |
+          sudo infra/ci-runners/apt-mirrors.sh && sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev patchelf clang lld cmake zsh ripgrep
+          mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /tmp/n.tgz https://get.nexte.st/0.9.152/x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  /tmp/n.tgz" | sha256sum --check && tar -xzf /tmp/n.tgz -C ~/.cargo/bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: none
+          restore-keys: ci-v7-linux-rust-tests-
+      - name: Add swap for the compiler
+        run: sudo fallocate -l 12G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+      - name: tests of the changed parts
+        if: ${{ !cancelled() }}
+        working-directory: src-tauri
+        run: cargo nextest run --locked --lib --profile ci --no-fail-fast -E "$FILTER"
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - name: Dependencies
+        run: |
+          mkdir -p dist && printf '<!doctype html><title>TerminalX</title>\n' > dist/index.html
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$RUNNER_TEMP/n.zip" https://get.nexte.st/0.9.152/x86_64-pc-windows-msvc.zip
+          echo "cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6  $RUNNER_TEMP/n.zip" | sha256sum --check
+          powershell.exe -NoProfile -Command "Expand-Archive -Force '$(cygpath -w "$RUNNER_TEMP/n.zip")' '$(cygpath -w "$HOME/.cargo/bin")'"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: none
+          restore-keys: ci-v7-desktop-platforms-
+      - name: tests of the changed parts
+        working-directory: src-tauri
+        run: cargo nextest run --locked --lib --no-default-features --profile ci --no-fail-fast -E "$FILTER"
